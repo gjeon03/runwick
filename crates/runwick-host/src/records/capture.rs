@@ -86,7 +86,12 @@ impl Collector {
                 return Ok(done(&src));
             }
             (_, None) => {
-                src.state = CaptureState::WaitingForId;
+                // An ended session keeps no id to wait for; stored history (imported, or kept from
+                // before the id was lost) is all there is, not a pending capture.
+                let kept: bool = store.with(|c| {
+                    c.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE session_id = ?1)", [id], |r| r.get(0))
+                })?;
+                src.state = if !running && kept { CaptureState::UpToDate } else { CaptureState::WaitingForId };
                 store.with(|c| db::save_source(c, id, &src))?;
                 return Ok(done(&src));
             }
@@ -378,6 +383,48 @@ mod tests {
         let src = f.store.with(|c| db::load_source(c, f.session)).unwrap().unwrap();
         assert_eq!(src.state, CaptureState::Collecting);
         assert!(src.turn_ended_at.is_some());
+    }
+
+    #[test]
+    fn an_ended_session_without_an_id_waits_only_while_it_has_no_history() {
+        let f = fixture(Tool::Codex);
+        let state = |f: &Fixture| f.store.with(|c| db::load_source(c, f.session)).unwrap().unwrap().state;
+        f.store.with(|c| c.execute("UPDATE sessions SET provider_conv_id = NULL", [])).unwrap();
+        f.collector.collect(&f.store, f.session, true, false).unwrap();
+        assert_eq!(state(&f), CaptureState::WaitingForId);
+        f.collector.collect(&f.store, f.session, false, false).unwrap();
+        assert_eq!(state(&f), CaptureState::WaitingForId, "nothing stored yet");
+        // Kept history (e.g. imported) is all there is once the run has ended.
+        f.store
+            .with(|c| {
+                let s = db::session_row(c, f.session)?.unwrap();
+                let mut src = db::load_source(c, f.session)?.unwrap();
+                db::store_items(
+                    c,
+                    &s,
+                    &mut src,
+                    &[Item::Message(parse::Parsed {
+                        key: "u1".into(),
+                        role: Role::User,
+                        text: "이전 기록".into(),
+                        at: runwick_core::now(),
+                        sidechain: false,
+                        tool_name: None,
+                    })],
+                    &runwick_core::now(),
+                )
+            })
+            .unwrap();
+        f.collector.collect(&f.store, f.session, true, false).unwrap();
+        assert_eq!(state(&f), CaptureState::WaitingForId, "a running session can still report its id");
+        f.collector.collect(&f.store, f.session, false, false).unwrap();
+        assert_eq!(state(&f), CaptureState::UpToDate);
+        let shown = |running: &[SessionId]| {
+            let filter = db::StatusFilter { project_id: None, session_id: Some(f.session) };
+            f.store.with(|c| db::statuses(c, &filter, running)).unwrap()[0].state
+        };
+        assert_eq!(shown(&[]), CaptureState::UpToDate);
+        assert_eq!(shown(&[f.session]), CaptureState::WaitingForId);
     }
 
     #[test]

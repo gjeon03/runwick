@@ -316,8 +316,11 @@ pub fn statuses(c: &Connection, f: &StatusFilter, running: &[SessionId]) -> rusq
         let tool = tool_from_sql(&r.get::<_, String>(1)?);
         let conv: Option<String> = r.get(2)?;
         let stored: Option<String> = r.get(3)?;
+        let count = r.get::<_, i64>(7)?.max(0) as u64;
         let state = match (tool, &conv, stored) {
             (Tool::Shell, _, _) => CaptureState::NotApplicable,
+            // An ended session without an id has only its stored history; nothing is pending.
+            (_, None, _) if count > 0 && !running.contains(&id) => CaptureState::UpToDate,
             (_, None, _) => CaptureState::WaitingForId,
             (_, _, Some(s)) => state_from_sql(&s),
             // Not read yet: the collector picks it up within seconds.
@@ -331,7 +334,7 @@ pub fn statuses(c: &Connection, f: &StatusFilter, running: &[SessionId]) -> rusq
             last_error: r.get(4)?,
             last_collected_at: opt_ts(r.get(5)?),
             last_checked_at: opt_ts(r.get(6)?),
-            message_count: r.get::<_, i64>(7)?.max(0) as u64,
+            message_count: count,
         })
     })?;
     rows.collect()

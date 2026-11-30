@@ -67,6 +67,8 @@ pub enum End {
     NoConversation,
     /// The records are not loaded yet.
     Checking,
+    /// Agent that cannot resume but has stored messages: they can be handed to a new conversation.
+    Handoff,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -134,6 +136,7 @@ pub fn decide(i: &Inputs<'_>) -> Vec<State> {
         (false, _, _) => End::Rerun,
         (true, true, Some(true)) => End::Resume,
         (true, true, None) => End::Checking,
+        (true, _, _) if record.continuation(i.live) == Some(Continuation::Handoff) => End::Handoff,
         (true, _, _) => End::NoConversation,
     };
     let Some(live) = i.live else {
@@ -279,6 +282,17 @@ pub fn bar(ui: &mut egui::Ui, rect: Rect, state: &State) -> Option<Act> {
                                 *act = Some(Act::NewConversation);
                             }
                         }
+                        End::Handoff => {
+                            if theme::primary_button(ui, actions::HANDOFF_LABEL)
+                                .on_hover_text(actions::HANDOFF_TIP)
+                                .clicked()
+                            {
+                                *act = Some(Act::Handoff);
+                            }
+                            if theme::secondary_button(ui, "빈 대화로 시작").clicked() {
+                                *act = Some(Act::NewConversation);
+                            }
+                        }
                         End::Checking => {}
                     },
                     State::StartFailed { kind, handoff, .. } => {
@@ -375,6 +389,7 @@ fn end_hint(end: End, record_only: bool) -> &'static str {
         (End::Rerun, true) => "셸은 새 프로세스로 시작해요.",
         (End::NoConversation, _) => "저장된 대화가 없어 같은 대화로 재개할 수 없어요.",
         (End::Checking, _) => "저장된 대화가 있는지 확인하고 있어요.",
+        (End::Handoff, _) => "같은 대화는 재개할 수 없어요.",
     }
 }
 
@@ -448,6 +463,14 @@ mod tests {
             decide_for(&codex, None, 1),
             vec![State::RecordOnly { interrupted: true, end: End::NoConversation }]
         );
+        // Imported history without a resumable conversation offers the handoff.
+        let mut imported = info(Tool::Claude, None, false);
+        imported.has_messages = true;
+        assert_eq!(decide_for(&imported, None, 1), vec![State::RecordOnly { interrupted: false, end: End::Handoff }]);
+        assert!(matches!(
+            decide_for(&imported, Some(&live(Phase::Exited, None, None)), 1)[0],
+            State::Ended { end: End::Handoff, .. }
+        ));
         let shell = info(Tool::Shell, None, false);
         assert_eq!(
             decide_for(&shell, Some(&live(Phase::Starting, None, None)), 1),
