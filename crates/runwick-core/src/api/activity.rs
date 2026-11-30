@@ -209,6 +209,7 @@ mod tests {
             tool: Tool::Claude,
             provider_conv_id: None,
             parent_id: None,
+            source_session_id: None,
             role: None,
             cwd: "/".into(),
             created_at: crate::now(),

@@ -25,6 +25,12 @@ pub fn all_migrations() -> Vec<Migration> {
     v.extend_from_slice(crate::roles::MIGRATIONS);
     v.extend_from_slice(crate::sync::MIGRATIONS);
     v.extend_from_slice(crate::devices::MIGRATIONS);
+    // Like parent_id, the reference may arrive before its source during batched sync.
+    v.push((
+        "sessions_handoff_1",
+        "ALTER TABLE sessions ADD COLUMN source_session_id BLOB;
+         CREATE INDEX sessions_source ON sessions(source_session_id);",
+    ));
     v
 }
 
@@ -147,5 +153,43 @@ pub fn db_err(e: rusqlite::Error) -> runwick_core::RpcError {
             runwick_core::RpcError::internal("디스크가 가득 차서 저장하지 못했어요")
         }
         _ => runwick_core::RpcError::internal(format!("저장소 오류: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn handoff_migration_preserves_existing_sessions_and_runs_once() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL);").unwrap();
+        let store = Store { conn: Mutex::new(c) };
+        let migrations = all_migrations();
+        let old: Vec<_> = migrations.iter().copied().filter(|m| m.0 != "sessions_handoff_1").collect();
+        store.migrate(&old).unwrap();
+        let (project, workspace, session) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        store.with(|c| {
+            c.execute("INSERT INTO projects (id, name, root, created_at) VALUES (?1, 'old', '/tmp', '2026-01-01T00:00:00Z')", [project])?;
+            c.execute("INSERT INTO workspaces (id, project_id, name, path, kind, created_at) VALUES (?1, ?2, 'default', '/tmp', 'default', '2026-01-01T00:00:00Z')", rusqlite::params![workspace, project])?;
+            c.execute("INSERT INTO sessions (id, project_id, workspace_id, title, tool, cwd, created_at) VALUES (?1, ?2, ?3, 'old', 'claude', '/tmp', '2026-01-01T00:00:00Z')", rusqlite::params![session, project, workspace])?;
+            Ok(())
+        }).unwrap();
+        store.migrate(&migrations).unwrap();
+        store.migrate(&migrations).unwrap();
+        let restored = crate::sessions::session_record(&store, session).unwrap();
+        assert_eq!(restored.title, "old");
+        assert_eq!(restored.source_session_id, None);
+        store
+            .with(|c| {
+                let applied: i64 =
+                    c.query_row("SELECT count(*) FROM schema_migrations WHERE name = 'sessions_handoff_1'", [], |r| {
+                        r.get(0)
+                    })?;
+                assert_eq!(applied, 1);
+                Ok(())
+            })
+            .unwrap();
     }
 }

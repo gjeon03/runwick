@@ -18,7 +18,7 @@ pub fn path_of(project: Uuid, session: Uuid) -> String {
 pub fn render_own(cx: &Cx, c: &Connection) -> rusqlite::Result<Vec<(String, Value)>> {
     let mut st = c.prepare(&format!(
         "SELECT s.id, s.project_id, s.title, s.title_user_set, s.tool, s.provider_conv_id, s.parent_id, s.role, s.cwd,
-                s.created_at, s.last_active_at, s.ended_at, s.exit_code, s.archived
+                s.created_at, s.last_active_at, s.ended_at, s.exit_code, s.archived, s.source_session_id
          FROM sessions s JOIN projects p ON p.id = s.project_id
          WHERE s.origin_host IS NULL AND {}",
         super::projects::SYNCED
@@ -44,6 +44,7 @@ pub fn render_own(cx: &Cx, c: &Connection) -> rusqlite::Result<Vec<(String, Valu
                 "ended_at": r.get::<_, Option<String>>(11)?,
                 "exit_code": r.get::<_, Option<i64>>(12)?,
                 "archived": r.get::<_, bool>(13)?,
+                "source_session_id": r.get::<_, Option<Uuid>>(14)?.map(|u| u.to_string()),
             }),
         ))
     })?;
@@ -80,12 +81,13 @@ pub fn apply(cx: &Cx, c: &Connection, path: &str, v: &Value) -> Result<bool, Str
     c.execute(
         "INSERT INTO sessions (id, project_id, workspace_id, title, title_user_set, tool, provider_conv_id, parent_id,
              role, cwd, created_at, last_active_at, ended_at, exit_code, hidden, archived, env_version, was_running,
-             origin_host, origin_device)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, 0, 0, ?15, ?16)
+             origin_host, origin_device, source_session_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, 0, 0, ?15, ?16, ?17)
          ON CONFLICT(id) DO UPDATE SET title = excluded.title, title_user_set = excluded.title_user_set,
              parent_id = excluded.parent_id, role = excluded.role, last_active_at = excluded.last_active_at,
              ended_at = excluded.ended_at, exit_code = excluded.exit_code, archived = excluded.archived,
-             origin_device = excluded.origin_device
+             origin_device = excluded.origin_device,
+             source_session_id = COALESCE(excluded.source_session_id, sessions.source_session_id)
          WHERE sessions.origin_host IS NOT NULL",
         params![
             id,
@@ -104,6 +106,7 @@ pub fn apply(cx: &Cx, c: &Connection, path: &str, v: &Value) -> Result<bool, Str
             bool_field(v, "archived"),
             host,
             device,
+            opt_uuid(v, "source_session_id"),
         ],
     )
     .map_err(db)?;

@@ -28,6 +28,7 @@ pub struct Stored {
     pub session: Session,
     /// The run was alive when the host last stopped (or is alive now).
     pub was_running: bool,
+    pub has_messages: bool,
 }
 
 fn from_row(r: &Row) -> rusqlite::Result<Stored> {
@@ -43,6 +44,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Stored> {
             tool: tool_from_sql(&r.get::<_, String>("tool")?),
             provider_conv_id: r.get("provider_conv_id")?,
             parent_id: r.get("parent_id")?,
+            source_session_id: r.get("source_session_id")?,
             role: r.get("role")?,
             cwd: r.get("cwd")?,
             created_at: ts_from_sql(&r.get::<_, String>("created_at")?),
@@ -56,6 +58,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Stored> {
             origin_device: r.get("origin_device").unwrap_or(None),
         },
         was_running: r.get("was_running")?,
+        has_messages: r.get("has_messages")?,
     })
 }
 
@@ -64,8 +67,9 @@ pub fn insert(store: &Store, s: &Session) -> Result<(), RpcError> {
         .with(|c| {
             c.execute(
                 "INSERT INTO sessions (id, project_id, workspace_id, title, title_user_set, tool, provider_conv_id,
-                    parent_id, role, cwd, created_at, last_active_at, hidden, archived, env_version, was_running)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, 0, 0, ?12, 0)",
+                    parent_id, role, cwd, created_at, last_active_at, hidden, archived, env_version, was_running,
+                    source_session_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, 0, 0, ?12, 0, ?13)",
                 params![
                     s.id,
                     s.project_id,
@@ -79,6 +83,7 @@ pub fn insert(store: &Store, s: &Session) -> Result<(), RpcError> {
                     s.cwd,
                     ts_to_sql(&s.created_at),
                     s.env_version as i64,
+                    s.source_session_id,
                 ],
             )
         })
@@ -88,7 +93,15 @@ pub fn insert(store: &Store, s: &Session) -> Result<(), RpcError> {
 
 pub fn get(store: &Store, id: SessionId) -> Result<Stored, RpcError> {
     store
-        .with(|c| c.query_row("SELECT * FROM sessions WHERE id = ?1", [id], from_row).optional())
+        .with(|c| {
+            c.query_row(
+                "SELECT *, EXISTS(SELECT 1 FROM messages WHERE session_id = sessions.id) AS has_messages
+             FROM sessions WHERE id = ?1",
+                [id],
+                from_row,
+            )
+            .optional()
+        })
         .map_err(db_err)?
         .ok_or_else(|| RpcError::not_found("세션을 찾을 수 없어요"))
 }
@@ -97,7 +110,7 @@ pub fn list(store: &Store, q: &SessionQuery) -> Result<Vec<Stored>, RpcError> {
     store
         .with(|c| {
             let mut st = c.prepare(
-                "SELECT * FROM sessions
+                "SELECT *, EXISTS(SELECT 1 FROM messages WHERE session_id = sessions.id) AS has_messages FROM sessions
                  WHERE (?1 IS NULL OR project_id = ?1) AND (?2 IS NULL OR workspace_id = ?2)
                    AND (?3 OR hidden = 0) AND (?4 OR archived = 0)
                  ORDER BY created_at, id",

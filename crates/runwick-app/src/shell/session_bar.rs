@@ -8,7 +8,7 @@ use crate::icons;
 use crate::state::{Modal, RenameTarget, RightPanel, TabId, WsKey};
 use crate::theme::{Tone, c, font, icon_font, medium};
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2};
-use runwick_core::api::sessions::{SessionId, Tool};
+use runwick_core::api::sessions::{Continuation, SessionId};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, host: HostKey, session: SessionId, tab: TabId) {
     let bar = ui.max_rect();
@@ -223,15 +223,28 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, host: HostKey, session:
     }
     if let Some(resp) = more_resp {
         let alive = st.alive;
-        let resumable = info.session.tool != Tool::Shell && info.session.provider_conv_id.is_some();
+        let continuation = info.continuation(live.as_ref());
         egui::Popup::menu(&resp).show(|ui| {
             ui.set_min_width(200.0);
             if widgets::menu_item(ui, icons::PENCIL, "이름 바꾸기").clicked() {
                 app.ui.modal = Some(Modal::Rename { target: RenameTarget::Session { host, id: session } });
             }
             if !alive {
-                if resumable && widgets::menu_item(ui, icons::ROTATE_CCW, "같은 대화 재개").clicked() {
-                    actions::restart_session(app, host, session, true);
+                match continuation {
+                    Some(Continuation::Handoff) => {
+                        if widgets::menu_item(ui, icons::ARROW_RIGHT, actions::HANDOFF_LABEL)
+                            .on_hover_text(actions::HANDOFF_TIP)
+                            .clicked()
+                        {
+                            actions::handoff_session(app, host, session);
+                        }
+                    }
+                    Some(Continuation::Resume)
+                        if widgets::menu_item(ui, icons::ROTATE_CCW, "같은 대화 재개").clicked() =>
+                    {
+                        actions::restart_session(app, host, session, true);
+                    }
+                    _ => {}
                 }
                 if widgets::menu_item(ui, icons::PLAY, "새로 실행")
                     .on_hover_text("새 프로세스로 시작해요. 이전 대화는 이어지지 않아요")

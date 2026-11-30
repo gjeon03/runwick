@@ -221,6 +221,21 @@ pub fn session_messages(store: &Store, session_id: SessionId, limit: usize) -> R
     store.with(|c| db::session_tail(c, session_id, limit)).map_err(db_err)
 }
 
+/// Read stored handoff material together without collecting or modifying the source.
+pub fn handoff_records(store: &Store, session: SessionId) -> Result<(Vec<Message>, Vec<Pin>), RpcError> {
+    store
+        .with(|c| {
+            let messages = db::messages_where(
+                c,
+                "WHERE m.session_id = ?1 AND m.role IN ('user', 'assistant') ORDER BY m.seq, m.id",
+                [session],
+            )?;
+            let pins = pins::list(c, &PinQuery { session_id: Some(session), project_id: None }, None)?;
+            Ok((messages, pins))
+        })
+        .map_err(db_err)
+}
+
 /// The newest assistant answer of a session and when its newest turn ended. Blocking.
 pub fn turn_info(store: &Store, session_id: SessionId) -> Result<TurnInfo, RpcError> {
     store.with(|c| db::turn_info(c, session_id)).map_err(db_err)

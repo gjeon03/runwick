@@ -33,6 +33,50 @@ fn bare_repo() -> (tempfile::TempDir, String) {
 }
 
 #[test]
+fn handoff_links_survive_sync_even_when_the_source_arrives_later() {
+    let (_repo, url) = bare_repo();
+    let a = Dev::new("A");
+    let b = Dev::new("B");
+    let (project, workspace) = a.project("handoff");
+    // The child sorts before the source, even across import batches.
+    let child = a.session(project, workspace, "new conversation");
+    for _ in 0..205 {
+        a.session(project, workspace, "unrelated");
+    }
+    let source = a.session(project, workspace, "earlier conversation");
+    a.exec("UPDATE sessions SET source_session_id = ?1 WHERE id = ?2", params![source, child]);
+    a.connect(&url);
+    assert!(a.sync().skipped.is_empty());
+    b.connect(&url);
+    assert!(b.sync().skipped.is_empty());
+    let linked = crate::sessions::session_record(&b.store, child).unwrap();
+    assert_eq!(linked.source_session_id, Some(source));
+    assert!(linked.provider_conv_id.is_none());
+    assert_eq!(crate::sessions::session_record(&b.store, source).unwrap().title, "earlier conversation");
+    // An older peer omitting the new field must not erase an already known link.
+    let wiki = a.wiki();
+    let acx = Cx { store: &a.store, home: &a.home, wiki_root: &wiki, env: &a.env, device: &a.device };
+    let (path, mut value) = a
+        .store
+        .with(|c| super::kinds::sessions::render_own(&acx, c))
+        .unwrap()
+        .into_iter()
+        .find(|(_, v)| v["id"] == child.to_string())
+        .unwrap();
+    assert_eq!(value["source_session_id"], source.to_string());
+    value.as_object_mut().unwrap().remove("source_session_id");
+    let bwiki = b.wiki();
+    let bcx = Cx { store: &b.store, home: &b.home, wiki_root: &bwiki, env: &b.env, device: &b.device };
+    b.store
+        .with(|c| {
+            super::kinds::sessions::apply(&bcx, c, &path, &value).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(crate::sessions::session_record(&b.store, child).unwrap().source_session_id, Some(source));
+}
+
+#[test]
 fn project_order_and_groups_sync_with_empty_groups_collapse_and_deletion() {
     use crate::projects::{
         create_group, delete_group, get_project, list_groups, list_projects, move_group, move_project, update_group,

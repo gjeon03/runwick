@@ -535,6 +535,7 @@ fn run_act(app: &mut App, host: HostKey, session: SessionId, act: Act) {
         Act::Cancel => actions::stop_session(app, host, session),
         Act::Resume => actions::restart_session(app, host, session, true),
         Act::Rerun | Act::NewConversation => actions::restart_session(app, host, session, false),
+        Act::Handoff => actions::handoff_session(app, host, session),
         Act::TakeInput => app.hub.send::<SessionsTakeInput>(host, ById { id: session }),
         Act::ToolSettings => actions::open_settings(app, Some(crate::state::SettingsSection::Tools)),
         Act::Reconnect => {

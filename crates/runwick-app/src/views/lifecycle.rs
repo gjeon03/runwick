@@ -696,6 +696,7 @@ mod tests {
             tool,
             provider_conv_id: conv.map(str::to_string),
             parent_id: None,
+            source_session_id: None,
             role: None,
             cwd: "/".into(),
             created_at: runwick_core::now(),
@@ -708,7 +709,7 @@ mod tests {
             interrupted: true,
             origin_device: None,
         };
-        SessionInfo { session, live: None }
+        SessionInfo { session, live: None, has_messages: false }
     }
 
     fn status(s: &SessionInfo, messages: u64) -> CaptureStatus {

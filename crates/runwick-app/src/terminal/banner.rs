@@ -4,9 +4,10 @@
 //! The CLI's own screen stays visible; nothing here invents approval buttons.
 
 use crate::icons;
+use crate::shell::actions;
 use crate::theme::{self, Tone, c, font, medium, ty};
 use egui::{Rect, RichText, Vec2};
-use runwick_core::api::sessions::{Phase, SessionInfo, SessionLive, StartErrorKind, Tool};
+use runwick_core::api::sessions::{Continuation, Phase, SessionInfo, SessionLive, StartErrorKind, Tool};
 use runwick_core::josa;
 
 /// Height reserved at the bottom of the terminal for a state bar.
@@ -46,6 +47,7 @@ pub enum State {
         tool: Tool,
         kind: Option<StartErrorKind>,
         message: String,
+        handoff: bool,
     },
     /// A record synced from another computer: read-only here, never run or resumed.
     Synced {
@@ -73,6 +75,7 @@ pub enum Act {
     Resume,
     Rerun,
     NewConversation,
+    Handoff,
     TakeInput,
     ToolSettings,
     Reconnect,
@@ -142,7 +145,12 @@ pub fn decide(i: &Inputs<'_>) -> Vec<State> {
         Phase::Running => {}
         Phase::Exited => {
             if let Some(message) = &live.error {
-                out.push(State::StartFailed { tool, kind: live.error_kind, message: message.clone() });
+                out.push(State::StartFailed {
+                    tool,
+                    kind: live.error_kind,
+                    message: message.clone(),
+                    handoff: record.continuation(Some(live)) == Some(Continuation::Handoff),
+                });
             } else {
                 // The exit code is part of the record once the end was saved.
                 out.push(State::Ended { code: record.session.exit_code, end, leftovers: live.leftovers.clone() });
@@ -273,13 +281,17 @@ pub fn bar(ui: &mut egui::Ui, rect: Rect, state: &State) -> Option<Act> {
                         }
                         End::Checking => {}
                     },
-                    State::StartFailed { kind, .. } => {
+                    State::StartFailed { kind, handoff, .. } => {
                         if matches!(kind, Some(StartErrorKind::NotInstalled))
                             && theme::secondary_button(ui, "도구 설정 보기").clicked()
                         {
                             *act = Some(Act::ToolSettings);
                         }
                         if matches!(kind, Some(StartErrorKind::NotResumable)) {
+                            if *handoff && theme::secondary_button(ui, actions::HANDOFF_LABEL)
+                                .on_hover_text(actions::HANDOFF_TIP).clicked() {
+                                *act = Some(Act::Handoff);
+                            }
                             if theme::secondary_button(ui, "새 대화로 시작").clicked() {
                                 *act = Some(Act::NewConversation);
                             }
@@ -318,7 +330,7 @@ pub fn bar(ui: &mut egui::Ui, rect: Rect, state: &State) -> Option<Act> {
                     theme::chip(ui, Tone::Neutral, "다른 컴퓨터의 기록");
                     text(ui, &format!("{device}에서 실행한 세션이에요. 대화는 기록 패널과 검색에서 볼 수 있고, 여기서 재개하거나 실행하지 않아요."));
                 }
-                State::StartFailed { tool, kind, message } => {
+                State::StartFailed { tool, kind, message, .. } => {
                     let title = match kind {
                         Some(StartErrorKind::NotInstalled) => format!("{} CLI를 찾지 못했어요", tool.label()),
                         Some(StartErrorKind::FolderMissing) => "작업 폴더를 찾을 수 없어요".to_string(),
@@ -472,5 +484,79 @@ mod tests {
         let mut record = info(Tool::Claude, Some("uuid-1"), false);
         record.session.origin_device = Some("MacBook Air".into());
         assert_eq!(decide_for(&record, None, 1), vec![State::Synced { device: "MacBook Air".into() }]);
+    }
+
+    #[test]
+    fn handoff_visibility_follows_saved_records_tool_phase_and_resume_failure() {
+        for tool in Tool::ALL {
+            for saved in [false, true] {
+                for conv in [None, Some("conversation")] {
+                    for phase in [Phase::Starting, Phase::Running, Phase::Exited, Phase::NotRunning] {
+                        for failed in [false, true] {
+                            let mut record = info(tool, conv, false);
+                            record.has_messages = saved;
+                            let mut state = live(phase, None, failed.then_some("재개 불가"));
+                            state.error_kind = failed.then_some(StartErrorKind::NotResumable);
+                            let eligible = tool.is_agent()
+                                && saved
+                                && (conv.is_none() || failed)
+                                && matches!(phase, Phase::Exited | Phase::NotRunning);
+                            // Both session menus use this shared decision with the latest live event.
+                            assert_eq!(record.continuation(Some(&state)) == Some(Continuation::Handoff), eligible);
+                            let banner = decide_for(&record, Some(&state), 1);
+                            assert_eq!(
+                                banner.iter().any(|s| matches!(s, State::StartFailed { handoff: true, .. })),
+                                eligible && failed && phase == Phase::Exited
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let mut imported = info(Tool::Claude, None, false);
+        imported.has_messages = true;
+        assert_eq!(imported.continuation(None), Some(Continuation::Handoff));
+        imported.session.provider_conv_id = Some("saved".into());
+        assert_eq!(imported.continuation(None), Some(Continuation::Resume));
+    }
+
+    #[test]
+    fn handoff_banner_keeps_the_action_inside_a_narrow_terminal() {
+        for width in [480.0, 800.0] {
+            let ctx = egui::Context::default();
+            theme::install_fonts(&ctx);
+            theme::apply_style(&ctx);
+            let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, BAR_HEIGHT));
+            let state = State::StartFailed {
+                tool: Tool::Claude,
+                kind: Some(StartErrorKind::NotResumable),
+                handoff: true,
+                message: "원래 대화 파일을 찾을 수 없어 같은 대화를 재개할 수 없어요.".repeat(4),
+            };
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                bar(ui, rect, &state);
+            });
+            let action = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == actions::HANDOFF_LABEL => {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()))
+                    }
+                    _ => None,
+                })
+                .expect("handoff action is drawn");
+            assert!(rect.contains_rect(action), "width {width}: {action:?}");
+            assert!(action.width() > 100.0, "the action label must remain readable");
+            for shape in &out.shapes {
+                if let egui::Shape::Text(t) = &shape.shape
+                    && matches!(t.galley.job.text.as_str(), "새 대화로 시작" | "같은 대화를 재개할 수 없어요")
+                {
+                    let other = t.galley.rect.translate(t.pos.to_vec2());
+                    assert!(!action.intersects(other), "handoff overlaps {} at width {width}", t.galley.job.text);
+                }
+            }
+            out.textures_delta.clear();
+        }
     }
 }

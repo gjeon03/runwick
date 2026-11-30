@@ -14,6 +14,7 @@ mod archive_tests;
 mod attention;
 mod codex;
 pub mod env;
+mod handoff;
 mod live;
 mod pty;
 mod record;
@@ -265,6 +266,7 @@ pub fn register(r: &mut Router) {
         |ctx: Ctx, p: ById| async move { Ok(info(&ctx.host, record::get(&ctx.host.store, p.id)?)) },
     );
     r.add::<SessionsStart, _, _>(start);
+    r.add::<SessionsHandoff, _, _>(handoff::start);
     r.add::<SessionsAttach, _, _>(attach);
     r.add::<SessionsDetach, _, _>(|ctx: Ctx, p: ById| async move {
         if let Some(rt) = ctx.host.sessions.get(p.id) {
@@ -356,7 +358,7 @@ fn info(host: &Host, stored: record::Stored) -> SessionInfo {
         None => (None, false),
     };
     session.interrupted = stored.was_running && !running;
-    SessionInfo { session, live }
+    SessionInfo { session, live, has_messages: stored.has_messages }
 }
 
 async fn start(ctx: Ctx, p: StartSession) -> Result<SessionInfo, RpcError> {
@@ -365,6 +367,14 @@ async fn start(ctx: Ctx, p: StartSession) -> Result<SessionInfo, RpcError> {
 
 /// `sessions.start` for other host features (delegation, worktrees): a new session and its run.
 pub async fn start_session(host: Arc<Host>, p: StartSession) -> Result<SessionInfo, RpcError> {
+    start_linked_session(host, p, None).await
+}
+
+async fn start_linked_session(
+    host: Arc<Host>,
+    p: StartSession,
+    source_session_id: Option<SessionId>,
+) -> Result<SessionInfo, RpcError> {
     let ws = crate::projects::get_workspace(&host.store, p.workspace_id)?;
     if ws.remote.is_some() {
         return Err(RpcError::invalid("다른 기기의 작업 공간은 그 기기에서 실행해요"));
@@ -379,6 +389,7 @@ pub async fn start_session(host: Arc<Host>, p: StartSession) -> Result<SessionIn
         tool: p.tool,
         provider_conv_id: (p.tool == Tool::Claude).then(|| Uuid::new_v4().to_string()),
         parent_id: p.parent_id,
+        source_session_id,
         role: p.role.clone(),
         cwd: ws.path.clone(),
         created_at: runwick_core::now(),

@@ -8,14 +8,14 @@ use super::Act;
 use crate::App;
 use crate::client::HostKey;
 use crate::icons;
-use crate::shell::{data, widgets};
+use crate::shell::{actions, data, widgets};
 use crate::state::{RenameTarget, SidebarMode, TabKind, WsKey};
 use crate::theme::{self, Seg, Tone, c, font, icon_font, mono};
 pub(super) use archive::{ArchiveDialog, set_archived, show_archive_dialog};
 use egui::{Align2, Pos2, Rect, Stroke, Vec2};
 use grouping::SessionGroups;
 use runwick_core::api::projects::ProjectId;
-use runwick_core::api::sessions::{SessionInfo, SessionLive, Tool};
+use runwick_core::api::sessions::{Continuation, SessionInfo, SessionLive};
 
 /// `기본 공간   [세션|파일]` with a separator line above.
 pub fn space_header(app: &mut App, ui: &mut egui::Ui) {
@@ -298,7 +298,7 @@ fn session_row(
     if resp.clicked() && !toggled {
         acts.push(Act::OpenSession { project, ws, session: s.session.id, hidden: s.session.hidden });
     }
-    session_menu(&resp, ws, s, &st, acts);
+    session_menu(&resp, ws, s, live, &st, acts);
 }
 
 fn worker_row(
@@ -335,10 +335,17 @@ fn worker_row(
     if resp.clicked() {
         acts.push(Act::OpenWorker(ws.host, s.session.id));
     }
-    session_menu(&resp, ws, s, &st, acts);
+    session_menu(&resp, ws, s, live, &st, acts);
 }
 
-fn session_menu(resp: &egui::Response, ws: WsKey, s: &SessionInfo, st: &data::Status, acts: &mut Vec<Act>) {
+fn session_menu(
+    resp: &egui::Response,
+    ws: WsKey,
+    s: &SessionInfo,
+    live: Option<&SessionLive>,
+    st: &data::Status,
+    acts: &mut Vec<Act>,
+) {
     resp.context_menu(|ui| {
         if widgets::menu_item(ui, icons::PENCIL, "이름 바꾸기").clicked() {
             acts.push(Act::Rename(RenameTarget::Session { host: ws.host, id: s.session.id }));
@@ -355,9 +362,20 @@ fn session_menu(resp: &egui::Response, ws: WsKey, s: &SessionInfo, st: &data::St
                 acts.push(Act::StopAndArchive(ws.host, s.session.id));
             }
         } else {
-            let resumable = s.session.tool != Tool::Shell && s.session.provider_conv_id.is_some();
-            if resumable && widgets::menu_item(ui, icons::ROTATE_CCW, "같은 대화 재개").clicked() {
-                acts.push(Act::Restart(ws.host, s.session.id, true));
+            match s.continuation(live) {
+                Some(Continuation::Handoff) => {
+                    if widgets::menu_item(ui, icons::ARROW_RIGHT, actions::HANDOFF_LABEL)
+                        .on_hover_text(actions::HANDOFF_TIP)
+                        .clicked()
+                    {
+                        acts.push(Act::Handoff(ws.host, s.session.id));
+                    }
+                }
+                Some(Continuation::Resume) if widgets::menu_item(ui, icons::ROTATE_CCW, "같은 대화 재개").clicked() =>
+                {
+                    acts.push(Act::Restart(ws.host, s.session.id, true));
+                }
+                _ => {}
             }
             if s.session.origin_device.is_none() && widgets::menu_item(ui, icons::PLAY, "새로 실행").clicked() {
                 acts.push(Act::Restart(ws.host, s.session.id, false));

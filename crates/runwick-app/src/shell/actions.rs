@@ -8,10 +8,30 @@ use runwick_core::api::projects::{
     OpenFolder, ProjectId, ProjectUpdate, ProjectsOpen, ProjectsUpdate, WorkspaceUpdate, WorkspacesUpdate,
 };
 use runwick_core::api::sessions::{
-    Restart, SessionId, SessionUpdate, SessionsRestart, SessionsStart, SessionsStop, SessionsUpdate, StartSession,
-    Stop, Tool,
+    HandoffSession, Restart, SessionId, SessionUpdate, SessionsHandoff, SessionsRestart, SessionsStart, SessionsStop,
+    SessionsUpdate, StartSession, Stop, Tool,
 };
 use runwick_core::josa;
+
+pub const HANDOFF_LABEL: &str = "이전 대화 넘겨 새로 시작";
+pub const HANDOFF_TIP: &str =
+    "새 대화를 만들고 이 세션의 처음 요청·핀·최근 대화를 첫 메시지로 넘겨요. 같은 대화를 이어가는 것은 아니에요.";
+
+pub fn handoff_session(app: &mut App, host: HostKey, id: SessionId) {
+    let (cols, rows) = app.shell.center.terminal_grid();
+    app.hub.call::<SessionsHandoff>(host, HandoffSession { id, cols, rows }, move |app, res| match res {
+        Ok(info) => {
+            let ws = WsKey { host, id: info.session.workspace_id };
+            let project = data_project(app, ws).unwrap_or(info.session.project_id);
+            open_session(app, project, ws, info.session.id, false);
+        }
+        Err(e) => app.toast_error(&format!("이전 대화를 넘기지 못했어요: {}", e.message)),
+    });
+}
+
+fn data_project(app: &mut App, ws: WsKey) -> Option<ProjectId> {
+    super::data::workspaces(app).data.and_then(|list| super::data::find_ws(&list, &ws).map(|w| w.project_id))
+}
 
 /// Ask for a folder with the system dialog and open it as a project.
 pub fn open_folder_dialog(app: &mut App) {

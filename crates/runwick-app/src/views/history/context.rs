@@ -140,6 +140,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, open: &Opened, cx: &Context, info: O
                 }
             });
         });
+        handoff_links(app, ui, host, cx);
     });
     ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() - 0.5, egui::Stroke::new(1.0, c::LINE));
     let Some(resume) = act else { return };
@@ -153,6 +154,16 @@ fn header(app: &mut App, ui: &mut egui::Ui, open: &Opened, cx: &Context, info: O
     let hidden = info.is_some_and(|i| i.session.hidden);
     actions::open_session(app, project, ws, cx.session_id, hidden);
     crate::terminal::focus(app, host, cx.session_id);
+}
+
+pub(super) fn handoff_links(app: &mut App, ui: &mut egui::Ui, host: HostKey, cx: &Context) {
+    for link in &cx.handoff_links {
+        let label = if link.source { "이전 대화에서 이어짐" } else { "이어서 만든 세션" };
+        if fmt::quiet_link(ui, &format!("{label} · {}", link.title)).on_hover_text("이 세션의 기록을 열어요").clicked()
+        {
+            super::open_session_records(app, host, link.session_id);
+        }
+    }
 }
 
 fn messages(app: &mut App, ui: &mut egui::Ui, open: &Opened, cx: &Arc<Context>, in_panel: bool) {

@@ -420,6 +420,7 @@ mod tests {
             tool,
             provider_conv_id: conv.map(str::to_string),
             parent_id: None,
+            source_session_id: None,
             role: None,
             cwd: "/".into(),
             created_at: runwick_core::now(),
@@ -498,6 +499,27 @@ mod tests {
         let sh = session(Tool::Shell, None);
         let new = Launch { session: &sh, resume: false, initial_prompt: None };
         assert_eq!(args(command(&sh, &new, "/bin/sh", "", None, &[])), ["-l"]);
+    }
+
+    #[test]
+    fn handoff_is_one_prompt_argument_with_normal_launch_options() {
+        let d = tempfile::tempdir().unwrap();
+        fake_bin(d.path(), "claude");
+        fake_bin(d.path(), "codex");
+        for tool in [Tool::Claude, Tool::Codex] {
+            let s = session(tool, (tool == Tool::Claude).then_some("new-id"));
+            let prompt = super::super::handoff::text(&s, &[], &[]);
+            let launch = Launch { session: &s, resume: false, initial_prompt: Some(&prompt) };
+            let (program, argv) =
+                command(&s, &launch, "/bin/sh", d.path().to_str().unwrap(), Some("guidance"), &[]).unwrap();
+            assert_eq!(program, d.path().join(if tool == Tool::Claude { "claude" } else { "codex" }));
+            assert_eq!(argv.last(), Some(&OsString::from(&prompt)));
+            assert_eq!(argv[argv.len() - 2], "--");
+            assert_eq!(argv.iter().filter(|a| **a == OsString::from(&prompt)).count(), 1);
+            assert!(!argv.contains(&OsString::from("resume")));
+            assert!(!argv.contains(&OsString::from("--resume")));
+            assert!(initial_input(&launch));
+        }
     }
 
     #[test]

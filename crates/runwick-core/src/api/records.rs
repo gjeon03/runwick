@@ -207,6 +207,16 @@ pub struct Context {
     pub has_after: bool,
     /// Pins on the shown messages: (message, pin).
     pub pins: Vec<(MessageId, PinId)>,
+    #[serde(default)]
+    pub handoff_links: Vec<HandoffLink>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HandoffLink {
+    pub session_id: SessionId,
+    pub title: String,
+    /// True for the earlier conversation, false for a session started from this one.
+    pub source: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

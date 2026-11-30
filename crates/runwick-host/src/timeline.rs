@@ -472,6 +472,7 @@ fn session_from_row(r: &Row) -> rusqlite::Result<(Session, bool)> {
             tool: tool_from_sql(&r.get::<_, String>("tool")?),
             provider_conv_id: r.get("provider_conv_id")?,
             parent_id: r.get("parent_id")?,
+            source_session_id: r.get("source_session_id")?,
             role: r.get("role")?,
             cwd: r.get("cwd")?,
             created_at: ts_from_sql(&r.get::<_, String>("created_at")?),

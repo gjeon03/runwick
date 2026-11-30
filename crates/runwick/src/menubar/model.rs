@@ -389,6 +389,7 @@ mod tests {
     fn info(title: &str, phase: Phase, attention: bool, busy: bool) -> SessionInfo {
         let id = uuid::Uuid::new_v4();
         SessionInfo {
+            has_messages: false,
             session: Session {
                 id,
                 project_id: uuid::Uuid::nil(),
@@ -398,6 +399,7 @@ mod tests {
                 tool: Tool::Claude,
                 provider_conv_id: None,
                 parent_id: None,
+                source_session_id: None,
                 role: None,
                 cwd: "/".into(),
                 created_at: runwick_core::now(),

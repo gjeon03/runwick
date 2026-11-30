@@ -51,6 +51,9 @@ pub struct Session {
     pub provider_conv_id: Option<String>,
     /// Set when another session delegated work to this one.
     pub parent_id: Option<SessionId>,
+    /// Earlier conversation explicitly handed to this new session.
+    #[serde(default)]
+    pub source_session_id: Option<SessionId>,
     /// Role shown for delegated sessions, e.g. "회귀 검토".
     pub role: Option<String>,
     pub cwd: String,
@@ -164,6 +167,39 @@ pub struct SessionInfo {
     pub session: Session,
     /// None when the host has no runtime state (record only).
     pub live: Option<SessionLive>,
+    /// Stored messages exist, including history imported without a provider conversation id.
+    #[serde(default)]
+    pub has_messages: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Continuation {
+    Resume,
+    Handoff,
+}
+
+impl SessionInfo {
+    /// Shared by session menus, the failure banner and the host's handoff preflight.
+    /// `live` may be newer than the queried record (from a live event).
+    pub fn continuation(&self, live: Option<&SessionLive>) -> Option<Continuation> {
+        if !self.session.tool.is_agent() || live.is_some_and(|l| matches!(l.phase, Phase::Starting | Phase::Running)) {
+            return None;
+        }
+        let cannot_resume = self.session.provider_conv_id.as_deref().is_none_or(str::is_empty)
+            || live.is_some_and(|l| l.error_kind == Some(StartErrorKind::NotResumable));
+        if cannot_resume {
+            self.has_messages.then_some(Continuation::Handoff)
+        } else {
+            self.session.origin_device.is_none().then_some(Continuation::Resume)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HandoffSession {
+    pub id: SessionId,
+    pub cols: u16,
+    pub rows: u16,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -264,6 +300,7 @@ pub struct ScreenQuery {
 method!(SessionsList, "sessions.list", SessionQuery => Vec<SessionInfo>, [topic::SESSIONS]);
 method!(SessionsGet, "sessions.get", crate::api::projects::ById => SessionInfo, [topic::SESSIONS]);
 method!(SessionsStart, "sessions.start", StartSession => SessionInfo);
+method!(SessionsHandoff, "sessions.handoff", HandoffSession => SessionInfo);
 method!(SessionsAttach, "sessions.attach", Attach => SessionLive);
 method!(SessionsDetach, "sessions.detach", crate::api::projects::ById => ());
 method!(SessionsResize, "sessions.resize", Resize => ());

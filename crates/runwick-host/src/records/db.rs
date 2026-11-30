@@ -5,7 +5,7 @@ use crate::store::{opt_ts, ts_from_sql, ts_to_sql};
 use runwick_core::Ts;
 use runwick_core::api::projects::{ProjectId, WorkspaceId};
 use runwick_core::api::records::{
-    Anchor, CaptureState, CaptureStatus, Context, ContextQuery, Message, MessageId, Role, TurnInfo,
+    Anchor, CaptureState, CaptureStatus, Context, ContextQuery, HandoffLink, Message, MessageId, Role, TurnInfo,
 };
 use runwick_core::api::sessions::{SessionId, Tool};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -342,7 +342,11 @@ fn message_by_id(c: &Connection, id: MessageId) -> rusqlite::Result<Option<Messa
         .optional()
 }
 
-fn messages_where(c: &Connection, sql_tail: &str, p: impl rusqlite::Params) -> rusqlite::Result<Vec<Message>> {
+pub(super) fn messages_where(
+    c: &Connection,
+    sql_tail: &str,
+    p: impl rusqlite::Params,
+) -> rusqlite::Result<Vec<Message>> {
     let mut st = c.prepare(&format!("SELECT {MSG_COLS} FROM messages m {sql_tail}"))?;
     let rows = st.query_map(p, |r| message_from_row(r, 0))?;
     rows.collect()
@@ -408,7 +412,24 @@ pub fn context(c: &Connection, q: &ContextQuery) -> rusqlite::Result<Option<Cont
         has_before,
         has_after,
         pins,
+        handoff_links: handoff_links(c, session_id)?,
     }))
+}
+
+fn handoff_links(c: &Connection, session: SessionId) -> rusqlite::Result<Vec<HandoffLink>> {
+    let mut st = c.prepare(
+        "SELECT id, title, id = (SELECT source_session_id FROM sessions WHERE id = ?1) AS source
+         FROM sessions WHERE id = (SELECT source_session_id FROM sessions WHERE id = ?1)
+            OR source_session_id = ?1 ORDER BY source DESC, created_at, id",
+    )?;
+    st.query_map([session], |r| {
+        Ok(HandoffLink {
+            session_id: r.get(0)?,
+            title: crate::sessions::visible(&r.get::<_, String>(1)?),
+            source: r.get::<_, Option<bool>>(2)?.unwrap_or(false),
+        })
+    })?
+    .collect()
 }
 
 fn pins_on(c: &Connection, messages: &[Message]) -> rusqlite::Result<Vec<(MessageId, Uuid)>> {

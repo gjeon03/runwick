@@ -95,6 +95,31 @@ fn search(store: &Store, q: &str) -> i64 {
 }
 
 #[test]
+fn handoff_links_survive_a_backup_snapshot_and_restore_open() {
+    let live = Live::new();
+    live.message("original request");
+    let source: Uuid = live.store.with(|c| c.query_row("SELECT id FROM sessions", [], |r| r.get(0))).unwrap();
+    let mut child = crate::sessions::session_record(&live.store, source).unwrap();
+    child.id = Uuid::now_v7();
+    child.source_session_id = Some(source);
+    live.store.with(|c| {
+        c.execute("INSERT INTO sessions (id, project_id, workspace_id, title, tool, cwd, created_at, source_session_id)
+            SELECT ?1, project_id, workspace_id, 'new conversation', tool, cwd, created_at, id FROM sessions WHERE id = ?2", params![child.id, source])?;
+        Ok(())
+    }).unwrap();
+    let (archive, _) = archive::create(&live.src(), &live.home.join("backups"), None).unwrap();
+    let check = live.home.join("checked-handoff");
+    archive::verify(&archive, &check).unwrap();
+    let restored = Store::open(&check.join("runwick.db")).unwrap();
+    assert_eq!(crate::sessions::session_record(&restored, child.id).unwrap().source_session_id, Some(source));
+    assert_eq!(crate::sessions::session_record(&restored, source).unwrap().source_session_id, None);
+    assert_eq!(
+        restored.with(|c| c.query_row("SELECT text FROM messages", [], |r| r.get::<_, String>(0))).unwrap(),
+        "original request"
+    );
+}
+
+#[test]
 fn a_backup_is_made_while_the_store_is_open_and_verifies() {
     let live = Live::new();
     live.page("배포 절차", "# 배포 절차\n\n1. 빌드\n");

@@ -286,6 +286,7 @@ fn recent(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: runwick_core
         }
         return;
     };
+    super::context::handoff_links(app, ui, host, &cx);
     if cx.messages.is_empty() {
         note(ui, "아직 수집된 대화가 없어요. CLI에 메시지를 보내면 몇 초 안에 여기에 남아요.");
         return;

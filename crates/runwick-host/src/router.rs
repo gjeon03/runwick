@@ -145,6 +145,7 @@ mod window_tests {
             PrefsSetEditor::NAME,
             SyncConnect::NAME,
             SessionsStart::NAME,
+            SessionsHandoff::NAME,
             SessionsStop::NAME,
             SessionsRestart::NAME,
             SessionsUpdate::NAME,

@@ -50,6 +50,7 @@ pub enum Act {
     },
     StopSession(crate::client::HostKey, SessionId),
     Restart(crate::client::HostKey, SessionId, bool),
+    Handoff(crate::client::HostKey, SessionId),
     ArchiveSession(crate::client::HostKey, SessionId),
     StopAndArchive(crate::client::HostKey, SessionId),
     ToggleEnded(WsKey),
@@ -150,6 +151,7 @@ fn apply(app: &mut App, ctx: &egui::Context, act: Act) {
         Act::OpenSession { project, ws, session, hidden } => actions::open_session(app, project, ws, session, hidden),
         Act::StopSession(host, id) => app.shell.modal.ask_stop(host, id),
         Act::Restart(host, id, resume) => actions::restart_session(app, host, id, resume),
+        Act::Handoff(host, id) => actions::handoff_session(app, host, id),
         Act::ArchiveSession(host, id) => sessions::set_archived(app, host, id, true),
         Act::StopAndArchive(host, id) => app.shell.modal.ask_stop_and_archive(host, id),
         Act::ToggleEnded(ws) => {
