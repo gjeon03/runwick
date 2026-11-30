@@ -1,9 +1,11 @@
 #!/bin/sh
-# Render the icon sources in assets/icons/*.svg into the committed raster files:
-#   AppIcon.icns       app bundle icon (scripts/bundle-macos.sh)
-#   runwick-512.png    window / Dock icon embedded in the app
-#   tray@2x.png        menu bar template image embedded in `runwick menubar`
-# Needs Google Chrome (headless SVG rendering), sips and iconutil (macOS). Run it after editing an SVG.
+# Derive the committed icon files from their sources in assets/icons:
+#   runwick-1024.png (app icon master, macOS rounded square on a transparent canvas) ->
+#     AppIcon.icns       app bundle icon (scripts/bundle-macos.sh)
+#     runwick-512.png    window / Dock icon embedded in the app
+#     site/assets/icon.png, site/assets/favicon.png
+#   tray.svg -> tray@2x.png  menu bar template image embedded in `runwick menubar`
+# Needs Google Chrome (headless SVG rendering), sips and iconutil (macOS). Run it after changing a source.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -25,16 +27,17 @@ render() {
   [ -s "$4" ] || { echo "rendering $1 failed" >&2; exit 1; }
 }
 
-render "$ICONS/runwick.svg" 1024 1024 "$WORK/icon-1024.png"
 render "$ICONS/tray.svg" 24 44 "$ICONS/tray@2x.png"
 
 SET="$WORK/AppIcon.iconset"
 mkdir -p "$SET"
 for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" "$WORK/icon-1024.png" --out "$SET/icon_${size}x${size}.png" >/dev/null
+  sips -z "$size" "$size" "$ICONS/runwick-1024.png" --out "$SET/icon_${size}x${size}.png" >/dev/null
   double=$((size * 2))
-  sips -z "$double" "$double" "$WORK/icon-1024.png" --out "$SET/icon_${size}x${size}@2x.png" >/dev/null
+  sips -z "$double" "$double" "$ICONS/runwick-1024.png" --out "$SET/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$SET" -o "$ICONS/AppIcon.icns"
 cp "$SET/icon_512x512.png" "$ICONS/runwick-512.png"
-echo "rendered: $ICONS/AppIcon.icns, runwick-512.png, tray@2x.png"
+cp "$SET/icon_512x512.png" "$ROOT/site/assets/icon.png"
+sips -z 64 64 "$ICONS/runwick-1024.png" --out "$ROOT/site/assets/favicon.png" >/dev/null
+echo "rendered: $ICONS/AppIcon.icns, runwick-512.png, tray@2x.png, site/assets/icon.png, site/assets/favicon.png"

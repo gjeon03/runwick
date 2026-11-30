@@ -34,7 +34,7 @@ pub struct Options {
     pub exe: PathBuf,
 }
 
-/// Window and Dock icon (rendered from assets/icons/runwick.svg by scripts/render-icons.sh).
+/// Window and Dock icon (derived from assets/icons/runwick-1024.png by scripts/render-icons.sh).
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/runwick-512.png");
 
 pub fn run(opts: Options) -> anyhow::Result<()> {
