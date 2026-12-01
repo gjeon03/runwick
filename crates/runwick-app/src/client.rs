@@ -341,6 +341,16 @@ pub struct Hub {
 }
 
 impl Hub {
+    #[cfg(test)]
+    pub(crate) fn offline(ctx: egui::Context) -> Self {
+        Self {
+            conns: HashMap::new(),
+            entries: HashMap::new(),
+            ctx,
+            inbox: Arc::new(Mutex::new(Inbox { results: vec![], events: vec![], tasks: vec![] })),
+        }
+    }
+
     pub fn new(ctx: egui::Context, exe: PathBuf) -> Self {
         let inbox = Arc::new(Mutex::new(Inbox { results: vec![], events: vec![], tasks: vec![] }));
         let mut hub = Hub { conns: HashMap::new(), entries: HashMap::new(), inbox, ctx };

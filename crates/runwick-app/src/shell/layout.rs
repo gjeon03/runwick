@@ -173,7 +173,7 @@ pub fn best_workspace(
         .max_by_key(|w| (w.last_used_at, matches!(w.kind, runwick_core::api::projects::WorkspaceKind::Default)))
 }
 
-/// Keep the active/split tab ids pointing at existing tabs.
+/// Keep every visible pane and its focus pointing at existing tabs.
 pub fn fix_active(set: &mut crate::state::TabSet) {
     set.repair();
 }
@@ -184,16 +184,22 @@ mod tests {
     use crate::state::{Tab, TabSet};
 
     #[test]
-    fn fix_active_falls_back_and_clears_bad_split() {
+    fn fix_active_prunes_missing_panes_and_keeps_the_valid_survivor() {
+        use crate::state::layout::{Axis, Node};
         let mut set = TabSet {
             tabs: vec![Tab { id: 1, kind: TabKind::Start }, Tab { id: 2, kind: TabKind::History }],
-            active: Some(9),
-            split: Some(2),
+            layout: Some(Node::Split {
+                axis: Axis::Horizontal,
+                children: vec![Node::Pane { id: 1, tab: 9 }, Node::Pane { id: 2, tab: 2 }],
+                shares: vec![0.5, 0.5],
+            }),
+            focused_pane: Some(1),
             ..Default::default()
         };
         fix_active(&mut set);
-        assert_eq!(set.active, Some(2));
-        assert_eq!(set.split, None);
+        assert_eq!(set.focused_tab(), Some(2));
+        assert_eq!(set.pane_count(), 1);
+        assert_eq!(set.focused_pane, Some(2));
     }
 
     #[test]

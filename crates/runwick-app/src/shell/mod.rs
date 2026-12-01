@@ -8,6 +8,7 @@ mod keys;
 pub mod layout;
 pub mod modal;
 mod palette;
+pub mod panes;
 mod right;
 mod session_bar;
 mod settings_page;
@@ -131,12 +132,33 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
     layout::tick(app, &ctx);
 }
 
+struct WorkGeometry {
+    narrow: bool,
+    rail: bool,
+    overlay: bool,
+    center: Rect,
+}
+
+fn work_geometry(app: &App, ctx: &egui::Context) -> WorkGeometry {
+    let window = ctx.content_rect();
+    let narrow = window.width() <= size::NARROW_WINDOW + 0.5;
+    let rail = narrow || app.ui.sidebar_collapsed;
+    let sidebar = if rail { size::SIDEBAR_COLLAPSED } else { app.ui.sidebar_width };
+    let right = app.ui.right_width.clamp(size::RIGHT_PANEL_MIN, size::RIGHT_PANEL_MAX);
+    let overlay = app.ui.right.is_some() && window.width() - sidebar - right < size::CENTER_MIN;
+    let mut center = window;
+    center.min.x += sidebar;
+    center.min.y += size::TITLEBAR;
+    if app.ui.right.is_some() && !overlay {
+        center.max.x -= right;
+    }
+    WorkGeometry { narrow, rail, overlay, center }
+}
+
 fn work(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
-    let win_w = ctx.content_rect().width();
-    // The design's 860 frame already uses the rail.
-    let narrow = win_w <= size::NARROW_WINDOW + 0.5;
-    let rail = narrow || app.ui.sidebar_collapsed;
+    let geometry = work_geometry(app, &ctx);
+    let (narrow, rail, overlay) = (geometry.narrow, geometry.rail, geometry.overlay);
     if !narrow {
         app.shell.sidebar.flyout = false;
     }
@@ -145,10 +167,7 @@ fn work(app: &mut App, ui: &mut egui::Ui) {
     } else {
         sidebar::show(app, ui);
     }
-    let side_w = if rail { size::SIDEBAR_COLLAPSED } else { app.ui.sidebar_width };
     let panel = app.ui.right;
-    let right_w = app.ui.right_width.clamp(size::RIGHT_PANEL_MIN, size::RIGHT_PANEL_MAX);
-    let overlay = panel.is_some() && win_w - side_w - right_w < size::CENTER_MIN;
     if let (Some(p), false) = (&panel, overlay) {
         right::show_docked(app, ui, p);
     }
@@ -172,9 +191,9 @@ fn open_requested_overlay(app: &mut App, ctx: &egui::Context) {
     }
     match req.as_str() {
         "palette" => palette::open(app, ctx),
-        "split-picker" => split_picker::open(app, ws, crate::state::Pane::Right),
+        "split-picker" => panes::perform(app, panes::Command::Split(crate::state::layout::Direction::Right)),
         "flyout" => app.shell.sidebar.flyout = true,
-        "stop" => match app.ui.active_tab().map(|t| t.kind.clone()) {
+        "stop" => match app.ui.focused_tab().map(|t| t.kind.clone()) {
             Some(crate::state::TabKind::Terminal { host, session }) => app.shell.modal.ask_stop(host, session),
             _ => return,
         },

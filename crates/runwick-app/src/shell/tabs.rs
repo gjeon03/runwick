@@ -1,11 +1,12 @@
 //! Tab bar of the selected workspace (38): tool mark, title, state dot, close. Closing a
 //! terminal tab only hides it; the run continues. `+` opens the CLI chooser, the split button
-//! shows two tabs side by side.
+//! opens the directional split menu.
 
-use super::{actions, data, split_picker, widgets};
+use super::{actions, data, panes, widgets};
 use crate::App;
 use crate::icons;
-use crate::state::{Pane, Tab, TabId, TabKind, WsKey};
+use crate::state::layout::Direction;
+use crate::state::{Tab, TabId, TabKind, WsKey};
 use crate::theme::{self, Tone, c, font, icon_font, size, ty};
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2};
 use runwick_core::api::sessions::SessionInfo;
@@ -104,8 +105,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
     ui.painter().rect_filled(bar, CornerRadius::ZERO, c::NAV);
     ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, c::LINE));
     let set = app.ui.tabset(&ws).cloned().unwrap_or_default();
-    let split_on = set.split.is_some();
-    let split_label = if split_on { "분할 닫기" } else { "나란히 보기" };
+    let split_on = set.pane_count() > 1;
+    let visible_tabs = set.panes();
+    let split_label = "나누기";
     let split_w = widgets::text_width(ui, split_label, font(ty::SMALL)) + 37.0;
     let tools_w = 6.0 + 26.0 + 4.0 + split_w + 6.0;
     let tabs_rect = Rect::from_min_max(bar.min, Pos2::new(bar.right() - tools_w, bar.bottom() - 1.0));
@@ -135,7 +137,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                             Vec2::new(tab_w, strip.height()),
                         );
                         let active = set.focused_tab() == Some(tab.id);
-                        let in_split = set.active == Some(tab.id) || set.split == Some(tab.id);
+                        let in_split = visible_tabs.iter().any(|(_, id)| *id == tab.id);
                         let lk = look(app, tab, &sessions);
                         let (hit, resp) = tab_ui(ui, r, tab, &lk, active, in_split, i);
                         resp.dnd_set_drag_payload(TabDrag { ws, id: tab.id });
@@ -150,10 +152,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                             app.shell.center.revealed_tab = Some(tab.id);
                         }
                         resp.context_menu(|ui| {
-                            if set.active != Some(tab.id)
-                                && widgets::menu_item(ui, icons::COLUMNS_2, "나란히 보기").clicked()
-                            {
-                                split_with = Some(tab.id);
+                            for (direction, glyph, label) in [
+                                (Direction::Right, icons::ARROW_RIGHT, "오른쪽에 열기"),
+                                (Direction::Down, icons::ARROW_DOWN, "아래에 열기"),
+                                (Direction::Left, icons::ARROW_LEFT, "왼쪽에 열기"),
+                                (Direction::Up, icons::ARROW_UP, "위에 열기"),
+                            ] {
+                                if widgets::menu_item(ui, glyph, label).clicked() {
+                                    split_with = Some((tab.id, direction));
+                                }
                             }
                             if ui
                                 .add_enabled_ui(i > 0, |ui| widgets::menu_item(ui, icons::ARROW_LEFT, "왼쪽으로 이동"))
@@ -218,7 +225,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                 });
         });
     }
-    // Tools: new session, side by side.
+    // Keep the shared strip compact while exposing layout actions in one menu.
     let plus =
         Rect::from_center_size(Pos2::new(tools_rect.left() + 6.0 + 13.0, tools_rect.center().y), Vec2::splat(26.0));
     let split_r = Rect::from_min_size(Pos2::new(plus.right() + 4.0, plus.top()), Vec2::new(split_w, 26.0));
@@ -228,11 +235,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
         }
     });
     ui.scope_builder(egui::UiBuilder::new().max_rect(split_r), |ui| {
-        let tip = if split_on {
-            "분할을 닫아도 두 탭은 유지돼요"
-        } else {
-            "옆에 열 CLI, 탭, 파일을 골라요"
-        };
         let resp = widgets::pill_button(
             ui,
             Some(icons::COLUMNS_2),
@@ -240,7 +242,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
             26.0,
             if split_on { c::CONTROL } else { c::NAV },
         )
-        .on_hover_text(tip);
+        .on_hover_text("선택한 칸을 나누고 배치를 조절해요");
         if split_on {
             ui.painter().rect_stroke(
                 split_r,
@@ -249,19 +251,32 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                 egui::StrokeKind::Inside,
             );
         }
-        if resp.clicked() {
-            if split_on {
-                app.ui.tabset_mut(&ws).close_pane(Pane::Right);
-            } else {
-                split_picker::open(app, ws, Pane::Right);
+        egui::Popup::menu(&resp).show(|ui| {
+            ui.set_min_width(200.0);
+            for (label, command) in [
+                ("오른쪽으로 나누기  ⌘D", panes::Command::Split(Direction::Right)),
+                ("아래로 나누기  ⌘⇧D", panes::Command::Split(Direction::Down)),
+            ] {
+                if widgets::menu_item(ui, icons::COLUMNS_2, label).clicked() {
+                    panes::perform(app, command);
+                }
             }
-        }
+            if split_on {
+                ui.separator();
+                if widgets::menu_item(ui, icons::COLUMNS_2, "크기 균등하게  ⌘⌃=").clicked() {
+                    panes::perform(app, panes::Command::Equalize);
+                }
+                if widgets::menu_item(ui, icons::X, "분할 모두 닫기").clicked() {
+                    panes::perform(app, panes::Command::CloseAll);
+                }
+            }
+        });
     });
     if let Some(id) = activate {
         app.ui.tabset_mut(&ws).select_tab(id);
     }
-    if let Some(id) = split_with {
-        app.ui.tabset_mut(&ws).show_in_pane(id, Pane::Right);
+    if let Some((id, direction)) = split_with {
+        panes::open_tab(app, ws, id, direction);
     }
     if let Some((id, gap)) = reorder {
         app.ui.tabset_mut(&ws).reorder(id, gap);

@@ -140,9 +140,18 @@ pub(super) fn start_session_in_pane(
     project: ProjectId,
     tool: Tool,
     title: Option<String>,
-    pane: Option<crate::state::Pane>,
+    pane: Option<super::panes::Target>,
 ) {
-    let (cols, rows) = app.shell.center.terminal_grid();
+    let pane = pane.or_else(|| app.ui.tabset(&ws).and_then(|set| set.focused_pane).map(super::panes::Target::Replace));
+    let (cols, rows) = if let Some(target) = pane {
+        let Some(grid) = super::panes::target_grid(app, ws, target) else {
+            app.toast_info(super::panes::TOO_SMALL);
+            return;
+        };
+        grid
+    } else {
+        app.shell.center.terminal_grid()
+    };
     app.shell.center.starting = Some(tool);
     let params = StartSession {
         workspace_id: ws.id,
@@ -162,7 +171,11 @@ pub(super) fn start_session_in_pane(
                 if let Some(pane) = pane {
                     select_workspace(app, project, ws);
                     app.shell.center.note_opened(info.session.id);
-                    app.ui.open_tab_in_pane(ws, TabKind::Terminal { host: ws.host, session: info.session.id }, pane);
+                    let kind = TabKind::Terminal { host: ws.host, session: info.session.id };
+                    let id = app.ui.ensure_tab(ws, kind);
+                    if !super::panes::place_tab(app, ws, id, pane) {
+                        app.toast_info("시작한 CLI는 탭 막대에 있어요");
+                    }
                 } else {
                     open_session(app, project, ws, info.session.id, false);
                 }

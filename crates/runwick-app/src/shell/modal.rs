@@ -109,7 +109,7 @@ pub(super) fn show_session_chooser(
     app: &mut App,
     ctx: &egui::Context,
     ws: WsKey,
-    target: Option<(crate::state::Pane, Tool)>,
+    target: Option<(super::panes::Target, Tool)>,
 ) -> bool {
     let wq = data::workspaces(app);
     let Some(list) = wq.data else {
@@ -143,8 +143,29 @@ pub(super) fn show_session_chooser(
     let mut title = std::mem::take(&mut st.new_title);
     let focus = std::mem::take(&mut st.focus_next);
     let starting = app.shell.center.starting;
+    let composing = app.shell.keys.composing;
     let mut start = false;
     let mut cancel = false;
+    if target.is_some() && !composing {
+        let (down, up, enter) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            )
+        });
+        let enabled: Vec<_> = lines.iter().filter(|(_, line, _)| line.startable).map(|(tool, _, _)| *tool).collect();
+        if !enabled.is_empty() {
+            let index = enabled.iter().position(|tool| *tool == chosen).unwrap_or(0);
+            if down {
+                chosen = enabled[(index + 1) % enabled.len()];
+            }
+            if up {
+                chosen = enabled[(index + enabled.len() - 1) % enabled.len()];
+            }
+            start = enter && enabled.contains(&chosen);
+        }
+    }
     let ((), close) = dialog(ctx, "new-session", 520.0, |ui| {
         dialog_title(ui, "새 CLI 세션", Some(&format!("{project} / {} · {}", w.name, data::tilde(&w.path))));
         for (tool, line, _) in &lines {
@@ -212,7 +233,7 @@ pub(super) fn show_session_chooser(
         if focus {
             te.request_focus();
         }
-        if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        if !composing && te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             start = true;
         }
         ui.add_space(6.0);
@@ -241,7 +262,8 @@ pub(super) fn show_session_chooser(
     let st = &mut app.shell.modal;
     st.new_tool = Some(chosen);
     st.new_title = title;
-    if start && starting.is_none() {
+    let (start, close) = chooser_requests(composing, start, close, cancel);
+    if start && starting.is_none() && lines.iter().any(|(tool, line, _)| *tool == chosen && line.startable) {
         let t = st.new_title.trim().to_string();
         st.new_tool = None;
         st.new_title.clear();
@@ -255,12 +277,16 @@ pub(super) fn show_session_chooser(
         );
         return false;
     }
-    if close || cancel {
+    if close {
         st.new_tool = None;
         st.new_title.clear();
         return false;
     }
     true
+}
+
+fn chooser_requests(composing: bool, start: bool, close: bool, cancel: bool) -> (bool, bool) {
+    (!composing && start, cancel || (!composing && close))
 }
 
 /// Rename a project, workspace or session.
@@ -528,4 +554,19 @@ fn stop_and_archive(app: &mut App, host: HostKey, session: SessionId) {
             Err(e) => app.toast_error(&format!("실행을 종료하지 못해 보관하지 않았어요: {}", e.message)),
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chooser_requests;
+
+    #[test]
+    fn session_chooser_keeps_composition_enter_and_escape_without_starting_or_closing() {
+        assert_eq!(chooser_requests(true, true, false, false), (false, false));
+        assert_eq!(chooser_requests(true, false, true, false), (false, false));
+        assert_eq!(chooser_requests(true, true, true, false), (false, false));
+        assert_eq!(chooser_requests(false, true, false, false), (true, false));
+        assert_eq!(chooser_requests(false, false, true, false), (false, true));
+        assert_eq!(chooser_requests(true, false, false, true), (false, true));
+    }
 }

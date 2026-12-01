@@ -22,7 +22,7 @@ use runwick_core::api::sessions::{
 };
 use std::time::{Duration, Instant};
 
-const RESIZE_DEBOUNCE: Duration = Duration::from_millis(100);
+use super::resize::DEBOUNCE as RESIZE_DEBOUNCE;
 const BLINK: Duration = Duration::from_millis(530);
 /// The cursor stops blinking (stays on) after this long without input or output.
 const BLINK_FOR: Duration = Duration::from_secs(10);
@@ -221,28 +221,24 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId,
         let host_size = live.as_ref().map(|l| GridSize { cols: l.cols, rows: l.rows });
         let host_differs = host_size.is_some_and(|h| h != desired)
             && view.sent_size.is_none_or(|(s, at)| s != desired || at.elapsed() > Duration::from_secs(2));
-        if desired != current || host_differs {
-            let since = match view.pending_resize {
-                Some((d, at)) if d == desired => at,
-                _ => {
-                    view.pending_resize = Some((desired, Instant::now()));
-                    Instant::now()
-                }
-            };
-            if since.elapsed() >= RESIZE_DEBOUNCE {
-                view.pending_resize = None;
-                view.sent_size = Some((desired, Instant::now()));
-                view.shared.lock().resize(desired);
-                app.hub.call::<SessionsResize>(
-                    host,
-                    Resize { id: session, cols: desired.cols, rows: desired.rows },
-                    |_, _| {}, // refused when another client took input meanwhile; its size wins
-                );
-            } else {
-                ctx.request_repaint_after(RESIZE_DEBOUNCE - since.elapsed());
-            }
-        } else {
-            view.pending_resize = None;
+        let now = Instant::now();
+        if super::resize::due(
+            &mut view.pending_resize,
+            desired,
+            desired != current || host_differs,
+            app.shell.center.resizing,
+            app.shell.center.resize_released,
+            now,
+        ) {
+            view.sent_size = Some((desired, now));
+            view.shared.lock().resize(desired);
+            app.hub.call::<SessionsResize>(
+                host,
+                Resize { id: session, cols: desired.cols, rows: desired.rows },
+                |_, _| {},
+            );
+        } else if let Some((_, since)) = view.pending_resize {
+            ctx.request_repaint_after(RESIZE_DEBOUNCE.saturating_sub(since.elapsed()));
         }
     }
 
@@ -250,7 +246,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId,
     let view = app.terms.views.get_mut(&key).expect("view exists");
     let id = ui.scope_id().with(("terminal", host, session));
     let resp = ui.interact(term_area, id, Sense::click_and_drag());
-    let overlay_open = app.ui.modal.is_some() || app.ui.palette_open;
+    let overlay_open = app.ui.modal.is_some()
+        || app.ui.palette_open
+        || app.shell.center.picker_open()
+        || app.shell.modal.stop.is_some();
     if mode == Mode::Interactive {
         let nothing_focused = ctx.memory(|mem| mem.focused().is_none());
         if resp.clicked() || resp.drag_started() || (view.want_focus && !overlay_open && nothing_focused) {
@@ -258,7 +257,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId,
             view.want_focus = false;
         }
     }
-    let focused = resp.has_focus();
+    let focused = resp.has_focus() && !overlay_open;
     view.has_focus = focused;
     if focused {
         ctx.memory_mut(|mem| {

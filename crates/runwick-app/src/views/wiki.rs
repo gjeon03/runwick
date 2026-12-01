@@ -25,6 +25,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 #[derive(Default)]
 pub struct State {
     tabs: HashMap<TabId, TabState>,
+    pending_pages: HashMap<TabId, String>,
     graphs: HashMap<TabId, graph::GraphState>,
     md: egui_commonmark::CommonMarkCache,
     dialog: Option<dialogs::Dialog>,
@@ -86,6 +87,7 @@ pub fn show_tab(app: &mut App, ui: &mut egui::Ui, project: ProjectId, page: Opti
         st.init = true;
         st.page = page.map(str::to_string);
     }
+    apply_pending_page(&mut app.feat.wiki, tab, &mut st);
     egui::Frame::new().fill(c::DOC).show(ui, |ui| {
         ui.set_min_size(ui.available_size());
         if st.review.is_some() {
@@ -97,6 +99,8 @@ pub fn show_tab(app: &mut App, ui: &mut egui::Ui, project: ProjectId, page: Opti
             home::show(app, ui, &cx, &mut st);
         }
     });
+    // Link callbacks can navigate while this tab's state is borrowed by its renderer.
+    apply_pending_page(&mut app.feat.wiki, tab, &mut st);
     app.feat.wiki.tabs.insert(tab, st);
     dialogs::show(app, ui.ctx());
 }
@@ -217,7 +221,7 @@ pub(crate) fn new_page_from(app: &mut App, project: ProjectId, ws: crate::state:
         actions::select_workspace(app, project, ws);
     }
     actions::open_center_tab(app, TabKind::Wiki { project, page: None });
-    let Some(tab) = app.ui.current_tabset().and_then(|s| s.active) else {
+    let Some(tab) = app.ui.current_tabset().and_then(|s| s.focused_tab()) else {
         return;
     };
     let cx = ctx_for(app, project, tab);
@@ -227,14 +231,32 @@ pub(crate) fn new_page_from(app: &mut App, project: ProjectId, ws: crate::state:
 /// Open a page in the wiki tab of the selected workspace (creating the tab if needed).
 pub(crate) fn open_page(app: &mut App, project: ProjectId, slug: &str) {
     actions::open_center_tab(app, TabKind::Wiki { project, page: None });
-    let Some(id) = app.ui.current_tabset().and_then(|s| s.active) else {
+    let Some(id) = app.ui.current_tabset().and_then(|s| s.focused_tab()) else {
         return;
     };
-    let st = app.feat.wiki.tabs.entry(id).or_default();
+    queue_page(&mut app.feat.wiki, id, slug);
+}
+
+fn queue_page(state: &mut State, tab: TabId, slug: &str) {
+    if let Some(st) = state.tabs.get_mut(&tab) {
+        navigate_page(st, slug.to_string());
+    } else {
+        state.pending_pages.insert(tab, slug.to_string());
+    }
+}
+
+fn apply_pending_page(state: &mut State, tab: TabId, st: &mut TabState) {
+    if let Some(slug) = state.pending_pages.remove(&tab) {
+        navigate_page(st, slug);
+    }
+}
+
+fn navigate_page(st: &mut TabState, slug: String) {
     st.init = true;
-    st.page = Some(slug.to_string());
+    st.page = Some(slug);
     st.review = None;
     st.history = None;
+    st.title = None;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -402,6 +424,23 @@ pub(crate) fn offline_banner(ui: &mut egui::Ui, cx: &Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_during_render_updates_only_the_target_wiki_tab() {
+        let mut state = State::default();
+        state.tabs.insert(1, TabState { page: Some("left".into()), ..Default::default() });
+        state.tabs.insert(2, TabState { page: Some("right".into()), ..Default::default() });
+        let mut rendering = state.tabs.remove(&2).unwrap();
+        queue_page(&mut state, 2, "next-right");
+        assert_eq!(state.tabs[&1].page.as_deref(), Some("left"));
+        apply_pending_page(&mut state, 2, &mut rendering);
+        state.tabs.insert(2, rendering);
+        assert_eq!(state.tabs[&2].page.as_deref(), Some("next-right"));
+        assert!(state.pending_pages.is_empty());
+        queue_page(&mut state, 1, "next-left");
+        assert_eq!(state.tabs[&1].page.as_deref(), Some("next-left"));
+        assert_eq!(state.tabs[&2].page.as_deref(), Some("next-right"));
+    }
 
     #[test]
     fn seed_quotes_the_words_and_links_the_source() {

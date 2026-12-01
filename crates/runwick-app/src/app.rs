@@ -41,6 +41,25 @@ pub struct App {
 }
 
 impl App {
+    #[cfg(test)]
+    pub(crate) fn offline(ctx: &egui::Context) -> Self {
+        theme::install_fonts(ctx);
+        theme::apply_style(ctx);
+        Self {
+            hub: Hub::offline(ctx.clone()),
+            ui: UiState::default(),
+            feat: Features::default(),
+            terms: terminal::Terminals::default(),
+            shell: shell::State::default(),
+            toasts: Vec::new(),
+            exe: PathBuf::new(),
+            #[cfg(any(debug_assertions, feature = "verify-hooks"))]
+            snapshot: None,
+            #[cfg(any(debug_assertions, feature = "verify-hooks"))]
+            verify: None,
+        }
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>, exe: PathBuf) -> Self {
         theme::install_fonts(&cc.egui_ctx);
         theme::apply_style(&cc.egui_ctx);

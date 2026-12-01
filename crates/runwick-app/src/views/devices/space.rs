@@ -310,7 +310,7 @@ fn input_line(app: &mut App, ws: WsKey, live: bool, name: &str) -> (String, egui
         return ("보내지 않음 · 연결되면 다시 확인해요".into(), c::TEXT_3);
     }
     let active = app.ui.tabset(&ws).and_then(|s| {
-        let id = s.active?;
+        let id = s.focused_tab()?;
         s.tabs.iter().find(|t| t.id == id).map(|t| t.kind.clone())
     });
     let Some(TabKind::Terminal { host, session }) = active else {

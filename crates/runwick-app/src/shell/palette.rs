@@ -1,10 +1,11 @@
 //! Command palette (⌘K): fuzzy search over commands, projects, workspaces and sessions.
 //! ↑/↓ moves, Enter runs, Esc closes and returns focus.
 
-use super::{actions, data, widgets};
+use super::{actions, data, panes, widgets};
 use crate::App;
 use crate::client::HostKey;
 use crate::icons;
+use crate::state::layout::Direction;
 use crate::state::{Modal, RightPanel, SidebarMode, TabKind, WsKey};
 use crate::theme::{self, c, font, icon_font, medium, size};
 use egui::{Align2, CornerRadius, Key, Pos2, Rect, RichText, Sense, Vec2};
@@ -48,7 +49,7 @@ enum Action {
     Quit,
     Activity,
     ToggleSidebar,
-    SideBySide,
+    Pane(panes::Command),
     Files,
     Project(ProjectId),
     Workspace(ProjectId, WsKey),
@@ -111,7 +112,7 @@ fn commands(app: &App) -> Vec<Entry> {
         action,
     };
     let collapsed = app.ui.sidebar_collapsed;
-    vec![
+    let mut entries = vec![
         cmd("새 세션", "선택한 작업 공간에서 CLI 시작", icons::PLUS, "⌘T", Action::NewSession),
         cmd("폴더 열기", "폴더를 프로젝트로 열기", icons::FOLDER_PLUS, "⌘O", Action::OpenFolder),
         cmd("대화 검색", "기록과 핀", icons::HISTORY, "⌘⇧F", Action::History),
@@ -119,17 +120,6 @@ fn commands(app: &App) -> Vec<Entry> {
         cmd("위키", "선택한 프로젝트의 위키", icons::BOOK_OPEN, "", Action::Wiki),
         cmd("타임라인", "선택한 프로젝트의 타임라인", icons::CHART_GANTT, "", Action::Timeline),
         cmd("분리해서 작업", "worktree 공간을 만들어 따로 작업", icons::GIT_BRANCH, "", Action::SplitWork),
-        cmd(
-            if app.ui.current_tabset().is_some_and(|s| s.split.is_some()) {
-                "분할 닫기"
-            } else {
-                "나란히 보기"
-            },
-            "옆에 열 CLI, 탭, 파일 고르기",
-            icons::COLUMNS_2,
-            "",
-            Action::SideBySide,
-        ),
         cmd("파일 보기", "사이드바를 파일 목록으로", icons::FOLDER_OPEN, "", Action::Files),
         cmd(
             if collapsed { "사이드바 펼치기" } else { "사이드바 접기" },
@@ -140,7 +130,59 @@ fn commands(app: &App) -> Vec<Entry> {
         ),
         cmd("설정", "CLI 도구, 환경변수, 기기, 백업", icons::SLIDERS_HORIZONTAL, "⌘,", Action::Settings),
         cmd("작업까지 종료…", "실행 중인 작업을 확인하고 멈춘 뒤 종료", icons::POWER, "", Action::Quit),
-    ]
+    ];
+    entries.extend(pane_commands(app.ui.current_tabset().is_some_and(|s| s.zoomed)));
+    entries
+}
+
+fn pane_commands(zoomed: bool) -> Vec<Entry> {
+    use panes::Command;
+    let entries = [
+        ("오른쪽으로 나누기", "오른쪽 칸에 열 CLI, 탭, 파일 고르기", "⌘D", Command::Split(Direction::Right)),
+        ("아래로 나누기", "아래 칸에 열 CLI, 탭, 파일 고르기", "⌘⇧D", Command::Split(Direction::Down)),
+        ("왼쪽으로 나누기", "왼쪽 칸에 열 CLI, 탭, 파일 고르기", "", Command::Split(Direction::Left)),
+        ("위로 나누기", "위 칸에 열 CLI, 탭, 파일 고르기", "", Command::Split(Direction::Up)),
+        ("왼쪽 칸으로 이동", "현재 배치에서 왼쪽에 있는 칸 선택", "⌘⌥←", Command::Focus(Direction::Left)),
+        ("오른쪽 칸으로 이동", "현재 배치에서 오른쪽에 있는 칸 선택", "⌘⌥→", Command::Focus(Direction::Right)),
+        ("위 칸으로 이동", "현재 배치에서 위에 있는 칸 선택", "⌘⌥↑", Command::Focus(Direction::Up)),
+        ("아래 칸으로 이동", "현재 배치에서 아래에 있는 칸 선택", "⌘⌥↓", Command::Focus(Direction::Down)),
+        ("이전 칸으로 이동", "배치 순서대로 이전 칸 선택", "⌘[", Command::Cycle(true)),
+        ("다음 칸으로 이동", "배치 순서대로 다음 칸 선택", "⌘]", Command::Cycle(false)),
+        (
+            if zoomed { "칸 확대 해제" } else { "현재 칸 확대" },
+            "기존 배치를 보존하며 현재 칸만 크게 보기",
+            "⌘⇧Enter",
+            Command::Zoom,
+        ),
+        ("칸 크기 균등하게", "모든 분할의 칸 크기를 같은 비율로 맞추기", "⌘⌃=", Command::Equalize),
+        (
+            "칸 경계 왼쪽으로 이동",
+            "가장 가까운 세로 경계를 왼쪽으로 40픽셀 이동",
+            "⌘⌃←",
+            Command::Resize(Direction::Left),
+        ),
+        (
+            "칸 경계 오른쪽으로 이동",
+            "가장 가까운 세로 경계를 오른쪽으로 40픽셀 이동",
+            "⌘⌃→",
+            Command::Resize(Direction::Right),
+        ),
+        ("칸 경계 위로 이동", "가장 가까운 가로 경계를 위로 40픽셀 이동", "⌘⌃↑", Command::Resize(Direction::Up)),
+        ("칸 경계 아래로 이동", "가장 가까운 가로 경계를 아래로 40픽셀 이동", "⌘⌃↓", Command::Resize(Direction::Down)),
+        ("현재 칸 내용 바꾸기", "현재 칸에 열 CLI, 탭, 파일 다시 고르기", "", Command::Replace),
+        ("현재 칸 닫기", "칸을 닫고 탭과 실행은 유지", "", Command::Close),
+        ("분할 모두 닫기", "현재 칸만 남기고 모든 탭과 실행은 유지", "", Command::CloseAll),
+    ];
+    entries
+        .into_iter()
+        .map(|(title, sub, hint, command)| Entry {
+            title: title.into(),
+            sub: sub.into(),
+            mark: Mark::Icon(icons::COLUMNS_2),
+            hint,
+            action: Action::Pane(command),
+        })
+        .collect()
 }
 
 fn entries(app: &mut App) -> Vec<Entry> {
@@ -388,16 +430,9 @@ fn perform(app: &mut App, a: Action) {
         },
         Action::Quit => app.ui.modal = Some(Modal::Quit),
         Action::ToggleSidebar => app.ui.sidebar_collapsed = !app.ui.sidebar_collapsed,
-        Action::SideBySide => {
+        Action::Pane(command) => {
             app.ui.page = crate::state::Page::Work;
-            if let Some(ws) = app.ui.selected_ws {
-                let set = app.ui.tabset_mut(&ws);
-                if set.split.is_some() {
-                    set.close_pane(crate::state::Pane::Right);
-                } else {
-                    super::split_picker::open(app, ws, crate::state::Pane::Right);
-                }
-            }
+            panes::perform(app, command);
         }
         Action::Files => {
             app.ui.sidebar_mode = SidebarMode::Files;

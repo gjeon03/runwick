@@ -144,7 +144,7 @@ pub fn open(app: &mut App, ws: WsKey, path: &str, side: bool) {
     app.ui.page = crate::state::Page::Work;
     let kind = TabKind::Doc { ws, path: path.to_string() };
     if side {
-        app.ui.open_tab_in_pane(ws, kind, crate::state::Pane::Right);
+        crate::shell::panes::open_kind(app, ws, kind, crate::state::layout::Direction::Right);
     } else {
         app.ui.open_tab(ws, kind);
     }
@@ -330,7 +330,13 @@ fn keys(app: &App, ctx: &egui::Context, rect: egui::Rect, e: &mut Entry, acts: &
     let focus_inside =
         ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map(|r| rect.contains(r.rect.center()));
     let active = focus_inside.unwrap_or(e.ui.focused);
-    if !active || app.shell.keys.composing || app.ui.modal.is_some() || app.ui.palette_open {
+    if !active
+        || app.shell.keys.composing
+        || app.ui.modal.is_some()
+        || app.ui.palette_open
+        || app.shell.center.picker_open()
+        || app.shell.modal.stop.is_some()
+    {
         return;
     }
     let take = |key| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, key)));
@@ -578,5 +584,62 @@ fn apply(app: &mut App, ctx: &egui::Context, key: &DocKey, act: Act) {
             app.toast(crate::state::ToastKind::Success, "경로를 복사했어요");
         }
         Act::Edited => drafts::touch(app),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focused_document_shortcuts_yield_to_picker_and_stop_overlays() {
+        for (picker, stop) in [(false, false), (true, false), (false, true)] {
+            let ctx = egui::Context::default();
+            ctx.set_os(egui::os::OperatingSystem::Mac);
+            let mut app = App::offline(&ctx);
+            let ws = WsKey { host: HostKey::Local, id: uuid::Uuid::nil() };
+            app.ui.selected_ws = Some(ws);
+            app.ui.open_tab(ws, TabKind::Doc { ws, path: "draft.md".into() });
+            let mut entry = Entry::new(Doc::new(ws, "draft.md"));
+            let mut text = "Unsaved draft".to_owned();
+            let editor_id = egui::Id::unique("document-shortcut-test");
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.add(egui::TextEdit::multiline(&mut text).id(editor_id)).request_focus();
+            });
+            output.textures_delta.clear();
+            if picker {
+                crate::shell::panes::perform(
+                    &mut app,
+                    crate::shell::panes::Command::Split(crate::state::layout::Direction::Right),
+                );
+                assert!(app.shell.center.picker_open());
+            }
+            if stop {
+                app.shell.modal.ask_stop(HostKey::Local, uuid::Uuid::nil());
+            }
+            let modifiers = Modifiers::MAC_CMD | Modifiers::COMMAND;
+            let input = egui::RawInput {
+                events: [Key::S, Key::F]
+                    .into_iter()
+                    .map(|key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers })
+                    .collect(),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                assert!(ctx.text_edit_focused());
+                let mut acts = Vec::new();
+                keys(&app, &ctx, ui.max_rect(), &mut entry, &mut acts);
+                let blocked = picker || stop;
+                assert_eq!(acts.is_empty(), blocked);
+                if !blocked {
+                    assert!(matches!(acts.as_slice(), [Act::Save]));
+                }
+                assert_eq!(entry.ui.find.open, !blocked);
+                assert_eq!(ctx.input(|i| i.key_pressed(Key::S) && i.key_pressed(Key::F)), blocked);
+                ui.add(egui::TextEdit::multiline(&mut text).id(editor_id));
+            });
+            output.textures_delta.clear();
+            assert_eq!(text, "Unsaved draft");
+        }
     }
 }

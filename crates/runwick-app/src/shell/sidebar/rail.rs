@@ -39,7 +39,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, narrow: bool) {
             let tools_top = full.bottom() - 8.0 - 3.0 * 38.0;
             if let (Some(ws), Some(project)) = (app.ui.selected_ws, app.ui.selected_project) {
                 let list = data::sessions_in(app, ws).data;
-                let active = match app.ui.active_tab().map(|t| t.kind.clone()) {
+                let active = match app.ui.focused_tab().map(|t| t.kind.clone()) {
                     Some(TabKind::Terminal { session, .. }) => Some(session),
                     _ => None,
                 };

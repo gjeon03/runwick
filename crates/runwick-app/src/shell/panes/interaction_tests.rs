@@ -1,0 +1,200 @@
+use super::*;
+use crate::client::HostKey;
+use crate::shell::center;
+use crate::state::Tab;
+use crate::state::layout::Axis;
+use egui::{Event, Modifiers, PointerButton, Pos2, Shape};
+
+fn workspace(app: &mut App) -> WsKey {
+    let ws = WsKey { host: HostKey::Local, id: uuid::Uuid::nil() };
+    app.ui.selected_ws = Some(ws);
+    app.ui.sidebar_collapsed = true;
+    let set = app.ui.tabset_mut(&ws);
+    set.tabs = (1..=3).map(|id| Tab { id, kind: TabKind::Start }).collect();
+    set.select_tab(1);
+    ws
+}
+
+struct Frame {
+    output: egui::FullOutput,
+    dividers: Vec<egui::Response>,
+}
+
+fn frame(ctx: &egui::Context, app: &mut App, ws: WsKey, size: Vec2, events: Vec<Event>) -> Frame {
+    let input =
+        egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), events, ..Default::default() };
+    let mut dividers = Vec::new();
+    let mut output = ctx.run_ui(input, |ui| {
+        center::prepare_panes(app, ctx);
+        let (body, min) = dimensions(app);
+        let geometry = app.ui.tabset(&ws).unwrap().geometry(body, min);
+        show(app, ui, ws, body);
+        for divider in geometry.dividers {
+            let id = ui.scope_id().with(("pane-divider", ws, &divider.path, divider.index));
+            if let Some(response) = ctx.read_response(id) {
+                dividers.push(response);
+            }
+        }
+    });
+    output.textures_delta.clear();
+    Frame { output, dividers }
+}
+
+fn pointer_button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+}
+
+fn text_rects(shape: &Shape, text: &str, output: &mut Vec<Rect>) {
+    match shape {
+        Shape::Text(shape) if shape.galley.text() == text => {
+            output.push(Rect::from_min_size(shape.pos, shape.galley.size()));
+        }
+        Shape::Vec(shapes) => {
+            for shape in shapes {
+                text_rects(shape, text, output);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn labels(frame: &Frame, text: &str) -> Vec<Rect> {
+    let mut rects = Vec::new();
+    for shape in &frame.output.shapes {
+        text_rects(&shape.shape, text, &mut rects);
+    }
+    rects
+}
+
+fn drag_divider(direction: Direction) {
+    let ctx = egui::Context::default();
+    let mut app = App::offline(&ctx);
+    let ws = workspace(&mut app);
+    let window = Vec2::new(1400.0, 1000.0);
+    frame(&ctx, &mut app, ws, window, vec![]);
+    let (body, min) = dimensions(&app);
+    let first = app.ui.tabset(&ws).unwrap().focused_pane.unwrap();
+    let second = app.ui.tabset_mut(&ws).split_tab(2, first, direction, body, min).unwrap();
+    app.ui.tabset_mut(&ws).focused_pane = Some(first);
+    let baseline = frame(&ctx, &mut app, ws, window, vec![]);
+    let before = app.ui.tabset(&ws).unwrap().geometry(body, min);
+    let divider = &before.dividers[0];
+    assert_eq!(divider.axis.length(divider.rect.size()), 1.0);
+    assert_eq!(baseline.dividers.len(), 1);
+    assert_eq!(divider.axis.length(baseline.dividers[0].rect.size()), 7.0);
+    assert_eq!(baseline.dividers[0].rect, divider.handle());
+
+    let offset = match divider.axis {
+        Axis::Horizontal => Vec2::new(2.5, 0.0),
+        Axis::Vertical => Vec2::new(0.0, 2.5),
+    };
+    let press = divider.rect.center() + offset;
+    assert!(!divider.rect.contains(press));
+    assert!(divider.handle().contains(press));
+    frame(&ctx, &mut app, ws, window, vec![Event::PointerMoved(press)]);
+    frame(&ctx, &mut app, ws, window, vec![pointer_button(press, true)]);
+    assert!(app.shell.center.resizing, "the wider handle must suppress PTY resizing on press");
+    assert!(!app.shell.center.resize_released);
+    assert_eq!(app.ui.tabset(&ws).unwrap().focused_pane, Some(first));
+
+    let movement = match divider.axis {
+        Axis::Horizontal => Vec2::new(45.0, 0.0),
+        Axis::Vertical => Vec2::new(0.0, 45.0),
+    };
+    let dragged = press + movement;
+    frame(&ctx, &mut app, ws, window, vec![Event::PointerMoved(dragged)]);
+    let after = app.ui.tabset(&ws).unwrap().geometry(body, min);
+    let growth = divider.axis.length(after.pane(first).unwrap().size())
+        - divider.axis.length(before.pane(first).unwrap().size());
+    assert!((growth - 45.0).abs() < 0.01, "{direction:?} handle drag changed size by {growth}");
+    assert!(app.shell.center.resizing);
+    assert!(
+        divider.axis.length(after.pane(second).unwrap().size())
+            < divider.axis.length(before.pane(second).unwrap().size())
+    );
+
+    let held = app.ui.tabset(&ws).unwrap().clone();
+    frame(&ctx, &mut app, ws, window, vec![]);
+    assert!(app.shell.center.resizing, "holding still must keep PTY resizing suppressed");
+    assert!(!app.shell.center.resize_released);
+    assert_eq!(app.ui.tabset(&ws).unwrap(), &held);
+
+    frame(&ctx, &mut app, ws, window, vec![pointer_button(dragged, false)]);
+    assert!(!app.shell.center.resizing);
+    assert!(app.shell.center.resize_released, "prepare_panes must signal the final PTY resize");
+    assert_eq!(app.ui.tabset(&ws).unwrap(), &held);
+    frame(&ctx, &mut app, ws, window, vec![]);
+    assert!(!app.shell.center.resize_released, "release is a single-frame signal");
+}
+
+#[test]
+fn horizontal_divider_drag_uses_wide_handle_and_defers_resizes_until_release() {
+    drag_divider(Direction::Right);
+}
+
+#[test]
+fn vertical_divider_drag_uses_wide_handle_and_defers_resizes_until_release() {
+    drag_divider(Direction::Down);
+}
+
+#[test]
+fn narrow_render_preserves_tree_and_next_pane_button_changes_only_focus() {
+    let ctx = egui::Context::default();
+    let mut app = App::offline(&ctx);
+    let ws = workspace(&mut app);
+    let wide = Vec2::new(1400.0, 1000.0);
+    let narrow = Vec2::new(500.0, 1000.0);
+    frame(&ctx, &mut app, ws, wide, vec![]);
+    let (body, min) = dimensions(&app);
+    let first = app.ui.tabset(&ws).unwrap().focused_pane.unwrap();
+    let second = app.ui.tabset_mut(&ws).split_tab(2, first, Direction::Right, body, min).unwrap();
+    let initial = app.ui.tabset(&ws).unwrap().clone();
+    let full = frame(&ctx, &mut app, ws, wide, vec![]);
+    assert_eq!(labels(&full, "바꾸기").len(), 2);
+
+    let hidden = frame(&ctx, &mut app, ws, narrow, vec![]);
+    assert_eq!(app.ui.tabset(&ws).unwrap(), &initial);
+    assert_eq!(labels(&hidden, "바꾸기").len(), 1);
+    assert_eq!(labels(&hidden, "다른 칸 1개가 숨겨져 있어요").len(), 1);
+    let next = labels(&hidden, "다음 칸 보기");
+    assert_eq!(next.len(), 1);
+    let position = next[0].center();
+    frame(&ctx, &mut app, ws, narrow, vec![Event::PointerMoved(position)]);
+    frame(&ctx, &mut app, ws, narrow, vec![pointer_button(position, true)]);
+    frame(&ctx, &mut app, ws, narrow, vec![pointer_button(position, false)]);
+    let set = app.ui.tabset(&ws).unwrap();
+    assert_eq!(initial.focused_pane, Some(second));
+    assert_eq!(set.focused_pane, Some(first));
+    assert_eq!(set.layout, initial.layout);
+    assert_eq!(set.tabs, initial.tabs);
+    assert!(!set.zoomed);
+    let restored = frame(&ctx, &mut app, ws, wide, vec![]);
+    assert_eq!(labels(&restored, "바꾸기").len(), 2);
+    assert!(labels(&restored, "다음 칸 보기").is_empty());
+    assert_eq!(app.ui.tabset(&ws).unwrap().layout, initial.layout);
+}
+
+#[test]
+fn zoom_render_displays_only_focused_pane_without_rewriting_tree() {
+    let ctx = egui::Context::default();
+    let mut app = App::offline(&ctx);
+    let ws = workspace(&mut app);
+    let window = Vec2::new(1400.0, 1000.0);
+    frame(&ctx, &mut app, ws, window, vec![]);
+    let (body, min) = dimensions(&app);
+    let first = app.ui.tabset(&ws).unwrap().focused_pane.unwrap();
+    app.ui.tabset_mut(&ws).split_tab(2, first, Direction::Down, body, min).unwrap();
+    let original = app.ui.tabset(&ws).unwrap().clone();
+    perform(&mut app, Command::Zoom);
+    let zoomed = frame(&ctx, &mut app, ws, window, vec![]);
+    assert_eq!(labels(&zoomed, "바꾸기").len(), 1);
+    assert!(labels(&zoomed, "다음 칸 보기").is_empty());
+    let set = app.ui.tabset(&ws).unwrap();
+    assert!(set.zoomed);
+    assert_eq!(set.layout, original.layout);
+    assert_eq!(set.focused_pane, original.focused_pane);
+    perform(&mut app, Command::Zoom);
+    let restored = frame(&ctx, &mut app, ws, window, vec![]);
+    assert_eq!(labels(&restored, "바꾸기").len(), 2);
+    assert_eq!(app.ui.tabset(&ws).unwrap(), &original);
+}

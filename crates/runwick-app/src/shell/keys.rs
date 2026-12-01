@@ -1,10 +1,11 @@
 //! Global shortcuts. Only Command shortcuts are taken while a terminal or text field has focus;
 //! nothing is intercepted while an input method is composing (Korean, Japanese, ...).
 
-use super::actions;
+use super::{actions, panes};
 use crate::App;
 use crate::state::RightPanel;
-use egui::{Event, ImeEvent, Key, KeyboardShortcut, Modifiers};
+use crate::state::layout::Direction;
+use egui::{Event, ImeEvent, Key, Modifiers};
 
 #[derive(Default)]
 pub struct State {
@@ -46,7 +47,53 @@ pub fn track_ime(app: &mut App, ctx: &egui::Context) {
 }
 
 fn take(ctx: &egui::Context, mods: Modifiers, key: Key) -> bool {
-    ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(mods, key)))
+    let mods = platform_modifiers(mods, ctx.os().is_mac());
+    ctx.input_mut(|i| {
+        let mut taken = false;
+        i.events.retain(|event| {
+            let matched = matches!(event, Event::Key { key: pressed, modifiers, pressed: true, .. }
+                if *pressed == key && *modifiers == mods);
+            taken |= matched;
+            !matched
+        });
+        taken
+    })
+}
+
+fn platform_modifiers(mut mods: Modifiers, mac: bool) -> Modifiers {
+    if mods.command {
+        if mac {
+            mods.mac_cmd = true;
+        } else {
+            mods.ctrl = true;
+        }
+    }
+    mods
+}
+
+fn pane_shortcuts() -> [(Modifiers, Key, panes::Command); 14] {
+    use panes::Command;
+    let cmd = Modifiers::COMMAND;
+    [
+        (cmd, Key::D, Command::Split(Direction::Right)),
+        (cmd | Modifiers::SHIFT, Key::D, Command::Split(Direction::Down)),
+        (cmd | Modifiers::ALT, Key::ArrowLeft, Command::Focus(Direction::Left)),
+        (cmd | Modifiers::ALT, Key::ArrowRight, Command::Focus(Direction::Right)),
+        (cmd | Modifiers::ALT, Key::ArrowUp, Command::Focus(Direction::Up)),
+        (cmd | Modifiers::ALT, Key::ArrowDown, Command::Focus(Direction::Down)),
+        (cmd, Key::OpenBracket, Command::Cycle(true)),
+        (cmd, Key::CloseBracket, Command::Cycle(false)),
+        (cmd | Modifiers::SHIFT, Key::Enter, Command::Zoom),
+        (cmd | Modifiers::CTRL, Key::Equals, Command::Equalize),
+        (cmd | Modifiers::CTRL, Key::ArrowLeft, Command::Resize(Direction::Left)),
+        (cmd | Modifiers::CTRL, Key::ArrowRight, Command::Resize(Direction::Right)),
+        (cmd | Modifiers::CTRL, Key::ArrowUp, Command::Resize(Direction::Up)),
+        (cmd | Modifiers::CTRL, Key::ArrowDown, Command::Resize(Direction::Down)),
+    ]
+}
+
+fn take_pane_command(ctx: &egui::Context) -> Option<panes::Command> {
+    pane_shortcuts().into_iter().find_map(|(mods, key, command)| take(ctx, mods, key).then_some(command))
 }
 
 const DIGITS: [Key; 9] =
@@ -82,7 +129,9 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         // The open overlay owns Esc and the remaining keys.
         return;
     }
-    if take(ctx, cmd | Modifiers::SHIFT, Key::F) {
+    if let Some(command) = take_pane_command(ctx) {
+        panes::perform(app, command);
+    } else if take(ctx, cmd | Modifiers::SHIFT, Key::F) {
         app.ui.page = crate::state::Page::Work;
         app.ui.show_panel_root(RightPanel::History, None);
     } else if take(ctx, cmd, Key::T) {
@@ -160,6 +209,108 @@ fn consume_esc(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key_event(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    #[test]
+    fn pane_shortcuts_dispatch_and_consume_before_a_focused_editor() {
+        use panes::Command;
+        let cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
+        let cases = [
+            (cmd, Key::D, Command::Split(Direction::Right)),
+            (cmd | Modifiers::SHIFT, Key::D, Command::Split(Direction::Down)),
+            (cmd | Modifiers::ALT, Key::ArrowLeft, Command::Focus(Direction::Left)),
+            (cmd | Modifiers::ALT, Key::ArrowRight, Command::Focus(Direction::Right)),
+            (cmd | Modifiers::ALT, Key::ArrowUp, Command::Focus(Direction::Up)),
+            (cmd | Modifiers::ALT, Key::ArrowDown, Command::Focus(Direction::Down)),
+            (cmd, Key::OpenBracket, Command::Cycle(true)),
+            (cmd, Key::CloseBracket, Command::Cycle(false)),
+            (cmd | Modifiers::SHIFT, Key::Enter, Command::Zoom),
+            (cmd | Modifiers::CTRL, Key::Equals, Command::Equalize),
+            (cmd | Modifiers::CTRL, Key::ArrowLeft, Command::Resize(Direction::Left)),
+            (cmd | Modifiers::CTRL, Key::ArrowRight, Command::Resize(Direction::Right)),
+            (cmd | Modifiers::CTRL, Key::ArrowUp, Command::Resize(Direction::Up)),
+            (cmd | Modifiers::CTRL, Key::ArrowDown, Command::Resize(Direction::Down)),
+        ];
+        for (modifiers, key, expected) in cases {
+            let ctx = egui::Context::default();
+            ctx.set_os(egui::os::OperatingSystem::Mac);
+            let id = egui::Id::unique("shortcut-editor");
+            let original = "first line\nsecond line\nthird line";
+            let mut text = original.to_owned();
+            let cursor = egui::text::CCursorRange::one(egui::text::CCursor::new(14));
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let mut editor = egui::TextEdit::multiline(&mut text).id(id).show(ui);
+                editor.response.request_focus();
+                editor.state.cursor.set_char_range(Some(cursor));
+                editor.state.store(&ctx, id);
+            });
+            output.textures_delta.clear();
+            let input = egui::RawInput { events: vec![key_event(key, modifiers)], ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                assert!(ctx.text_edit_focused());
+                assert_eq!(take_pane_command(&ctx), Some(expected));
+                assert!(ctx.input(|i| i.events.is_empty()), "{expected:?} leaked to the editor or terminal");
+                assert_eq!(take_pane_command(&ctx), None);
+                let editor = egui::TextEdit::multiline(&mut text).id(id).show(ui);
+                assert_eq!(editor.cursor_range, Some(cursor), "{expected:?} moved the editor cursor");
+            });
+            output.textures_delta.clear();
+            assert_eq!(text, original, "{expected:?} edited the document");
+        }
+    }
+
+    #[test]
+    fn shortcuts_do_not_capture_modifier_prefixes_or_plain_editor_keys() {
+        let cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
+        let cases = [
+            (Modifiers::NONE, Key::D),
+            (Modifiers::CTRL, Key::D),
+            (cmd | Modifiers::ALT, Key::D),
+            (cmd | Modifiers::CTRL, Key::D),
+            (cmd | Modifiers::SHIFT | Modifiers::ALT, Key::D),
+            (cmd | Modifiers::SHIFT, Key::OpenBracket),
+            (cmd | Modifiers::SHIFT | Modifiers::ALT, Key::ArrowLeft),
+            (cmd | Modifiers::ALT | Modifiers::CTRL, Key::ArrowRight),
+            (cmd | Modifiers::SHIFT | Modifiers::CTRL, Key::ArrowUp),
+            (cmd | Modifiers::ALT | Modifiers::SHIFT, Key::Enter),
+            (cmd, Key::Equals),
+            (cmd | Modifiers::SHIFT | Modifiers::CTRL, Key::Equals),
+        ];
+        for (modifiers, key) in cases {
+            let ctx = egui::Context::default();
+            ctx.set_os(egui::os::OperatingSystem::Mac);
+            let input = egui::RawInput { events: vec![key_event(key, modifiers)], ..Default::default() };
+            let mut output = ctx.run_ui(input, |_| {
+                assert_eq!(take_pane_command(&ctx), None, "{modifiers:?} {key:?}");
+                assert!(ctx.input(|i| i.key_pressed(key)));
+            });
+            output.textures_delta.clear();
+        }
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Mac);
+        let input = egui::RawInput { events: vec![key_event(Key::K, cmd | Modifiers::CTRL)], ..Default::default() };
+        let mut output = ctx.run_ui(input, |_| {
+            assert!(!take(&ctx, Modifiers::COMMAND, Key::K));
+            assert!(ctx.input(|i| i.key_pressed(Key::K)));
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn command_shortcuts_use_control_on_non_mac_platforms() {
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Windows);
+        let modifiers = Modifiers::COMMAND | Modifiers::CTRL;
+        let input = egui::RawInput { events: vec![key_event(Key::D, modifiers)], ..Default::default() };
+        let mut output = ctx.run_ui(input, |_| {
+            assert_eq!(take_pane_command(&ctx), Some(panes::Command::Split(Direction::Right)));
+            assert!(ctx.input(|i| i.events.is_empty()));
+        });
+        output.textures_delta.clear();
+    }
 
     fn escape_key() -> Event {
         Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }

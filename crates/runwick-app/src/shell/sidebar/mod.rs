@@ -179,7 +179,7 @@ fn apply(app: &mut App, ctx: &egui::Context, act: Act) {
 fn tool_bar(app: &mut App, ui: &mut egui::Ui) {
     let r = ui.max_rect();
     let w = (r.width() - 4.0) / 3.0;
-    let active_kind = app.ui.active_tab().map(|t| t.kind.clone());
+    let active_kind = app.ui.focused_tab().map(|t| t.kind.clone());
     let history_on = app.ui.right == Some(RightPanel::History);
     let wiki_on = matches!(active_kind, Some(TabKind::Wiki { .. }) | Some(TabKind::WikiGraph { .. }));
     let timeline_on = matches!(active_kind, Some(TabKind::Timeline { .. }));

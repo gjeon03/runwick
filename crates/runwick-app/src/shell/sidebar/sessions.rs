@@ -126,7 +126,7 @@ fn sessions(
         widgets::empty_note(ui, "아직 세션이 없어요. 오른쪽에서 CLI를 고르거나 ⌘T를 누르세요.");
         return;
     }
-    let active = match app.ui.active_tab().map(|t| t.kind.clone()) {
+    let active = match app.ui.focused_tab().map(|t| t.kind.clone()) {
         Some(TabKind::Terminal { session, .. }) => Some(session),
         _ => None,
     };

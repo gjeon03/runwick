@@ -20,6 +20,7 @@ mod find;
 mod input;
 mod model;
 mod render;
+mod resize;
 #[cfg(any(debug_assertions, feature = "verify-hooks"))]
 pub mod verify;
 /// Release builds: no scripted input (see `hook_env!`); the observation points do nothing.
@@ -137,6 +138,11 @@ pub fn focused_session(app: &App) -> Option<(HostKey, SessionId)> {
 /// Columns and rows of a terminal drawn in an area of `size` points.
 pub fn grid_for(ctx: &egui::Context, size: egui::Vec2) -> (u16, u16) {
     render::Metrics::new(ctx).grid_for(size)
+}
+
+/// Padding and eight terminal rows, used to bound split pane height.
+pub(crate) fn minimum_height(ctx: &egui::Context) -> f32 {
+    render::PAD.y * 2.0 + render::Metrics::new(ctx).cell.y * 8.0
 }
 
 /// Where an interactive terminal was last drawn (verification runs click there).

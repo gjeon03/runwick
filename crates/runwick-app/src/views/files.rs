@@ -105,7 +105,7 @@ pub fn show_sidebar(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
     let ectx = ui.ctx().clone();
     auto_refresh(app, &ectx, ws);
     let w = data::workspaces(app).data.and_then(|l| data::find_ws(&l, &ws).cloned());
-    let active = app.ui.active_tab().and_then(|t| match &t.kind {
+    let active = app.ui.focused_tab().and_then(|t| match &t.kind {
         crate::state::TabKind::Doc { ws: w, path } if *w == ws => Some(path.clone()),
         _ => None,
     });
