@@ -191,42 +191,35 @@ fn folder_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.display().to_string())
 }
 
+fn reuse_local_workspace(
+    tx: &rusqlite::Transaction<'_>,
+    path: &str,
+    now: &str,
+) -> rusqlite::Result<Option<(Uuid, Uuid)>> {
+    let existing = tx
+        .query_row(
+            "SELECT project_id, id FROM workspaces WHERE path = ?1 AND remote_device_id IS NULL ORDER BY archived LIMIT 1",
+            [path],
+            |r| Ok((r.get::<_, Uuid>(0)?, r.get::<_, Uuid>(1)?)),
+        )
+        .optional()?;
+    if let Some((pid, wid)) = existing {
+        tx.execute("UPDATE workspaces SET archived = 0, last_used_at = ?2 WHERE id = ?1", params![wid, now])?;
+        tx.execute("UPDATE projects SET archived = 0, last_opened_at = ?2 WHERE id = ?1", params![pid, now])?;
+    }
+    Ok(existing)
+}
+
 /// Open a folder: reuse the project if this folder (or the repository it is a worktree of)
 /// is known, otherwise create a project with its default workspace.
 pub fn open_folder(store: &Store, path: &str) -> Result<Opened, RpcError> {
     let dir = canonical_dir(path)?;
     let dir_s = dir.to_string_lossy().to_string();
-    let now = runwick_core::now();
+    let now = ts_to_sql(&runwick_core::now());
 
     // 1. A workspace already points at this folder.
-    let existing: Option<Workspace> = store
-        .with(|c| {
-            c.query_row(
-                "SELECT * FROM workspaces WHERE path = ?1 AND remote_device_id IS NULL ORDER BY archived LIMIT 1",
-                [&dir_s],
-                workspace_from_row,
-            )
-            .optional()
-        })
-        .map_err(db_err)?;
-    if let Some(ws) = existing {
-        store
-            .with(|c| {
-                c.execute(
-                    "UPDATE workspaces SET archived = 0, last_used_at = ?2 WHERE id = ?1",
-                    params![ws.id, ts_to_sql(&now)],
-                )?;
-                c.execute(
-                    "UPDATE projects SET archived = 0, last_opened_at = ?2 WHERE id = ?1",
-                    params![ws.project_id, ts_to_sql(&now)],
-                )
-            })
-            .map_err(db_err)?;
-        return Ok(Opened {
-            project: get_project(store, ws.project_id)?,
-            workspace: get_workspace(store, ws.id)?,
-            created: false,
-        });
+    if let Some((pid, wid)) = store.tx(|tx| reuse_local_workspace(tx, &dir_s, &now)).map_err(db_err)? {
+        return Ok(Opened { project: get_project(store, pid)?, workspace: get_workspace(store, wid)?, created: false });
     }
 
     let repo_root = git::find_repo_root(&dir);
@@ -242,13 +235,17 @@ pub fn open_folder(store: &Store, path: &str) -> Result<Opened, RpcError> {
             if let Some(project_id) = owner {
                 let ws_id = Uuid::now_v7();
                 let name = git::read_branch(&dir).unwrap_or_else(|| folder_name(&dir));
-                store
-                    .with(|c| {
-                        c.execute(
+                let (project_id, ws_id) = store
+                    .tx(|tx| {
+                        if let Some(existing) = reuse_local_workspace(tx, &dir_s, &now)? {
+                            return Ok(existing);
+                        }
+                        tx.execute(
                             "INSERT INTO workspaces (id, project_id, name, path, kind, created_at, last_used_at)
                              VALUES (?1, ?2, ?3, ?4, 'worktree', ?5, ?5)",
-                            params![ws_id, project_id, name, dir_s, ts_to_sql(&now)],
-                        )
+                            params![ws_id, project_id, name, dir_s, now],
+                        )?;
+                        Ok((project_id, ws_id))
                     })
                     .map_err(db_err)?;
                 return Ok(Opened {
@@ -272,23 +269,27 @@ pub fn open_folder(store: &Store, path: &str) -> Result<Opened, RpcError> {
     {
         return Ok(Opened { project: get_project(store, pid)?, workspace: get_workspace(store, wid)?, created: false });
     }
-    store
+    let (pid, wid, created) = store
         .tx(|tx| {
+            // Another open may have created or linked this folder since the first lookup.
+            if let Some((pid, wid)) = reuse_local_workspace(tx, &dir_s, &now)? {
+                return Ok((pid, wid, false));
+            }
             tx.execute(
                 "INSERT INTO projects (id, name, root, is_git, created_at, last_opened_at, remote_url, order_index, placement_updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6,
                     (SELECT COALESCE(MIN(order_index), 0) - 1 FROM projects WHERE group_id IS NULL), ?5)",
-                params![pid, folder_name(&dir), dir_s, is_git, ts_to_sql(&now), remote_url],
+                params![pid, folder_name(&dir), dir_s, is_git, now, remote_url],
             )?;
             tx.execute(
                 "INSERT INTO workspaces (id, project_id, name, path, kind, created_at, last_used_at)
                  VALUES (?1, ?2, ?3, ?4, 'default', ?5, ?5)",
-                params![wid, pid, DEFAULT_WORKSPACE_NAME, dir_s, ts_to_sql(&now)],
+                params![wid, pid, DEFAULT_WORKSPACE_NAME, dir_s, now],
             )?;
-            Ok(())
+            Ok((pid, wid, true))
         })
         .map_err(db_err)?;
-    Ok(Opened { project: get_project(store, pid)?, workspace: get_workspace(store, wid)?, created: true })
+    Ok(Opened { project: get_project(store, pid)?, workspace: get_workspace(store, wid)?, created })
 }
 
 pub fn update_project(store: &Store, u: &ProjectUpdate) -> Result<Project, RpcError> {
@@ -380,6 +381,76 @@ pub fn update_workspace(store: &Store, u: &WorkspaceUpdate) -> Result<Workspace,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Barrier;
+
+    fn open_concurrently(store: &Store, path: &Path) -> Vec<Opened> {
+        let barrier = Barrier::new(8);
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        open_folder(store, path.to_str().unwrap())
+                    })
+                })
+                .collect();
+            let results: Vec<_> = threads.into_iter().map(|thread| thread.join().unwrap()).collect();
+            assert!(results.iter().all(Result::is_ok), "concurrent opens failed: {results:?}");
+            results.into_iter().map(Result::unwrap).collect()
+        })
+    }
+
+    #[test]
+    fn concurrent_opens_reuse_one_project_and_default_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        for _ in 0..50 {
+            let store = Store::open_in_memory().unwrap();
+            let opened = open_concurrently(&store, dir.path());
+            let first = &opened[0];
+            assert_eq!(opened.iter().filter(|o| o.created).count(), 1);
+            assert!(opened.iter().all(|o| o.project.id == first.project.id && o.workspace.id == first.workspace.id));
+            let projects = list_projects(&store).unwrap();
+            assert_eq!(projects.len(), 1);
+            assert_eq!(projects[0].id, first.project.id);
+            let workspaces =
+                list_workspaces(&store, &WorkspaceQuery { project_id: None, include_archived: true }).unwrap();
+            assert_eq!(workspaces.len(), 1);
+            assert_eq!(workspaces[0].id, first.workspace.id);
+            assert_eq!(workspaces[0].project_id, first.project.id);
+            assert_eq!(workspaces[0].kind, WorkspaceKind::Default);
+            assert_eq!(workspaces[0].name, DEFAULT_WORKSPACE_NAME);
+        }
+    }
+
+    #[test]
+    fn concurrent_opens_reuse_one_linked_worktree_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main");
+        let linked = dir.path().join("linked");
+        let git_dir = main.join(".git/worktrees/linked");
+        std::fs::create_dir_all(&git_dir).unwrap();
+        std::fs::create_dir(&linked).unwrap();
+        std::fs::write(linked.join(".git"), format!("gitdir: {}\n", git_dir.display())).unwrap();
+        std::fs::write(git_dir.join("commondir"), "../..\n").unwrap();
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/linked\n").unwrap();
+
+        for _ in 0..50 {
+            let store = Store::open_in_memory().unwrap();
+            let owner = open_folder(&store, main.to_str().unwrap()).unwrap();
+            let opened = open_concurrently(&store, &linked);
+            let first = &opened[0];
+            assert!(opened.iter().all(|o| !o.created));
+            assert!(opened.iter().all(|o| o.project.id == owner.project.id && o.workspace.id == first.workspace.id));
+            assert_eq!(first.workspace.kind, WorkspaceKind::Worktree);
+            assert_ne!(first.workspace.id, owner.workspace.id);
+            assert_eq!(list_projects(&store).unwrap().len(), 1);
+            let workspaces =
+                list_workspaces(&store, &WorkspaceQuery { project_id: None, include_archived: true }).unwrap();
+            assert_eq!(workspaces.len(), 2);
+            assert_eq!(workspaces.iter().filter(|w| w.kind == WorkspaceKind::Default).count(), 1);
+            assert_eq!(workspaces.iter().filter(|w| w.kind == WorkspaceKind::Worktree).count(), 1);
+        }
+    }
 
     #[test]
     fn open_same_folder_twice_reuses_project() {

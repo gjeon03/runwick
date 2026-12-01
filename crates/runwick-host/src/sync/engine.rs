@@ -58,7 +58,7 @@ pub fn at(step: SyncStep) -> impl Fn(GitError) -> Failure {
 }
 
 pub fn db(step: SyncStep) -> impl Fn(rusqlite::Error) -> Failure {
-    move |e| Failure { step, error: GitError::other(format!("기록 저장소 오류: {e}")) }
+    move |e| Failure { step, error: GitError::other(crate::store::db_err(e).message) }
 }
 
 pub fn rpc(step: SyncStep) -> impl Fn(runwick_core::RpcError) -> Failure {

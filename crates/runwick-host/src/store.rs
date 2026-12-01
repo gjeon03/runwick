@@ -152,7 +152,10 @@ pub fn db_err(e: rusqlite::Error) -> runwick_core::RpcError {
         rusqlite::Error::SqliteFailure(f, _) if f.code == ErrorCode::DiskFull => {
             runwick_core::RpcError::internal("디스크가 가득 차서 저장하지 못했어요")
         }
-        _ => runwick_core::RpcError::internal(format!("저장소 오류: {e}")),
+        _ => {
+            tracing::warn!(error = %e, "unexpected database error");
+            runwick_core::RpcError::internal("기록을 저장하지 못했어요. 잠시 후 다시 시도해 주세요")
+        }
     }
 }
 
@@ -160,6 +163,21 @@ pub fn db_err(e: rusqlite::Error) -> runwick_core::RpcError {
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn unexpected_database_errors_have_a_friendly_message() {
+        for error in [
+            rusqlite::Error::InvalidQuery,
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE),
+                Some("UNIQUE constraint failed: projects.root".into()),
+            ),
+        ] {
+            let error = db_err(error);
+            assert_eq!(error.code, runwick_core::rpc::codes::INTERNAL);
+            assert_eq!(error.message, "기록을 저장하지 못했어요. 잠시 후 다시 시도해 주세요");
+        }
+    }
 
     #[test]
     fn handoff_migration_preserves_existing_sessions_and_runs_once() {
