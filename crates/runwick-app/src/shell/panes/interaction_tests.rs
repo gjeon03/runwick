@@ -198,3 +198,111 @@ fn zoom_render_displays_only_focused_pane_without_rewriting_tree() {
     assert_eq!(labels(&restored, "바꾸기").len(), 2);
     assert_eq!(app.ui.tabset(&ws).unwrap(), &original);
 }
+
+#[test]
+fn strip_drag_uses_each_pane_edges_center_and_disabled_preview() {
+    for (offset, zone_label, direction) in [
+        (Vec2::new(0.1, 0.5), "왼쪽에 열기", Some(Direction::Left)),
+        (Vec2::new(0.9, 0.5), "오른쪽에 열기", Some(Direction::Right)),
+        (Vec2::new(0.5, 0.1), "위에 열기", Some(Direction::Up)),
+        (Vec2::new(0.5, 0.9), "아래에 열기", Some(Direction::Down)),
+        (Vec2::new(0.5, 0.5), "여기에 열기", None),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        let ws = workspace(&mut app);
+        let window = Vec2::new(1800.0, 1200.0);
+        frame(&ctx, &mut app, ws, window, vec![]);
+        let (body, min) = dimensions(&app);
+        app.ui.tabset_mut(&ws).split_tab(2, 1, Direction::Right, body, min);
+        app.ui.tabset_mut(&ws).focused_pane = Some(2);
+        frame(&ctx, &mut app, ws, window, vec![]);
+        let rect = app.ui.tabset(&ws).unwrap().geometry(body, min).pane(1).unwrap();
+        let pos = rect.min + rect.size() * offset;
+        let outside = Pos2::new(body.left() + 20.0, body.top() - 10.0);
+        frame(&ctx, &mut app, ws, window, vec![Event::PointerMoved(outside), pointer_button(outside, true)]);
+        egui::DragAndDrop::set_payload(&ctx, crate::shell::tabs::TabDrag { ws, id: 3 });
+        let preview = frame(&ctx, &mut app, ws, window, vec![Event::PointerMoved(pos)]);
+        assert_eq!(labels(&preview, zone_label).len(), 1, "{zone_label}");
+        frame(&ctx, &mut app, ws, window, vec![pointer_button(pos, false)]);
+        let set = app.ui.tabset(&ws).unwrap();
+        assert_eq!(set.focused_tab(), Some(3));
+        assert_eq!(set.pane_count(), if direction.is_some() { 3 } else { 2 });
+        assert_eq!(set.pane_tab(2), Some(2), "drop must target hovered pane, not focused pane");
+    }
+    let ctx = egui::Context::default();
+    let mut app = App::offline(&ctx);
+    let ws = workspace(&mut app);
+    let window = Vec2::new(500.0, 900.0);
+    frame(&ctx, &mut app, ws, window, vec![]);
+    let before = app.ui.tabset(&ws).unwrap().clone();
+    let (body, _) = dimensions(&app);
+    let pos = Pos2::new(body.right() - 10.0, body.center().y);
+    egui::DragAndDrop::set_payload(&ctx, crate::shell::tabs::TabDrag { ws, id: 2 });
+    let preview = frame(&ctx, &mut app, ws, window, vec![Event::PointerMoved(pos)]);
+    assert_eq!(labels(&preview, "칸이 너무 작아요").len(), 1);
+    frame(&ctx, &mut app, ws, window, vec![pointer_button(pos, false)]);
+    assert_eq!(app.ui.tabset(&ws).unwrap(), &before);
+}
+
+#[test]
+fn header_click_focuses_small_motion_does_not_drag_and_drag_swaps_on_release() {
+    let ctx = egui::Context::default();
+    let mut app = App::offline(&ctx);
+    let ws = workspace(&mut app);
+    let window = Vec2::new(1400.0, 1000.0);
+    frame(&ctx, &mut app, ws, window, vec![]);
+    let (body, min) = dimensions(&app);
+    app.ui.tabset_mut(&ws).split_tab(2, 1, Direction::Right, body, min);
+    frame(&ctx, &mut app, ws, window, vec![]);
+    let geometry = app.ui.tabset(&ws).unwrap().geometry(body, min);
+    let header = geometry.pane(1).unwrap().min + Vec2::new(60.0, HEADER / 2.0);
+    let target = geometry.pane(2).unwrap().center();
+    frame(&ctx, &mut app, ws, window, vec![Event::PointerMoved(header)]);
+    frame(&ctx, &mut app, ws, window, vec![pointer_button(header, true)]);
+    let near = header + Vec2::new(1.0, 0.0);
+    frame(&ctx, &mut app, ws, window, vec![Event::PointerMoved(near)]);
+    assert!(!egui::DragAndDrop::has_any_payload(&ctx));
+    frame(&ctx, &mut app, ws, window, vec![pointer_button(near, false)]);
+    assert_eq!(app.ui.tabset(&ws).unwrap().focused_pane, Some(1));
+    let before = app.ui.tabset(&ws).unwrap().clone();
+    frame(&ctx, &mut app, ws, window, vec![pointer_button(near, true)]);
+    frame(&ctx, &mut app, ws, window, vec![Event::PointerMoved(target)]);
+    assert!(egui::DragAndDrop::has_payload_of_type::<super::drag::PaneDrag>(&ctx));
+    assert_eq!(app.ui.tabset(&ws).unwrap(), &before);
+    frame(&ctx, &mut app, ws, window, vec![pointer_button(target, false)]);
+    assert_eq!(app.ui.tabset(&ws).unwrap().panes(), [(1, 2), (2, 1)]);
+    assert_eq!(app.ui.tabset(&ws).unwrap().focused_pane, Some(2));
+}
+
+#[test]
+fn escape_and_release_outside_panes_cancel_drag_without_mutation() {
+    for escape in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        let ws = workspace(&mut app);
+        let window = Vec2::new(1400.0, 1000.0);
+        frame(&ctx, &mut app, ws, window, vec![]);
+        let (body, _) = dimensions(&app);
+        let before = app.ui.tabset(&ws).unwrap().clone();
+        let pos = body.center();
+        egui::DragAndDrop::set_payload(&ctx, crate::shell::tabs::TabDrag { ws, id: 2 });
+        frame(&ctx, &mut app, ws, window, vec![Event::PointerMoved(pos)]);
+        let events = if escape {
+            vec![Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]
+        } else {
+            let outside = Pos2::new(body.left() - 10.0, body.center().y);
+            vec![Event::PointerMoved(outside), pointer_button(outside, false)]
+        };
+        frame(&ctx, &mut app, ws, window, events);
+        assert!(!egui::DragAndDrop::has_any_payload(&ctx));
+        frame(&ctx, &mut app, ws, window, vec![pointer_button(pos, false)]);
+        assert_eq!(app.ui.tabset(&ws).unwrap(), &before);
+    }
+}

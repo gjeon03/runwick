@@ -237,16 +237,23 @@ fn capture_line(app: &mut App, ui: &mut egui::Ui, host: HostKey, q: StatusQuery)
                 .as_ref()
                 .and_then(|l| l.iter().find(|x| x.session.id == s.session_id).map(|x| x.session.title.clone()))
                 .unwrap_or_else(|| "세션".into());
-            ui.horizontal(|ui| {
-                let why = s.last_error.clone().unwrap_or_else(|| s.state.label().to_string());
-                theme::truncated(ui, format!("{title} · {why}"), font(ty::SMALL), c::TEXT_2);
-                if fmt::small_button(ui, "다시 읽기").clicked() {
-                    app.hub.call::<RecordsCollect>(host, ById { id: s.session_id }, |app, res| match res {
-                        Ok(st) => app.toast_info(&format!("기록 상태: {}", st.state.label())),
-                        Err(e) => app.toast_error(&e.message),
-                    });
-                }
-            });
+            crate::views::layout::title_and_actions(
+                ui,
+                200.0,
+                80.0,
+                |ui| {
+                    let why = s.last_error.clone().unwrap_or_else(|| s.state.label().to_string());
+                    theme::truncated(ui, format!("{title} · {why}"), font(ty::SMALL), c::TEXT_2);
+                },
+                |ui| {
+                    if fmt::small_button(ui, "다시 읽기").clicked() {
+                        app.hub.call::<RecordsCollect>(host, ById { id: s.session_id }, |app, res| match res {
+                            Ok(st) => app.toast_info(&format!("기록 상태: {}", st.state.label())),
+                            Err(e) => app.toast_error(&e.message),
+                        });
+                    }
+                },
+            );
         }
     }
 }

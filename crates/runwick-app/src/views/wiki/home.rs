@@ -124,7 +124,7 @@ fn head_actions(app: &mut App, ui: &mut egui::Ui, cx: &Ctx, st: &mut TabState, r
         match a {
             Head::Search => {
                 let id = egui::Id::unique(("wiki-search", cx.tab));
-                ui.add_sized(Vec2::new(220.0, 30.0), |ui: &mut egui::Ui| {
+                ui.add_sized(Vec2::new(220.0_f32.min(ui.max_rect().width()), 30.0), |ui: &mut egui::Ui| {
                     theme::search_field(ui, &mut st.search, "제목, 본문, 태그 검색", id, 30.0)
                 });
             }
@@ -284,7 +284,8 @@ fn group_header(ui: &mut egui::Ui, name: &str, shown: usize, total: usize, auto:
 /// One page row. Returns true when clicked.
 fn page_row(ui: &mut egui::Ui, p: &PageSummary, draft: bool) -> bool {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 54.0), Sense::click());
+    let narrow = w < 520.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, if narrow { 78.0 } else { 54.0 }), Sense::click());
     let title = p.title.clone();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Link, true, &title));
     let painter = ui.painter_at(rect);
@@ -295,7 +296,7 @@ fn page_row(ui: &mut egui::Ui, p: &PageSummary, draft: bool) -> bool {
     let (tone, glyph, state) =
         if draft { (Tone::Direct, icons::PENCIL, "초안 · 저장 대기".to_string()) } else { page_state(p) };
     let right_w = 250.0_f32.min(w * 0.45);
-    let text_w = (w - right_w - 28.0).max(80.0);
+    let text_w = if narrow { w - 28.0 } else { (w - right_w - 28.0).max(80.0) };
     let x = rect.left() + 14.0;
     let title = painter.layout(p.title.clone(), medium(13.5), c::TEXT_STRONG, f32::INFINITY);
     let tw = title.size().x.min(text_w);
@@ -316,21 +317,36 @@ fn page_row(ui: &mut egui::Ui, p: &PageSummary, draft: bool) -> bool {
     job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
     let g = painter.layout_job(job);
     painter.galley(Pos2::new(x, rect.top() + 30.0), g, c::TEXT_3);
-    // Right side: state, sources, time.
-    let mut rx = rect.right() - 14.0;
-    let when_g = painter.layout_no_wrap(when(p.updated_at), font(12.0), c::TEXT_3);
-    rx -= when_g.size().x;
-    painter.galley(Pos2::new(rx, rect.center().y - when_g.size().y / 2.0), when_g, c::TEXT_3);
-    if !p.sources.is_empty() {
-        let src = painter.layout_no_wrap(format!("세션 {}", p.sources.len()), font(12.0), c::TEXT_2);
-        rx -= src.size().x + 14.0;
-        painter.galley(Pos2::new(rx, rect.center().y - src.size().y / 2.0), src, c::TEXT_2);
+    if narrow {
+        let sources = if p.sources.is_empty() { String::new() } else { format!(" · 세션 {}", p.sources.len()) };
+        let meta = format!("{state}{sources} · {}", when(p.updated_at));
+        let meta_rect =
+            Rect::from_min_max(Pos2::new(x, rect.top() + 54.0), Pos2::new(rect.right() - 14.0, rect.bottom() - 6.0));
+        widgets::paint_clipped(ui, meta_rect, &meta, font(11.5), tone.fg(), true);
+        resp.clone().on_hover_text(meta);
+    } else {
+        // Right side: state, sources, time.
+        let mut rx = rect.right() - 14.0;
+        let when_g = painter.layout_no_wrap(when(p.updated_at), font(12.0), c::TEXT_3);
+        rx -= when_g.size().x;
+        painter.galley(Pos2::new(rx, rect.center().y - when_g.size().y / 2.0), when_g, c::TEXT_3);
+        if !p.sources.is_empty() {
+            let src = painter.layout_no_wrap(format!("세션 {}", p.sources.len()), font(12.0), c::TEXT_2);
+            rx -= src.size().x + 14.0;
+            painter.galley(Pos2::new(rx, rect.center().y - src.size().y / 2.0), src, c::TEXT_2);
+        }
+        let fg = if tone == Tone::Neutral { c::TEXT_3 } else { tone.fg() };
+        let st_g = painter.layout_no_wrap(state, font(12.0), fg);
+        rx -= st_g.size().x + 14.0;
+        painter.galley(Pos2::new(rx, rect.center().y - st_g.size().y / 2.0), st_g, fg);
+        painter.text(
+            Pos2::new(rx - 9.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            glyph,
+            crate::theme::icon_font(12.0),
+            fg,
+        );
     }
-    let fg = if tone == Tone::Neutral { c::TEXT_3 } else { tone.fg() };
-    let st_g = painter.layout_no_wrap(state, font(12.0), fg);
-    rx -= st_g.size().x + 14.0;
-    painter.galley(Pos2::new(rx, rect.center().y - st_g.size().y / 2.0), st_g, fg);
-    painter.text(Pos2::new(rx - 9.0, rect.center().y), Align2::CENTER_CENTER, glyph, crate::theme::icon_font(12.0), fg);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         if p.title.chars().count() > 30 || sub.chars().count() > 60 {

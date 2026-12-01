@@ -104,7 +104,8 @@ pub fn show_tab(app: &mut App, ui: &mut egui::Ui, ws: WsKey, _tab: crate::state:
                     } else {
                         preview_card(ui, &pv, busy, &mut acts);
                     }
-                    ui.columns(2, |cols| {
+                    ui.columns(if ui.available_width() >= 600.0 { 2 } else { 1 }, |cols| {
+                        let last = cols.len() - 1;
                         card(&mut cols[0], |ui| {
                             ui.label(RichText::new("검증").font(semibold(13.0)).color(c::TEXT_STRONG));
                             if checks.is_empty() {
@@ -131,7 +132,7 @@ pub fn show_tab(app: &mut App, ui: &mut egui::Ui, ws: WsKey, _tab: crate::state:
                                 );
                             }
                         });
-                        card(&mut cols[1], |ui| {
+                        card(&mut cols[last], |ui| {
                             ui.label(RichText::new("이 단계의 범위").font(semibold(13.0)).color(c::TEXT_STRONG));
                             ui.add(
                                 egui::Label::new(
@@ -203,7 +204,7 @@ fn head(ui: &mut egui::Ui, me: &Workspace, pv: &MergePreview) {
     };
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(icon(glyph, 13.0, color));
             ui.label(RichText::new(line).font(medium(12.5)).color(color));
         });
@@ -241,7 +242,7 @@ fn preview_card(ui: &mut egui::Ui, pv: &MergePreview, busy: bool, acts: &mut Vec
             );
         }
         for cm in pv.commits.iter().take(30) {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&cm.rev).font(mono(12.0)).color(c::TEXT_3));
                 theme::truncated(ui, &cm.subject, font(12.5), c::TEXT);
             });
@@ -250,7 +251,7 @@ fn preview_card(ui: &mut egui::Ui, pv: &MergePreview, busy: bool, acts: &mut Vec
             ui.add_space(4.0);
             ui.label(RichText::new(format!("바뀐 파일 {}", pv.files.len())).font(medium(12.0)).color(c::TEXT_3));
             for f in pv.files.iter().take(60) {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&f.status).font(mono(11.5)).color(c::TEXT_3));
                     ui.label(RichText::new(&f.path).font(mono(11.5)).color(c::TEXT));
                     if let Some(a) = f.added {
@@ -310,7 +311,7 @@ fn merged_card(ui: &mut egui::Ui, busy: bool, acts: &mut Vec<Act>) {
             )
             .wrap(),
         );
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if theme::secondary_button(ui, "기본 공간 열기").clicked() {
                 acts.push(Act::OpenTarget);
             }
@@ -342,10 +343,14 @@ fn conflict_card(
     egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         egui::Frame::new().inner_margin(Margin { left: 14, right: 10, top: 10, bottom: 10 }).show(ui, |ui| {
-            let row = egui::vec2(ui.available_width(), 30.0);
-            ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label(RichText::new(path).font(mono(12.5)).color(c::TEXT_STRONG));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            crate::views::layout::title_and_actions(
+                ui,
+                180.0,
+                250.0,
+                |ui| {
+                    ui.add(egui::Label::new(RichText::new(path).font(mono(12.5)).color(c::TEXT_STRONG)).wrap());
+                },
+                |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if ui
                         .add_enabled(!busy, egui::Button::new("보류").min_size(egui::vec2(0.0, 30.0)))
@@ -370,8 +375,8 @@ fn conflict_card(
                     {
                         acts.push(Act::Delegate(all.to_vec()));
                     }
-                });
-            });
+                },
+            );
         });
         ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, c::LINE));
         egui::Frame::new().inner_margin(Margin::symmetric(0, 10)).show(ui, |ui| {
@@ -508,7 +513,7 @@ fn cleanup(
         ui.label(RichText::new("통합이 끝나면 공간 정리").font(semibold(13.0)).color(c::TEXT_STRONG));
         ui.add(egui::Label::new(RichText::new("보관은 목록에서 접기만 해요. 폴더 제거는 실행 중 세션과 커밋하지 않은 변경, 올리지 않은 커밋을 먼저 확인해요. 대화 기록과 결과는 어느 쪽이든 남습니다.").font(font(12.5)).color(c::TEXT_2)).wrap());
         if !removing {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if theme::secondary_button(ui, "공간 보관").clicked() {
                     acts.push(Act::Archive);
                 }
@@ -593,7 +598,7 @@ fn cleanup(
         {
             acts.push(Act::Force(f));
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let ok = !busy && !blocked && (dirty == 0 || force);
             if ui
                 .add_enabled(

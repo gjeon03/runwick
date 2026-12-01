@@ -112,13 +112,15 @@ fn header(app: &mut App, ui: &mut egui::Ui, open: &Opened, cx: &Context, info: O
     }
     let mut act = None;
     egui::Frame::new().inner_margin(Margin::symmetric(if in_panel { 12 } else { 20 }, 12)).show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.vertical(|ui| {
-                ui.set_max_width((ui.available_width() - 260.0).max(200.0));
+        crate::views::layout::title_and_actions(
+            ui,
+            200.0,
+            260.0,
+            |ui| {
                 theme::truncated(ui, cx.session_title.clone(), semibold(15.0), c::TEXT_STRONG);
                 theme::truncated(ui, meta.join(" · "), font(ty::SMALL), c::TEXT_3);
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            },
+            |ui| {
                 let resume = ui
                     .add_enabled(
                         resumable && !alive,
@@ -138,8 +140,8 @@ fn header(app: &mut App, ui: &mut egui::Ui, open: &Opened, cx: &Context, info: O
                 if live.clicked() {
                     act = Some(false);
                 }
-            });
-        });
+            },
+        );
         handoff_links(app, ui, host, cx);
     });
     ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() - 0.5, egui::Stroke::new(1.0, c::LINE));
@@ -378,7 +380,7 @@ fn toolbar(ui: &mut egui::Ui, pinned: bool, h: f32, floating: bool, focus_first:
         ui.spacing_mut().item_spacing.x = 2.0;
         // The row is exactly as tall as the buttons (the time line must not grow on hover).
         ui.spacing_mut().interact_size.y = h;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let tip = if pinned { "핀 해제" } else { "메시지 전체를 핀에 고정해요" };
             let pin = super::pin_toggle_button(ui, pinned, tip, h);
             crate::terminal::verify::target("context:핀", pin.rect);
@@ -458,7 +460,7 @@ fn message(app: &mut App, ui: &mut egui::Ui, cx: &Context, m: &Message, look: Lo
         row
     });
     let row_focused = row.as_ref().is_some_and(|r| r.has_focus());
-    let place = if look.selected {
+    let place = if look.selected || (ui.available_width() < 560.0 && (look.hovered || look.keyboard || row_focused)) {
         Actions::Below
     } else if look.hovered || look.keyboard || row_focused {
         Actions::Inline

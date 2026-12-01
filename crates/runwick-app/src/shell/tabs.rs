@@ -5,7 +5,7 @@
 use super::{actions, data, panes, widgets};
 use crate::App;
 use crate::icons;
-use crate::state::layout::Direction;
+use crate::state::layout::{Direction, Preset};
 use crate::state::{Tab, TabId, TabKind, WsKey};
 use crate::theme::{self, Tone, c, font, icon_font, size, ty};
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2};
@@ -259,6 +259,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
             ] {
                 if widgets::menu_item(ui, icons::COLUMNS_2, label).clicked() {
                     panes::perform(app, command);
+                }
+            }
+            ui.separator();
+            ui.label(egui::RichText::new("배치").font(font(ty::SMALL)).color(c::TEXT_3));
+            for preset in Preset::ALL {
+                if widgets::menu_item(ui, icons::COLUMNS_2, preset.label()).clicked() {
+                    panes::perform(app, panes::Command::Preset(preset));
                 }
             }
             if split_on {

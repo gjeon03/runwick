@@ -316,20 +316,21 @@ fn header(app: &mut App, ui: &mut egui::Ui, cx: &Ctx, st: &mut TabState, page: &
     if editing {
         return;
     }
-    ui.horizontal_top(|ui| {
-        let title_w = (ui.available_width() - 190.0).max(160.0);
-        ui.vertical(|ui| {
-            ui.set_width(title_w);
+    crate::views::layout::title_and_actions(
+        ui,
+        160.0,
+        190.0,
+        |ui| {
             ui.add(egui::Label::new(RichText::new(&p.title).font(semibold(24.0)).color(c::TEXT_STRONG)).wrap());
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        },
+        |ui| {
             let label = if app.feat.wiki.edits.contains_key(&key(cx, &p.slug)) { "이어서 편집" } else { "편집" };
             if theme::secondary_button(ui, label).clicked() {
                 resume_or_edit(app, cx, page);
                 st.history = None;
             }
-        });
-    });
+        },
+    );
     let sessions = session_titles(app, cx);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
@@ -620,18 +621,21 @@ fn editor(app: &mut App, ui: &mut egui::Ui, cx: &Ctx, k: &EditKey, page: Option<
     let mut close = false;
     let mut changed = false;
     let can_save = cx.connected && page.is_some();
-    ui.horizontal(|ui| {
+    let wide = ui.available_width() >= 640.0;
+    let layout =
+        if wide { egui::Layout::left_to_right(egui::Align::Center) } else { egui::Layout::top_down(egui::Align::Min) };
+    ui.with_layout(layout, |ui| {
         changed |= ui
             .add(
                 egui::TextEdit::singleline(&mut e.title)
                     .font(semibold(22.0))
                     .text_color(c::TEXT_STRONG)
                     .hint_text("문서 제목")
-                    .desired_width(ui.available_width() - 270.0)
+                    .desired_width(if wide { ui.available_width() - 380.0 } else { f32::INFINITY })
                     .frame(egui::Frame::NONE),
             )
             .changed();
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min).with_main_wrap(!wide), |ui| {
             let label = if e.saving {
                 "저장 중…"
             } else if can_save {

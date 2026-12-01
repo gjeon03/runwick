@@ -302,9 +302,11 @@ fn find_bar(ui: &mut egui::Ui, find: &mut Find, field_id: Id, editor_focus: &mut
         ui,
         |ui| {
             ui.set_width(w - 24.0);
-            ui.horizontal(|ui| {
+            let narrow = ui.available_width() < 300.0;
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let field_w = (ui.available_width() - 150.0).clamp(120.0, 320.0);
+                let field_w =
+                    if narrow { ui.available_width() } else { (ui.available_width() - 150.0).clamp(120.0, 320.0) };
                 let resp = ui
                     .allocate_ui(Vec2::new(field_w, 26.0), |ui| {
                         theme::search_field(ui, &mut find.query, "문서에서 찾기", field_id, 26.0)

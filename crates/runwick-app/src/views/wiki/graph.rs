@@ -260,7 +260,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, cx: &Ctx, gs: &mut GraphState) {
             match i {
                 0 => {
                     let id = egui::Id::unique(("graph-find", cx.tab));
-                    ui.add_sized(Vec2::new(230.0, 30.0), |ui: &mut egui::Ui| {
+                    ui.add_sized(Vec2::new(230.0_f32.min(ui.max_rect().width()), 30.0), |ui: &mut egui::Ui| {
                         theme::search_field(ui, &mut gs.find, "문서 찾아 가운데 두기", id, 30.0)
                     });
                 }

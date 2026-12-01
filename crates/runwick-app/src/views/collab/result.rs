@@ -87,9 +87,9 @@ fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, request: Uuid, panel: b
     let mut acts = Vec::new();
     let selected = app.feat.collab.result_file.get(&request).cloned();
     let open_logs = app.feat.collab.open_logs.clone();
-    let width = (ui.available_width() - 28.0).clamp(120.0, 960.0);
     egui::ScrollArea::vertical().id_salt(("result", host, request, panel)).auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
+            let width = ui.available_width().min(960.0);
             ui.set_width(width);
             ui.set_max_width(width);
             ui.spacing_mut().item_spacing.y = 14.0;

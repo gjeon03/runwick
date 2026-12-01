@@ -160,6 +160,15 @@ pub fn counts(app: &mut App) -> Option<(usize, usize)> {
     Some(headline_counts(g.items.iter().map(|i| (Some(i.group), i.alive))))
 }
 
+/// Pane attention uses the very same session/request grouping as the headline count.
+pub(crate) fn session_groups(app: &mut App) -> HashMap<(HostKey, SessionId), Group> {
+    gather(app)
+        .items
+        .into_iter()
+        .filter_map(|item| item.read_session.map(|session| ((item.key.0, session), item.group)))
+        .collect()
+}
+
 /// Project badges use the same rows, including connected remote workspaces.
 pub fn workspace_counts(app: &mut App) -> HashMap<WsKey, usize> {
     let mut counts = HashMap::new();

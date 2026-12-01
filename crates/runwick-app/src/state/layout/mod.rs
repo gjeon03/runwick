@@ -1,8 +1,10 @@
 //! A persistent, context-free split tree. Coordinates are logical points.
 
 mod geometry;
+mod placement;
 
 pub use geometry::{Divider, Geometry};
+pub use placement::{DropSource, DropZone, Preset, PresetResult};
 
 use super::TabId;
 use egui::{Rect, Vec2};

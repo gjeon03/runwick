@@ -28,6 +28,7 @@ pub struct State {
     pub(super) minimum: Vec2,
     pub resizing: bool,
     pub resize_released: bool,
+    pub(super) pane_band_height: f32,
     notice_height: f32,
     ctx: Option<egui::Context>,
     pub(super) focused_tab: Option<(WsKey, crate::state::TabId)>,
@@ -55,6 +56,7 @@ impl Default for State {
             minimum: Vec2::new(280.0, 240.0),
             resizing: false,
             resize_released: false,
+            pane_band_height: 0.0,
             notice_height: 0.0,
             ctx: None,
             focused_tab: None,
@@ -157,11 +159,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let set = app.ui.tabset(&ws).expect("rendered workspace");
             let focused = set.focused_pane;
             let area = if set.zoomed || !set.fits(body, app.shell.center.minimum) {
-                body.size()
-                    - Vec2::new(
-                        0.0,
-                        if !set.fits(body, app.shell.center.minimum) && set.pane_count() > 1 { 28.0 } else { 0.0 },
-                    )
+                body.size() - Vec2::new(0.0, app.shell.center.pane_band_height)
             } else {
                 set.geometry(body, app.shell.center.minimum)
                     .panes

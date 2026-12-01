@@ -8,6 +8,7 @@ pub mod devices;
 pub mod docs;
 pub mod files;
 pub mod history;
+pub(crate) mod layout;
 pub mod lifecycle;
 pub mod refresh;
 pub mod settings;

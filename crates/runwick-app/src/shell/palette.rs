@@ -5,7 +5,7 @@ use super::{actions, data, panes, widgets};
 use crate::App;
 use crate::client::HostKey;
 use crate::icons;
-use crate::state::layout::Direction;
+use crate::state::layout::{Direction, Preset};
 use crate::state::{Modal, RightPanel, SidebarMode, TabKind, WsKey};
 use crate::theme::{self, c, font, icon_font, medium, size};
 use egui::{Align2, CornerRadius, Key, Pos2, Rect, RichText, Sense, Vec2};
@@ -155,6 +155,10 @@ fn pane_commands(zoomed: bool) -> Vec<Entry> {
             Command::Zoom,
         ),
         ("칸 크기 균등하게", "모든 분할의 칸 크기를 같은 비율로 맞추기", "⌘⌃=", Command::Equalize),
+        ("배치: 좌우 2칸", "열린 탭을 좌우로 똑같이 배치", "", Command::Preset(Preset::Columns2)),
+        ("배치: 위아래 2칸", "열린 탭을 위아래로 똑같이 배치", "", Command::Preset(Preset::Rows2)),
+        ("배치: 3열", "열린 탭을 세 열로 배치", "", Command::Preset(Preset::Columns3)),
+        ("배치: 2×2", "열린 탭을 두 행과 두 열로 배치", "", Command::Preset(Preset::Grid)),
         (
             "칸 경계 왼쪽으로 이동",
             "가장 가까운 세로 경계를 왼쪽으로 40픽셀 이동",

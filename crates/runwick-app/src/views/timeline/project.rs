@@ -41,7 +41,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, project: ProjectId, tab: TabId) {
     let range = app.hub.query::<TimelineRange>(HostKey::Local, &q);
     egui::ScrollArea::vertical().id_salt(("timeline-project", tab)).auto_shrink([false, false]).show(ui, |ui| {
         let w = ui.available_width();
-        let col = (w - 56.0).clamp(300.0, 880.0);
+        let col = (w - 32.0).clamp(0.0, 880.0);
         let left = ((w - col) / 2.0).max(16.0);
         egui::Frame::new().inner_margin(Margin { left: left as i8, right: 0, top: 24, bottom: 28 }).show(ui, |ui| {
             ui.set_max_width(col);
@@ -83,9 +83,11 @@ fn resume_card(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
         |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 14.0;
-            ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_max_width((ui.available_width() - 380.0).max(240.0));
+            crate::views::layout::title_and_actions(
+                ui,
+                240.0,
+                380.0,
+                |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     match &r.last {
                         Some(l) => {
@@ -108,8 +110,8 @@ fn resume_card(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
                             );
                         }
                     }
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                },
+                |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let running = r.last.as_ref().is_some_and(|l| l.running);
                     let resumable = r.last.as_ref().is_some_and(|l| {
@@ -137,8 +139,8 @@ fn resume_card(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
                     {
                         act = Some(0);
                     }
-                });
-            });
+                },
+            );
             if !r.root_exists {
                 ui.horizontal_wrapped(|ui| {
                     theme::chip(
@@ -338,7 +340,8 @@ fn days(
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 8.0);
         ui.label(RichText::new(format!("{name} 타임라인")).font(semibold(14.0)).color(c::TEXT_STRONG));
         ui.add_space(8.0);
-        let short: String = name.chars().take(24).collect();
+        let limit = if ui.max_rect().width() < 420.0 { 8 } else { 24 };
+        let short: String = name.chars().take(limit).collect();
         if theme::segmented(ui, &[Seg::text("모든 프로젝트"), Seg::text(&short)], 1, 22.0) == Some(0) {
             retarget(app, tab, None);
         }
@@ -380,7 +383,13 @@ fn days(
     let off = app.feat.timeline.kinds_off.clone();
     let show_sum = !app.feat.timeline.hide_summaries;
     for d in days {
-        ui.horizontal_top(|ui| {
+        let narrow = ui.available_width() < 480.0;
+        let layout = if narrow {
+            egui::Layout::top_down(egui::Align::Min)
+        } else {
+            egui::Layout::left_to_right(egui::Align::Min)
+        };
+        ui.with_layout(layout, |ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
             ui.allocate_ui(Vec2::new(72.0, 0.0), |ui| {
                 ui.set_width(72.0);

@@ -30,66 +30,74 @@ pub fn show_start(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
     let Some(w) = data::workspaces(app).data.and_then(|l| data::find_ws(&l, &ws).cloned()) else { return };
     let project = w.project_id;
     let lines = data::tool_lines(app, ws.host, true);
-    let width = (rect.width() - 64.0).min(640.0);
-    let grid_h = 128.0;
+    let width = (rect.width() - 32.0).clamp(0.0, 640.0);
+    let grid_h = if width >= 556.0 { 128.0 } else { 3.0 * 64.0 + 16.0 };
     let content_h = 70.0 + 24.0 + grid_h + 24.0 + 20.0;
     let top = rect.top() + ((rect.height() - content_h) / 2.0).max(24.0);
     let col = Rect::from_min_size(Pos2::new(rect.center().x - width / 2.0, top), Vec2::new(width, content_h));
     let mut start = None;
     let mut help = None;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(col), |ui| {
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.label(RichText::new("어떤 CLI로 시작할까요?").font(semibold(24.0)).color(c::TEXT_STRONG));
-        let space = if w.kind == WorkspaceKind::Default {
-            "기본 공간이".to_string()
-        } else {
-            format!("{} 공간이", w.name)
-        };
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.label(RichText::new(format!("{space} 준비됐어요. 세션은 ")).font(font(ty::BODY)).color(c::TEXT_2));
-            ui.label(RichText::new(data::tilde(&w.path)).font(mono(12.0)).color(c::TEXT));
-            ui.label(RichText::new(" 폴더에서 열립니다.").font(font(ty::BODY)).color(c::TEXT_2));
-        });
-        ui.add_space(18.0);
-        let gap = 8.0;
-        let cols = if width >= 3.0 * 180.0 + 2.0 * gap { 3 } else { 1 };
-        let card_w = if cols == 3 { (width - 2.0 * gap) / 3.0 } else { width };
-        let card_h = if cols == 3 { 128.0 } else { 64.0 };
-        let (grid, _) = ui.allocate_exact_size(
-            Vec2::new(width, if cols == 3 { card_h } else { 3.0 * card_h + 2.0 * gap }),
-            Sense::hover(),
-        );
-        for (i, (tool, line, info)) in lines.iter().enumerate() {
-            let tool = *tool;
-            let (cx, cy) = if cols == 3 { (i as f32 * (card_w + gap), 0.0) } else { (0.0, i as f32 * (card_h + gap)) };
-            let r = Rect::from_min_size(grid.min + Vec2::new(cx, cy), Vec2::new(card_w, card_h));
-            let name = match (tool, info) {
-                (Tool::Shell, Some(t)) if t.installed => "셸".to_string(),
-                _ => tool.label().to_string(),
+    egui::ScrollArea::vertical().id_salt(("start", ws)).auto_shrink([false, false]).show(ui, |ui| {
+        let col = col.translate(ui.max_rect().min - rect.min);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(col), |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.label(RichText::new("어떤 CLI로 시작할까요?").font(semibold(24.0)).color(c::TEXT_STRONG));
+            let space = if w.kind == WorkspaceKind::Default {
+                "기본 공간이".to_string()
+            } else {
+                format!("{} 공간이", w.name)
             };
-            let busy = app.shell.center.starting == Some(tool);
-            let any_busy = app.shell.center.starting.is_some();
-            match tool_card(ui, r, tool, &name, line, busy, any_busy, cols == 3) {
-                CardHit::Start => start = Some(tool),
-                CardHit::Help => help = Some(tool),
-                CardHit::None => {}
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.label(RichText::new(format!("{space} 준비됐어요. 세션은 ")).font(font(ty::BODY)).color(c::TEXT_2));
+                ui.label(RichText::new(data::tilde(&w.path)).font(mono(12.0)).color(c::TEXT));
+                ui.label(RichText::new(" 폴더에서 열립니다.").font(font(ty::BODY)).color(c::TEXT_2));
+            });
+            ui.add_space(18.0);
+            let gap = 8.0;
+            let cols = if width >= 3.0 * 180.0 + 2.0 * gap { 3 } else { 1 };
+            let card_w = if cols == 3 { (width - 2.0 * gap) / 3.0 } else { width };
+            let card_h = if cols == 3 { 128.0 } else { 64.0 };
+            let (grid, _) = ui.allocate_exact_size(
+                Vec2::new(width, if cols == 3 { card_h } else { 3.0 * card_h + 2.0 * gap }),
+                Sense::hover(),
+            );
+            for (i, (tool, line, info)) in lines.iter().enumerate() {
+                let tool = *tool;
+                let (cx, cy) =
+                    if cols == 3 { (i as f32 * (card_w + gap), 0.0) } else { (0.0, i as f32 * (card_h + gap)) };
+                let r = Rect::from_min_size(grid.min + Vec2::new(cx, cy), Vec2::new(card_w, card_h));
+                let name = match (tool, info) {
+                    (Tool::Shell, Some(t)) if t.installed => "셸".to_string(),
+                    _ => tool.label().to_string(),
+                };
+                let busy = app.shell.center.starting == Some(tool);
+                let any_busy = app.shell.center.starting.is_some();
+                match tool_card(ui, r, tool, &name, line, busy, any_busy, cols == 3) {
+                    CardHit::Start => start = Some(tool),
+                    CardHit::Help => help = Some(tool),
+                    CardHit::None => {}
+                }
             }
-        }
-        ui.add_space(18.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
-            ui.label(RichText::new("먼저 둘러보려면").font(font(12.5)).color(c::TEXT_3));
-            if link(ui, "파일 보기").clicked() {
-                app.ui.sidebar_mode = SidebarMode::Files;
-                app.ui.sidebar_collapsed = false;
-            }
-            let readme = std::path::Path::new(&w.path).join("README.md");
-            if ws.host == HostKey::Local && readme.is_file() && link(ui, "README.md 열기").clicked() {
-                app.ui.open_tab(ws, TabKind::Doc { ws, path: "README.md".into() });
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new("새 세션 ⌘T").font(font(12.5)).color(c::TEXT_3));
+            ui.add_space(18.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                ui.label(RichText::new("먼저 둘러보려면").font(font(12.5)).color(c::TEXT_3));
+                if link(ui, "파일 보기").clicked() {
+                    app.ui.sidebar_mode = SidebarMode::Files;
+                    app.ui.sidebar_collapsed = false;
+                }
+                let readme = std::path::Path::new(&w.path).join("README.md");
+                if ws.host == HostKey::Local && readme.is_file() && link(ui, "README.md 열기").clicked() {
+                    app.ui.open_tab(ws, TabKind::Doc { ws, path: "README.md".into() });
+                }
+                if width >= 540.0 {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new("새 세션 ⌘T").font(font(12.5)).color(c::TEXT_3));
+                    });
+                } else {
+                    ui.label(RichText::new("새 세션 ⌘T").font(font(12.5)).color(c::TEXT_3));
+                }
             });
         });
     });
@@ -145,7 +153,9 @@ fn tool_card(
         (Pos2::new(badge.right() + 12.0, r.center().y - 18.0), Pos2::new(badge.right() + 12.0, r.center().y + 2.0))
     };
     let name_fg = if line.startable { c::TEXT_STRONG } else { c::TEXT_2 };
-    ui.painter().text(name_pos, Align2::LEFT_TOP, name, medium(14.0), name_fg);
+    let name_right = if !tall && line.help.is_some() { r.right() - 90.0 } else { r.right() - 12.0 };
+    let name_rect = Rect::from_min_max(name_pos, Pos2::new(name_right, name_pos.y + 18.0));
+    widgets::paint_clipped(ui, name_rect, name, medium(14.0), name_fg, false);
     let state = if busy { "시작하는 중…".to_string() } else { line.text.clone() };
     let state_rect = Rect::from_min_max(state_pos, Pos2::new(r.right() - 12.0, state_pos.y + 18.0));
     widgets::paint_clipped(ui, state_rect, &state, font(12.0), tone_color(line.tone), false);

@@ -1,0 +1,108 @@
+{
+  "page": "Work",
+  "selected_project": "11111111-1111-4111-8111-111111111111",
+  "selected_ws": {
+    "host": "Local",
+    "id": "22222222-2222-4222-8222-222222222222"
+  },
+  "sidebar_mode": "Sessions",
+  "project_filter": "All",
+  "expanded_projects": [
+    "11111111-1111-4111-8111-111111111111"
+  ],
+  "tabsets": {
+    "local:22222222-2222-4222-8222-222222222222": {
+      "tabs": [
+        {
+          "id": 1,
+          "kind": "Start"
+        },
+        {
+          "id": 2,
+          "kind": "History"
+        },
+        {
+          "id": 3,
+          "kind": {
+            "Timeline": {
+              "project": null
+            }
+          }
+        },
+        {
+          "id": 4,
+          "kind": {
+            "Wiki": {
+              "project": "11111111-1111-4111-8111-111111111111",
+              "page": null
+            }
+          }
+        }
+      ],
+      "layout": {
+        "Split": {
+          "axis": "Vertical",
+          "children": [
+            {
+              "Split": {
+                "axis": "Horizontal",
+                "children": [
+                  {
+                    "Pane": {
+                      "id": 1,
+                      "tab": 1
+                    }
+                  },
+                  {
+                    "Pane": {
+                      "id": 2,
+                      "tab": 2
+                    }
+                  }
+                ],
+                "shares": [
+                  0.5,
+                  0.5
+                ]
+              }
+            },
+            {
+              "Split": {
+                "axis": "Horizontal",
+                "children": [
+                  {
+                    "Pane": {
+                      "id": 3,
+                      "tab": 3
+                    }
+                  },
+                  {
+                    "Pane": {
+                      "id": 4,
+                      "tab": 4
+                    }
+                  }
+                ],
+                "shares": [
+                  0.5,
+                  0.5
+                ]
+              }
+            }
+          ],
+          "shares": [
+            0.5,
+            0.5
+          ]
+        }
+      },
+      "focused_pane": 2,
+      "next_pane_id": 5
+    }
+  },
+  "right": null,
+  "sidebar_width": 264.0,
+  "right_width": 380.0,
+  "sidebar_collapsed": false,
+  "settings_section": "General"
+}

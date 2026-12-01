@@ -1,10 +1,12 @@
 //! Shared pane commands and deferred content placement. Picking never creates an empty pane.
 
+mod attention;
+mod drag;
 mod draw;
 
 use super::split_picker;
 use crate::App;
-use crate::state::layout::{Direction, PaneId};
+use crate::state::layout::{Direction, PaneId, Preset, PresetResult};
 use crate::state::{Page, TabId, TabKind, WsKey};
 pub(super) use draw::show;
 use egui::{Rect, Vec2};
@@ -19,6 +21,7 @@ pub enum Command {
     Cycle(bool),
     Zoom,
     Equalize,
+    Preset(Preset),
     Resize(Direction),
     Replace,
     Close,
@@ -73,6 +76,14 @@ pub fn perform(app: &mut App, command: Command) {
             set.zoomed = set.pane_count() > 1 && !set.zoomed;
         }
         Command::Equalize => app.ui.tabset_mut(&ws).equalize(),
+        Command::Preset(preset) => match app.ui.tabset_mut(&ws).apply_preset(preset, body, min) {
+            PresetResult::Applied { panes, reduced: true } => {
+                app.toast_info(&format!("열린 탭이 {panes}개라 {panes}칸으로 배치했어요"));
+            }
+            PresetResult::Applied { .. } => {}
+            PresetResult::TooFewTabs => app.toast_info("열린 탭이 1개라 배치를 바꾸지 않았어요"),
+            PresetResult::TooSmall => app.toast_info("창이 좁아서 이 배치를 쓸 수 없어요"),
+        },
         Command::Resize(direction) => app.ui.tabset_mut(&ws).move_divider(direction, body, min, 40.0),
         Command::Close => app.ui.tabset_mut(&ws).close_pane(pane),
         Command::CloseAll => app.ui.tabset_mut(&ws).close_all_panes(),
@@ -92,9 +103,7 @@ pub(crate) fn target_rect(app: &App, ws: WsKey, target: Target) -> Option<Rect> 
             if set.zoomed || !set.fits(body, min) {
                 set.pane_tab(pane).map(|_| {
                     let mut rect = body;
-                    if !set.fits(body, min) && set.pane_count() > 1 {
-                        rect.min.y += 28.0;
-                    }
+                    rect.min.y += app.shell.center.pane_band_height;
                     rect
                 })
             } else {

@@ -125,6 +125,20 @@ fn moving_an_existing_file_tab_reuses_its_pane_at_the_minimum_width() {
 }
 
 #[test]
+fn four_pane_snapshot_fixture_has_only_non_terminal_tabs_and_round_trips() {
+    let ui: crate::state::UiState = serde_json::from_str(include_str!("fixtures/four-pane-ui.json")).unwrap();
+    let set = ui.current_tabset().unwrap();
+    assert_eq!(set.panes(), [(1, 1), (2, 2), (3, 3), (4, 4)]);
+    assert!(set.tabs.iter().all(|tab| !matches!(tab.kind, TabKind::Terminal { .. })));
+    let geometry = set.geometry(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)), Vec2::new(280.0, 240.0));
+    assert_eq!(geometry.pane(1).unwrap().top(), geometry.pane(2).unwrap().top());
+    assert_eq!(geometry.pane(3).unwrap().top(), geometry.pane(4).unwrap().top());
+    assert!(geometry.pane(1).unwrap().bottom() < geometry.pane(3).unwrap().top());
+    let back: crate::state::UiState = serde_json::from_value(serde_json::to_value(&ui).unwrap()).unwrap();
+    assert_eq!(back.current_tabset(), ui.current_tabset());
+}
+
+#[test]
 fn snapshot_ui_state_example_loads_three_panes_and_round_trips() {
     let ui: crate::state::UiState = serde_json::from_str(include_str!("fixtures/three-pane-ui.json")).unwrap();
     let set = ui.current_tabset().unwrap();

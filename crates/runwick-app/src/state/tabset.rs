@@ -4,6 +4,8 @@ use egui::{Rect, Vec2};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeSet;
 
+mod placement;
+
 /// Tabs and the independently persistent arrangement of visible panes in one workspace.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TabSet {

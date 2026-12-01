@@ -209,7 +209,9 @@ fn draw_banner(ui: &mut egui::Ui, b: Banner, acts: &mut Vec<Act>) {
         .inner_margin(Margin { left: 14, right: 10, top: 9, bottom: 9 })
         .show(ui, |ui| {
             ui.set_width(w - 24.0);
-            ui.horizontal_top(|ui| {
+            let narrow = ui.available_width() < 420.0;
+            let layout = if narrow { Layout::top_down(Align::Min) } else { Layout::left_to_right(Align::Min) };
+            ui.with_layout(layout, |ui| {
                 ui.spacing_mut().item_spacing.x = 9.0;
                 let mut color = fg;
                 if b.pulse && !theme::reduce_motion() {
@@ -222,7 +224,7 @@ fn draw_banner(ui: &mut egui::Ui, b: Banner, acts: &mut Vec<Act>) {
                 ui.label(theme::icon(b.glyph, 14.0, color));
                 let action_w =
                     b.action.as_ref().map(|(t, _, _)| widgets::text_width(ui, t, medium(13.0)) + 30.0).unwrap_or(0.0);
-                let text_w = (ui.available_width() - action_w).max(120.0);
+                let text_w = if narrow { ui.available_width() } else { (ui.available_width() - action_w).max(120.0) };
                 ui.allocate_ui(Vec2::new(text_w, 0.0), |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.vertical(|ui| {
@@ -258,22 +260,34 @@ pub fn show(ui: &mut egui::Ui, e: &mut Entry, place: &Place, acts: &mut Vec<Act>
     let list = banners(e, place);
     let banner_ember = list.iter().any(|b| b.action.as_ref().is_some_and(|a| a.2));
     let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, HEIGHT), Sense::hover());
-    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c::LINE));
-    let inner = Rect::from_min_max(
-        Pos2::new(rect.left() + 14.0, rect.top() + 8.0),
-        Pos2::new(rect.right() - 10.0, rect.bottom() - 8.0),
-    );
-    let controls = ui
-        .scope_builder(UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            controls(ui, e, place, !banner_ember, acts);
-            ui.min_rect()
-        })
-        .inner;
-    let left =
-        Rect::from_min_max(inner.min, Pos2::new((controls.left() - 12.0).max(inner.left() + 40.0), inner.bottom()));
-    title_block(ui, left, e, place);
+    if w < 560.0 {
+        egui::Frame::new().inner_margin(Margin { left: 14, right: 10, top: 8, bottom: 8 }).show(ui, |ui| {
+            let (title, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), HEIGHT - 16.0), Sense::hover());
+            title_block(ui, title, e, place);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                controls(ui, e, place, !banner_ember, acts);
+            });
+        });
+        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() - 0.5, Stroke::new(1.0, c::LINE));
+    } else {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, HEIGHT), Sense::hover());
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c::LINE));
+        let inner = Rect::from_min_max(
+            Pos2::new(rect.left() + 14.0, rect.top() + 8.0),
+            Pos2::new(rect.right() - 10.0, rect.bottom() - 8.0),
+        );
+        let controls = ui
+            .scope_builder(UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                controls(ui, e, place, !banner_ember, acts);
+                ui.min_rect()
+            })
+            .inner;
+        let left =
+            Rect::from_min_max(inner.min, Pos2::new((controls.left() - 12.0).max(inner.left() + 40.0), inner.bottom()));
+        title_block(ui, left, e, place);
+    }
     for b in list {
         draw_banner(ui, b, acts);
     }

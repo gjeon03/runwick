@@ -1,6 +1,6 @@
 //! Drawing and hit testing for pane geometry. Tree edits live in the state model.
 
-use super::{HEADER, Target};
+use super::{HEADER, Target, attention::Attention, drag};
 use crate::App;
 use crate::icons;
 use crate::shell::{session_bar, split_picker, tabs, widgets};
@@ -13,12 +13,16 @@ use egui::{CornerRadius, Pos2, Rect, Stroke, UiBuilder, Vec2};
 fn pane(app: &mut App, ui: &mut egui::Ui, ws: WsKey, mut rect: Rect, tab: Tab, idx: PaneId) {
     let split = app.ui.tabset(&ws).is_some_and(|s| s.pane_count() > 1);
     let pane_rect = rect;
-    if !app.shell.center.resizing && ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) {
+    if !app.shell.center.resizing
+        && ui.rect_contains_pointer(rect)
+        && ui.input(|i| {
+            i.pointer.any_pressed() && (!split || i.pointer.interact_pos().is_some_and(|p| p.y >= rect.top() + HEADER))
+        })
+    {
         app.ui.tabset_mut(&ws).focused_pane = Some(idx);
         app.shell.center.focused_tab = Some((ws, tab.id));
-        // Clicking the title focuses the content too; clicking an editor keeps its cursor.
-        app.shell.center.focus_content =
-            split && ui.input(|i| i.pointer.interact_pos().is_some_and(|p| p.y < rect.top() + HEADER));
+        // Let the content handle the click, preserving the editor's chosen cursor position.
+        app.shell.center.focus_content = false;
     }
     if split {
         pane_header(app, ui, ws, &mut rect, &tab, idx);
@@ -108,6 +112,16 @@ fn pane_header(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: &mut Rect, tab
         Pos2::new(header.right() - controls_w, header.center().y - 12.0),
         Vec2::new(controls_w, 24.0),
     );
+    let drag_rect = Rect::from_min_max(header.min, Pos2::new(controls.left() - 4.0, header.bottom()));
+    let response = ui.interact(drag_rect, ui.scope_id().with(("pane-drag", ws, pane)), egui::Sense::click_and_drag());
+    response.dnd_set_drag_payload(drag::PaneDrag { ws, pane });
+    if response.clicked() {
+        app.ui.tabset_mut(&ws).focused_pane = Some(pane);
+        app.shell.center.focused_tab = Some((ws, tab.id));
+        app.shell.center.focus_content = true;
+        ui.memory_mut(|memory| memory.request_focus(egui::Id::unique("center-pane-focus")));
+    }
+    response.on_hover_text("끌어서 칸 이동 · 누르면 이 칸 선택");
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(controls)
@@ -141,10 +155,14 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: Rect) {
     let set = app.ui.tabset(&ws).cloned().unwrap_or_default();
     let hidden = !set.fits(body, min);
     let single = hidden || set.zoomed;
+    let groups = crate::views::activity::session_groups(app);
+    let attention = Attention::decide(&set, &groups, single);
     let mut content = body;
-    if hidden && set.pane_count() > 1 {
+    app.shell.center.pane_band_height = 0.0;
+    if (hidden && set.pane_count() > 1) || attention.hidden.is_some() {
         let strip = Rect::from_min_size(body.min, Vec2::new(body.width(), 28.0));
         content.min.y += strip.height();
+        app.shell.center.pane_band_height = strip.height();
         ui.painter().rect_filled(strip, CornerRadius::ZERO, c::PANEL);
         ui.scope_builder(
             UiBuilder::new()
@@ -152,17 +170,27 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: Rect) {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
                 ui.label(
-                    egui::RichText::new(format!("다른 칸 {}개가 숨겨져 있어요", set.pane_count() - 1))
-                        .font(font(11.5))
-                        .color(c::TEXT_2),
+                    egui::RichText::new(if attention.hidden.is_some() {
+                        "확인이 필요한 칸이 있어요".into()
+                    } else {
+                        format!("다른 칸 {}개가 숨겨져 있어요", set.pane_count() - 1)
+                    })
+                    .font(font(11.5))
+                    .color(if attention.hidden.is_some() { c::YELLOW } else { c::TEXT_2 }),
                 );
-                if widgets::pill_button(ui, Some(icons::ARROW_RIGHT), "다음 칸 보기", 24.0, c::CONTROL).clicked() {
-                    app.ui.tabset_mut(&ws).focus_next(false);
+                let label = if attention.hidden.is_some() { "확인" } else { "다음 칸 보기" };
+                if widgets::pill_button(ui, Some(icons::ARROW_RIGHT), label, 24.0, c::CONTROL).clicked() {
+                    if let Some(pane) = attention.hidden {
+                        app.ui.tabset_mut(&ws).focused_pane = Some(pane);
+                    } else {
+                        app.ui.tabset_mut(&ws).focus_next(false);
+                    }
                 }
             },
         );
     }
     let set = app.ui.tabset(&ws).cloned().unwrap_or_default();
+    let attention = Attention::decide(&set, &groups, single);
     let geometry = set.geometry(body, min);
     let rects = if single {
         set.focused_pane.map(|id| vec![(id, content)]).unwrap_or_default()
@@ -184,6 +212,14 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: Rect) {
     for (id, rect) in &rects {
         if let Some(tab) = set.pane_tab(*id).and_then(|t| set.tabs.iter().find(|t2| t2.id == t)).cloned() {
             pane(app, ui, ws, *rect, tab, *id);
+            if attention.rings.contains(id) {
+                ui.painter().rect_stroke(
+                    *rect,
+                    CornerRadius::ZERO,
+                    Stroke::new(2.0, c::YELLOW),
+                    egui::StrokeKind::Inside,
+                );
+            }
         }
     }
     if !single {
@@ -214,47 +250,5 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: Rect) {
             }
         }
     }
-    tab_drop(app, ui, ws, body, &rects);
-}
-
-/// Temporary right-edge drop adapter; pane-edge zones can replace this independently.
-fn tab_drop(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: Rect, rects: &[(PaneId, Rect)]) {
-    let Some(drag) = egui::DragAndDrop::payload::<tabs::TabDrag>(ui.ctx()).filter(|d| d.ws == ws) else { return };
-    let Some(pos) = ui.input(|i| i.pointer.interact_pos()).filter(|p| body.contains(*p)) else { return };
-    let set = app.ui.tabset(&ws).cloned().unwrap_or_default();
-    let target = if pos.x >= body.right() - 64.0 {
-        set.focused_pane.map(|pane| Target::Split { pane, direction: crate::state::layout::Direction::Right })
-    } else if set.pane_count() > 1 {
-        rects.iter().find(|(_, rect)| rect.contains(pos)).map(|(id, _)| Target::Replace(*id))
-    } else {
-        None
-    };
-    let Some(target) = target else { return };
-    let rect = match target {
-        Target::Split { pane, direction } => {
-            let mut preview = set.clone();
-            preview
-                .split_tab(drag.id, pane, direction, body, app.shell.center.minimum)
-                .and_then(|id| preview.geometry(body, app.shell.center.minimum).pane(id))
-        }
-        Target::Replace(_) => super::target_rect(app, ws, target),
-    };
-    if let Some(rect) = rect {
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, c::EMBER.gamma_multiply(0.12));
-        ui.painter().rect_stroke(
-            rect.shrink(2.0),
-            CornerRadius::same(4),
-            Stroke::new(2.0, c::EMBER),
-            egui::StrokeKind::Inside,
-        );
-        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "여기에 열어요", font(13.0), c::TEXT_STRONG);
-    }
-    if ui.input(|i| i.pointer.any_released()) {
-        if let Target::Replace(pane) = target {
-            app.ui.tabset_mut(&ws).drop_in_pane(drag.id, pane);
-        } else {
-            super::place_tab(app, ws, drag.id, target);
-        }
-        egui::DragAndDrop::clear_payload(ui.ctx());
-    }
+    drag::show(app, ui, ws, body, &rects);
 }

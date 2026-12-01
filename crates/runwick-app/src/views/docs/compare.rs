@@ -105,7 +105,7 @@ fn column_body(ui: &mut egui::Ui, col: &Column, width: f32) {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         egui::Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
             ui.set_width(width - 28.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(RichText::new(col.name).font(medium(13.0)).color(c::TEXT_STRONG));
                 if !col.where_.is_empty() {
@@ -186,80 +186,130 @@ fn heading(ui: &mut egui::Ui, title: &str, detail: &str) {
     });
 }
 
+fn compare_columns(ui: &mut egui::Ui, cache: &Cache) {
+    egui::Frame::new().inner_margin(Margin { left: 20, right: 20, top: 0, bottom: 16 }).show(ui, |ui| {
+        let avail = ui.available_width();
+        if avail >= COL_MIN * 3.0 + 16.0 {
+            let w = (avail - 16.0) / 3.0;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for col in &cache.cols {
+                    column(ui, col, w);
+                }
+            });
+        } else {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            for col in &cache.cols {
+                column(ui, col, avail);
+            }
+        }
+    });
+}
+
+fn inline_actions(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new().fill(c::NAV).inner_margin(Margin::symmetric(20, 12)).show(ui, |ui| {
+        ui.horizontal_wrapped(add);
+    });
+}
+
+fn compare_actions(ui: &mut egui::Ui, e: &mut Entry, acts: &mut Vec<Act>) {
+    if theme::primary_button(ui, "합쳐서 편집")
+        .on_hover_text("겹치지 않는 변경은 자동으로 합치고, 겹치는 곳은 표시해요")
+        .clicked()
+        && let Some((merged, _)) = e.doc.merge()
+    {
+        e.ui.merge = Some(merged);
+        e.ui.view = View::Merge;
+        e.ui.focus_editor = true;
+    }
+    if theme::secondary_button(ui, "내 편집으로 저장").on_hover_text("디스크의 변경 대신 내 편집을 저장해요").clicked()
+    {
+        acts.push(Act::SaveOver);
+    }
+    if theme::secondary_button(ui, "디스크 내용 사용").clicked() {
+        e.ui.confirm = Some(Confirm::TakeDisk);
+    }
+    if theme::secondary_button(ui, "계속 편집").clicked() {
+        e.ui.view = View::Doc;
+    }
+}
+
 pub fn show_compare(ui: &mut egui::Ui, e: &mut Entry, place: &Place, acts: &mut Vec<Act>) {
     if e.ui.compare.as_ref().is_none_or(|c| c.key != key_of(e)) {
         e.ui.compare = build(e, place);
     }
-    let Some(cache) = e.ui.compare.as_ref() else {
-        // Nothing to compare any more (the disk went back, or is not text): back to the document.
+    if e.ui.compare.is_none() {
         e.ui.view = View::Doc;
         return;
-    };
+    }
     let full = ui.max_rect();
+    let name = display_path(file_name(&e.doc.path)).to_string();
+    let title = match &place.device {
+        Some(dev) => format!("저장하기 전에 {dev}의 {} 바뀌었어요", josa::i_ga(&name)),
+        None => format!("저장하기 전에 {} 바뀌었어요", josa::i_ga(&name)),
+    };
+    let detail = "어떤 쪽을 남길지 정할 때까지 아무것도 덮어쓰지 않습니다. 내 편집은 이 컴퓨터에 그대로 있어요.";
+    if full.width() < 560.0 || full.height() < 420.0 {
+        egui::ScrollArea::vertical()
+            .id_salt(("doc-compare-compact", e.doc.ws, e.doc.path.as_str()))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                heading(ui, &title, detail);
+                compare_columns(ui, e.ui.compare.as_ref().unwrap());
+                inline_actions(ui, |ui| compare_actions(ui, e, acts));
+            });
+        return;
+    }
     let foot = Rect::from_min_max(Pos2::new(full.left(), full.bottom() - FOOTER_H), full.max);
     let body = Rect::from_min_max(full.min, Pos2::new(full.right(), foot.top()));
-    let name = display_path(file_name(&e.doc.path)).to_string();
     ui.scope_builder(UiBuilder::new().max_rect(body).layout(Layout::top_down(Align::Min)), |ui| {
-        let title = match &place.device {
-            Some(dev) => format!("저장하기 전에 {dev}의 {} 바뀌었어요", josa::i_ga(&name)),
-            None => format!("저장하기 전에 {} 바뀌었어요", josa::i_ga(&name)),
-        };
-        heading(
-            ui,
-            &title,
-            "어떤 쪽을 남길지 정할 때까지 아무것도 덮어쓰지 않습니다. 내 편집은 이 컴퓨터에 그대로 있어요.",
-        );
+        heading(ui, &title, detail);
         egui::ScrollArea::vertical()
             .id_salt(("doc-compare", e.doc.ws, e.doc.path.as_str()))
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                egui::Frame::new().inner_margin(Margin { left: 20, right: 20, top: 0, bottom: 16 }).show(ui, |ui| {
-                    let avail = ui.available_width();
-                    if avail >= COL_MIN * 3.0 + 16.0 {
-                        let w = (avail - 16.0) / 3.0;
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            for col in &cache.cols {
-                                column(ui, col, w);
-                            }
-                        });
-                    } else {
-                        ui.spacing_mut().item_spacing.y = 8.0;
-                        for col in &cache.cols {
-                            column(ui, col, avail);
-                        }
-                    }
-                });
-            });
+            .show(ui, |ui| compare_columns(ui, e.ui.compare.as_ref().unwrap()));
     });
     footer(
         ui,
         foot,
         "선택한 내용을 저장하기 직전에 최신 파일 버전을 한 번 더 확인합니다.",
         |ui| {
-            if theme::primary_button(ui, "합쳐서 편집")
-                .on_hover_text("겹치지 않는 변경은 자동으로 합치고, 겹치는 곳은 표시해요")
-                .clicked()
-                && let Some((merged, _)) = e.doc.merge()
-            {
-                e.ui.merge = Some(merged);
-                e.ui.view = View::Merge;
-                e.ui.focus_editor = true;
-            }
-            if theme::secondary_button(ui, "내 편집으로 저장")
-                .on_hover_text("디스크의 변경 대신 내 편집을 저장해요")
-                .clicked()
-            {
-                acts.push(Act::SaveOver);
-            }
-            if theme::secondary_button(ui, "디스크 내용 사용").clicked() {
-                e.ui.confirm = Some(Confirm::TakeDisk);
-            }
-            if theme::secondary_button(ui, "계속 편집").clicked() {
-                e.ui.view = View::Doc;
-            }
+            compare_actions(ui, e, acts);
         },
     );
+}
+
+fn merge_editor(ui: &mut egui::Ui, e: &mut Entry) {
+    let saving = e.doc.saving();
+    let look = editor::Look {
+        kind: e.doc.kind,
+        lang: super::model::Kind::language(&e.doc.path),
+        proportional: false,
+        editing: true,
+    };
+    let id = egui::Id::unique(("doc-merge", e.doc.ws, e.doc.path.as_str()));
+    if let Some(text) = e.ui.merge.as_mut() {
+        let mut no_find = editor::Find::default();
+        editor::text_area(ui, id, text, !saving, &look, &mut no_find, &mut e.ui.focus_editor);
+    }
+}
+
+fn merge_actions(ui: &mut egui::Ui, e: &mut Entry, markers: usize, acts: &mut Vec<Act>) {
+    let saving = e.doc.saving();
+    let ready = markers == 0 && !saving;
+    let label = if saving { "저장 중…" } else { "합친 내용 저장" };
+    let resp = ui.add_enabled_ui(ready, |ui| theme::primary_button(ui, label)).inner;
+    let resp = if markers > 0 {
+        resp.on_disabled_hover_text("충돌 표시(<<<<<<<, >>>>>>>)를 정리하면 저장할 수 있어요")
+    } else {
+        resp
+    };
+    if resp.clicked() {
+        acts.push(Act::SaveMerge);
+    }
+    if theme::secondary_button(ui, "비교로 돌아가기").clicked() {
+        e.ui.view = View::Compare;
+    }
 }
 
 pub fn show_merge(ui: &mut egui::Ui, e: &mut Entry, place: &Place, acts: &mut Vec<Act>) {
@@ -268,44 +318,144 @@ pub fn show_merge(ui: &mut egui::Ui, e: &mut Entry, place: &Place, acts: &mut Ve
         return;
     }
     let full = ui.max_rect();
+    let markers = e.ui.merge.as_deref().map(conflict_markers).unwrap_or(0);
+    let detail = if markers > 0 {
+        format!(
+            "겹치는 곳 {markers}곳은 <<<<<<< 내 편집 과 >>>>>>> 디스크 표시 사이에서 남길 내용을 고르고 표시를 지워 주세요. 표시가 모두 없어지면 저장할 수 있어요."
+        )
+    } else {
+        "겹치지 않는 변경은 자동으로 합쳤어요. 내용을 확인한 뒤 저장하세요.".to_string()
+    };
+    if full.width() < 560.0 || full.height() < 420.0 {
+        egui::ScrollArea::vertical()
+            .id_salt(("doc-merge-compact", e.doc.ws, e.doc.path.as_str()))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                heading(ui, "두 변경을 합쳐 편집해요", &detail);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), 240.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        merge_editor(ui, e);
+                    },
+                );
+                inline_actions(ui, |ui| merge_actions(ui, e, markers, acts));
+            });
+        return;
+    }
     let foot = Rect::from_min_max(Pos2::new(full.left(), full.bottom() - FOOTER_H), full.max);
     let body = Rect::from_min_max(full.min, Pos2::new(full.right(), foot.top()));
-    let markers = e.ui.merge.as_deref().map(conflict_markers).unwrap_or(0);
-    let saving = e.doc.saving();
     ui.scope_builder(UiBuilder::new().max_rect(body).layout(Layout::top_down(Align::Min)), |ui| {
-        let detail = if markers > 0 {
-            format!(
-                "겹치는 곳 {markers}곳은 <<<<<<< 내 편집 과 >>>>>>> 디스크 표시 사이에서 남길 내용을 고르고 표시를 지워 주세요. 표시가 모두 없어지면 저장할 수 있어요."
-            )
-        } else {
-            "겹치지 않는 변경은 자동으로 합쳤어요. 내용을 확인한 뒤 저장하세요.".to_string()
-        };
         heading(ui, "두 변경을 합쳐 편집해요", &detail);
-        let look = editor::Look { kind: e.doc.kind, lang: super::model::Kind::language(&e.doc.path), proportional: false, editing: true };
-        let id = egui::Id::unique(("doc-merge", e.doc.ws, e.doc.path.as_str()));
-        if let Some(text) = e.ui.merge.as_mut() {
-            let mut no_find = editor::Find::default();
-            editor::text_area(ui, id, text, !saving, &look, &mut no_find, &mut e.ui.focus_editor);
-        }
+        merge_editor(ui, e);
     });
     let note = match &place.device {
         Some(dev) => format!("저장하기 직전에 {dev}의 최신 버전을 한 번 더 확인해요."),
         None => "저장하기 직전에 디스크 버전을 한 번 더 확인해요.".to_string(),
     };
-    footer(ui, foot, &note, |ui| {
-        let ready = markers == 0 && !saving;
-        let label = if saving { "저장 중…" } else { "합친 내용 저장" };
-        let resp = ui.add_enabled_ui(ready, |ui| theme::primary_button(ui, label)).inner;
-        let resp = if markers > 0 {
-            resp.on_disabled_hover_text("충돌 표시(<<<<<<<, >>>>>>>)를 정리하면 저장할 수 있어요")
-        } else {
-            resp
-        };
-        if resp.clicked() {
-            acts.push(Act::SaveMerge);
+    footer(ui, foot, &note, |ui| merge_actions(ui, e, markers, acts));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::HostKey;
+    use crate::state::WsKey;
+    use crate::views::docs::model::{Body, DiskVersion, Doc};
+    use std::collections::HashSet;
+
+    fn collect_visible(shape: &egui::Shape, clip: Rect, visible: &mut HashSet<String>) {
+        match shape {
+            egui::Shape::Text(shape) => {
+                let rect = Rect::from_min_size(shape.pos, shape.galley.size());
+                if clip.contains_rect(rect) {
+                    visible.insert(shape.galley.text().to_owned());
+                }
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_visible(shape, clip, visible);
+                }
+            }
+            _ => {}
         }
-        if theme::secondary_button(ui, "비교로 돌아가기").clicked() {
-            e.ui.view = View::Compare;
+    }
+
+    fn visible_while_scrolling(merge: bool) -> HashSet<String> {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        theme::apply_style(&ctx);
+        let ws = WsKey { host: HostKey::Local, id: uuid::Uuid::nil() };
+        let mut doc = Doc::new(ws, "example.md");
+        doc.body = Body::Text;
+        doc.base = "base record".into();
+        doc.text = "edited record".into();
+        doc.external = Some(DiskVersion {
+            hash: Some("disk".into()),
+            text: Some("disk record".into()),
+            mtime: None,
+            seen: runwick_core::now(),
+        });
+        let mut entry = Entry::new(doc);
+        entry.ui.merge = merge.then(|| "merged record".into());
+        let place = Place { ws_name: "workspace".into(), root: None, device: None, connected: true };
+        let mut visible = HashSet::new();
+        for frame in 0..40 {
+            let mut events = vec![egui::Event::PointerMoved(Pos2::new(20.0, 120.0))];
+            if frame > 0 {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -60.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(280.0, 240.0))),
+                time: Some(frame as f64 * 0.2),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut acts = Vec::new();
+                    if merge {
+                        show_merge(ui, &mut entry, &place, &mut acts);
+                    } else {
+                        show_compare(ui, &mut entry, &place, &mut acts);
+                    }
+                });
+            });
+            output.textures_delta.clear();
+            for shape in &output.shapes {
+                collect_visible(&shape.shape, shape.clip_rect, &mut visible);
+            }
         }
-    });
+        visible
+    }
+
+    #[test]
+    fn short_narrow_compare_reaches_every_version_and_save_choice() {
+        let visible = visible_while_scrolling(false);
+        for text in [
+            "base record",
+            "edited record",
+            "disk record",
+            "합쳐서 편집",
+            "내 편집으로 저장",
+            "디스크 내용 사용",
+            "계속 편집",
+        ] {
+            assert!(visible.contains(text), "not reachable while scrolling: {text}; visible: {visible:?}");
+        }
+    }
+
+    #[test]
+    fn short_narrow_merge_reaches_editor_and_save_choices() {
+        let visible = visible_while_scrolling(true);
+        for text in ["merged record", "합친 내용 저장", "비교로 돌아가기"] {
+            assert!(visible.contains(text), "not reachable while scrolling: {text}; visible: {visible:?}");
+        }
+    }
 }
