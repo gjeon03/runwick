@@ -55,11 +55,13 @@ pub const EVENT_CHANGED: &str = "changed";
 pub struct RpcError {
     pub code: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 impl RpcError {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { code: code.into(), message: message.into() }
+        Self { code: code.into(), message: message.into(), data: None }
     }
     pub fn not_found(what: impl Into<String>) -> Self {
         Self::new(codes::NOT_FOUND, what)
@@ -95,6 +97,7 @@ pub mod topic {
     pub const FILES: &str = "files";
     pub const WIKI: &str = "wiki";
     pub const TIMELINE: &str = "timeline";
+    pub const NOTES: &str = "notes";
     pub const SETTINGS: &str = "settings";
     pub const ENV: &str = "env";
     pub const TOOLS: &str = "tools";

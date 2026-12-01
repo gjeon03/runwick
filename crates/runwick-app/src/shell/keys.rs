@@ -46,7 +46,7 @@ pub fn track_ime(app: &mut App, ctx: &egui::Context) {
     });
 }
 
-fn take(ctx: &egui::Context, mods: Modifiers, key: Key) -> bool {
+pub(crate) fn take(ctx: &egui::Context, mods: Modifiers, key: Key) -> bool {
     let mods = platform_modifiers(mods, ctx.os().is_mac());
     ctx.input_mut(|i| {
         let mut taken = false;
@@ -108,6 +108,9 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let cmd = Modifiers::COMMAND;
+    if !overlay && take(ctx, cmd | Modifiers::SHIFT, Key::M) {
+        actions::toggle_right(app, RightPanel::Memo);
+    }
     // ⌘K toggles the palette from anywhere except over a modal dialog.
     if take(ctx, cmd, Key::K)
         && app.ui.modal.is_none()

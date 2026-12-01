@@ -10,6 +10,7 @@ pub mod files;
 pub mod history;
 pub(crate) mod layout;
 pub mod lifecycle;
+pub mod notes;
 pub mod refresh;
 pub mod settings;
 pub mod split;
@@ -43,6 +44,7 @@ pub fn show_tab(app: &mut App, ui: &mut egui::Ui, ws: WsKey, tab: &Tab) {
         TabKind::Pin { host, id } => history::show_pin(app, ui, *host, *id),
         TabKind::Result { host, request } => collab::show_result_tab(app, ui, *host, *request, tab.id),
         TabKind::Merge { ws } => split::show_merge_tab(app, ui, *ws, tab.id),
+        TabKind::Note { id } => notes::show(app, ui, *id),
         TabKind::Start => crate::shell::show_start_tab(app, ui, ws, tab.id),
     }
 }
@@ -62,6 +64,7 @@ pub fn show_right_panel(app: &mut App, ui: &mut egui::Ui, panel: &RightPanel) {
         return;
     }
     match panel {
+        RightPanel::Memo => notes::show_global(app, ui),
         RightPanel::History => history::show_panel(app, ui),
         RightPanel::Pins => history::show_pins(app, ui),
         RightPanel::Workers => match app.ui.panel_target() {

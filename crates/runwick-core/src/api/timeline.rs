@@ -186,7 +186,7 @@ pub struct NoteItem {
     pub done: bool,
 }
 
-/// The person's own memo and remaining items for a project.
+/// A compatibility view of the project memo and the timeline checklist.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Note {
     pub memo: String,
@@ -221,6 +221,8 @@ pub struct Resume {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SaveNote {
     pub project_id: ProjectId,
+    /// Kept on the wire for older windows. Use `notes.update` to edit the memo.
+    #[serde(default)]
     pub memo: String,
     pub items: Vec<NoteItem>,
 }

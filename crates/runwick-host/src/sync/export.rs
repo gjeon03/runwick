@@ -4,7 +4,7 @@
 use super::engine::{Engine, Failure, db, io_err, rpc};
 use super::format::{self, canonical};
 use super::kinds::conflicts;
-use super::kinds::{self, Tally, collab, env, messages, sessions, wiki};
+use super::kinds::{self, Tally, collab, env, messages, notes, sessions, wiki};
 use super::{state, tombstones};
 use runwick_core::api::sync::{SyncKind, SyncStep};
 use serde_json::Value;
@@ -106,6 +106,22 @@ impl Engine<'_> {
         for p in &live {
             if let Some(t) = tombstones::for_entity(p) {
                 self.remove(&t)?;
+            }
+        }
+        // Note deletions also cover legacy memo files that never had a separate note file.
+        for (entity, deleted) in cx.store.with(notes::deletions).map_err(db(step))? {
+            if live.contains(&entity) {
+                continue;
+            }
+            let Some(path) = tombstones::for_entity(&entity) else { continue };
+            let old = self.wc.read(&path).and_then(|b| notes::parse_deletion(&b));
+            if old.as_ref().is_none_or(|previous| previous != &deleted)
+                && self.put(&path, &canonical(&notes::deletion_value(&deleted, &cx.device.name)))?
+            {
+                tally.exported(SyncKind::Notes);
+            }
+            if self.remove(&entity)? {
+                tally.exported(SyncKind::Notes);
             }
         }
         if !self.wc.exists(format::README) {

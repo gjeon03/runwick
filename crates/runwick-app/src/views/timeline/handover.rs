@@ -20,7 +20,8 @@ pub struct Draft {
     pub project: ProjectId,
     tool: Tool,
     pins: BTreeSet<PinId>,
-    memo: bool,
+    notes: BTreeSet<uuid::Uuid>,
+    notes_ready: bool,
     items: bool,
     files: String,
     /// The message to send (editable).
@@ -32,13 +33,16 @@ pub struct Draft {
 
 pub fn open(app: &mut App, r: &Resume) {
     let tool = r.last.as_ref().map(|l| l.session.tool).filter(|t| t.is_agent()).unwrap_or(Tool::Claude);
+    let notes_query = crate::views::notes::project_list(app, r.project_id);
+    let notes = if notes_query.loading || notes_query.error.is_some() { None } else { notes_query.data };
     let chosen = &app.feat.timeline.handover_pins;
     let pins = r.pins.iter().filter(|p| chosen.contains(&p.id)).map(|p| p.id).collect();
     app.feat.timeline.handover = Some(Draft {
         project: r.project_id,
         tool,
         pins,
-        memo: !r.note.memo.trim().is_empty(),
+        notes: notes.as_ref().map(|n| default_notes(n)).unwrap_or_default(),
+        notes_ready: notes.is_some(),
         items: r.note.items.iter().any(|i| !i.done),
         files: String::new(),
         text: String::new(),
@@ -47,10 +51,14 @@ pub fn open(app: &mut App, r: &Resume) {
     });
 }
 
+fn default_notes(notes: &[runwick_core::api::notes::Note]) -> BTreeSet<uuid::Uuid> {
+    notes.iter().max_by_key(|n| (n.updated_at, n.id)).map(|n| n.id).into_iter().collect()
+}
+
 /// The first message of the new conversation.
 pub fn compose(
     from: Option<(&str, Tool)>,
-    memo: Option<&str>,
+    notes: &[(&str, &str)],
     items: &[NoteItem],
     pins: &[&Pin],
     files: &[&str],
@@ -59,8 +67,10 @@ pub fn compose(
     if let Some((title, tool)) = from {
         s.push_str(&format!("이전 세션: \"{title}\" ({})\n", tool.label()));
     }
-    if let Some(m) = memo.map(str::trim).filter(|m| !m.is_empty()) {
-        s.push_str(&format!("\n## 메모\n{m}\n"));
+    for (title, body) in notes {
+        if !body.trim().is_empty() {
+            s.push_str(&format!("\n## 노트: {title}\n{}\n", body.trim()));
+        }
     }
     if !items.is_empty() {
         s.push_str("\n## 남은 일\n");
@@ -106,9 +116,19 @@ fn target(app: &mut App, r: &Resume) -> Option<(WorkspaceId, String)> {
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
     let dest = target(app, r);
+    let notes = crate::views::notes::project_list(app, r.project_id);
     let Some(d) = app.feat.timeline.handover.as_mut() else {
         return;
     };
+    if !d.notes_ready
+        && !notes.loading
+        && notes.error.is_none()
+        && let Some(notes) = &notes.data
+    {
+        d.notes = default_notes(notes);
+        d.notes_ready = true;
+    }
+    let mut retry_notes = false;
     let mut close = false;
     let mut send = None;
     egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(16)).show(ui, |ui| {
@@ -154,8 +174,21 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
                 });
             }
         });
+        fmt::label(ui, "담을 노트");
+        if let Some(error) = &notes.error {
+            ui.label(&error.message);
+            retry_notes = ui.button("노트 다시 불러오기").clicked();
+        }
+        if let Some(notes) = &notes.data {
+            for note in notes.iter() {
+                let mut on = d.notes.contains(&note.id);
+                if ui.checkbox(&mut on, &note.title).changed() {
+                    if on { d.notes.insert(note.id); } else { d.notes.remove(&note.id); }
+                }
+            }
+            if notes.is_empty() { ui.label("담을 노트가 없어요."); }
+        } else if notes.error.is_none() { ui.label("노트를 불러오고 있어요…"); }
         ui.horizontal_wrapped(|ui| {
-            ui.add_enabled(!r.note.memo.trim().is_empty(), egui::Checkbox::new(&mut d.memo, "내 메모 포함"));
             ui.add_enabled(!r.note.items.is_empty(), egui::Checkbox::new(&mut d.items, "남은 일 포함"));
         });
         fmt::label(ui, "관련 파일 (한 줄에 하나)");
@@ -165,7 +198,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
         let items: Vec<NoteItem> = if d.items { r.note.items.clone() } else { Vec::new() };
         let files: Vec<&str> = d.files.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
         let from = r.last.as_ref().map(|l| (l.session.title.as_str(), l.session.tool));
-        let fresh = compose(from, d.memo.then_some(r.note.memo.as_str()), &items, &pins, &files);
+        let selected_notes: Vec<_> = notes.data.as_ref().map(|notes| notes.iter()
+            .filter(|n| d.notes.contains(&n.id)).map(|n| (n.title.as_str(), n.body.as_str())).collect()).unwrap_or_default();
+        let fresh = compose(from, &selected_notes, &items, &pins, &files);
         if d.text == d.generated {
             d.text = fresh.clone();
         }
@@ -190,7 +225,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
             }
         }
         ui.horizontal(|ui| {
-            let ok = dest.is_some() && !d.text.trim().is_empty() && !d.sending;
+            let ok = dest.is_some() && !notes.loading && notes.data.is_some() && notes.error.is_none() && !d.text.trim().is_empty() && !d.sending;
             let label = if d.sending { "시작하는 중…" } else { "새 대화 시작" };
             let b = egui::Button::new(RichText::new(label).font(medium(13.0)).color(if ok { c::ON_EMBER } else { c::TEXT_3 }))
                 .fill(if ok { c::EMBER } else { c::CONTROL })
@@ -206,6 +241,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
             }
         });
     });
+    if retry_notes {
+        app.hub.invalidate(HostKey::Local, &[runwick_core::rpc::topic::NOTES]);
+    }
     if close {
         app.feat.timeline.handover = None;
     }
@@ -251,6 +289,27 @@ mod tests {
     use runwick_core::api::records::PinKind;
 
     #[test]
+    fn handover_defaults_to_only_the_most_recently_edited_note() {
+        let now = runwick_core::now();
+        let a = runwick_core::api::notes::Note {
+            id: uuid::Uuid::new_v4(),
+            project_id: None,
+            title: "첫 노트".into(),
+            body: String::new(),
+            position: 0,
+            created_at: now,
+            updated_at: now,
+        };
+        let b = runwick_core::api::notes::Note {
+            id: uuid::Uuid::new_v4(),
+            updated_at: now + chrono::Duration::seconds(1),
+            ..a.clone()
+        };
+        assert_eq!(default_notes(&[a, b.clone()]), BTreeSet::from([b.id]));
+        assert!(default_notes(&[]).is_empty());
+    }
+
+    #[test]
     fn handover_says_it_is_not_a_resume_and_quotes_pins() {
         let now = runwick_core::now();
         let pin = Pin {
@@ -270,15 +329,21 @@ mod tests {
             source_available: false,
         };
         let items = [NoteItem { text: "통합".into(), done: false }, NoteItem { text: "재현".into(), done: true }];
-        let s = compose(Some(("로그인 오류 수정", Tool::Claude)), Some("  e2e 아직  "), &items, &[&pin], &["src/a.ts"]);
+        let s = compose(
+            Some(("로그인 오류 수정", Tool::Claude)),
+            &[("메모", "  e2e 아직  ")],
+            &items,
+            &[&pin],
+            &["src/a.ts"],
+        );
         assert!(s.starts_with("이전 작업을 이어받는 새 대화입니다. (Runwick 인계 · 원래 대화를 재개한 것이 아닙니다)"));
         assert!(s.contains("이전 세션: \"로그인 오류 수정\" (Claude Code)"));
-        assert!(s.contains("## 메모\ne2e 아직\n"));
+        assert!(s.contains("## 노트: 메모\ne2e 아직\n"));
         assert!(s.contains("- [ ] 통합\n- [x] 재현\n"));
         assert!(s.contains("> FAIL a\n> expected 1\n메모: 스테이징 확인"));
         assert!(s.contains("터미널에서 고정 · 로그인 오류 수정"));
         assert!(s.contains("## 관련 파일\n- src/a.ts\n"));
-        let bare = compose(None, Some("  "), &[], &[], &[]);
+        let bare = compose(None, &[("메모", "  ")], &[], &[], &[]);
         assert!(!bare.contains("##"));
     }
 }

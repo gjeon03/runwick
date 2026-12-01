@@ -176,7 +176,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId,
 
     let running = live.as_ref().is_some_and(|l| matches!(l.phase, Phase::Starting | Phase::Running));
     let owner = live.as_ref().and_then(|l| l.input_owner_client);
-    let may_control = mode == Mode::Interactive && connected && (owner.is_none() || owner == me);
+    let may_control = super::input_permitted(connected, mode == Mode::Interactive, me, owner);
     let desired = {
         let (cols, rows) = m.grid_for(term_area.size());
         GridSize { cols, rows }

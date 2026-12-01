@@ -3,7 +3,7 @@
 //! unless it changed the record after the removal.
 
 use super::format::{self, canonical};
-use super::kinds::{pins, roles, wiki};
+use super::kinds::{notes, pins, roles, wiki};
 use runwick_core::Ts;
 use serde_json::json;
 use uuid::Uuid;
@@ -12,6 +12,9 @@ pub const DIR: &str = format::TOMBSTONES;
 
 /// Tombstone path for a record path (only kinds that can be removed have one).
 pub fn for_entity(path: &str) -> Option<String> {
+    if notes::parse_path(path).is_some_and(|(project, _)| project.is_some()) {
+        return Some(format!("{DIR}/{path}"));
+    }
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
         [pins::DIR, file] | [roles::DIR, file] if file.ends_with(".json") => Some(format!("{DIR}/{path}")),
@@ -25,6 +28,9 @@ pub fn for_entity(path: &str) -> Option<String> {
 /// Record path of a tombstone path.
 pub fn entity_of(path: &str) -> Option<String> {
     let rest = path.strip_prefix(DIR)?.strip_prefix('/')?;
+    if notes::parse_path(rest).is_some_and(|(project, _)| project.is_some()) {
+        return Some(rest.into());
+    }
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
         [pins::DIR, file] | [roles::DIR, file] if file.ends_with(".json") => Some(rest.to_string()),

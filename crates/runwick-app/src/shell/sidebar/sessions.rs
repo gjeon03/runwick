@@ -38,7 +38,9 @@ pub fn space_header(app: &mut App, ui: &mut egui::Ui) {
         );
         return;
     };
-    let seg_w = widgets::text_width(ui, "세션", font(12.0)) + widgets::text_width(ui, "파일", font(12.0)) + 38.0;
+    const MODES: [&str; 3] = ["세션", "파일", "노트"];
+    // Each segment adds about 19 px of padding around its label.
+    let seg_w = MODES.iter().map(|m| widgets::text_width(ui, m, font(12.0)) + 19.0).sum::<f32>();
     let name_rect = Rect::from_min_max(inner.min, Pos2::new(inner.right() - seg_w - 8.0, inner.bottom()));
     let label = match &ws.remote {
         Some(r) => format!("{} · {}", ws.name, crate::remote::device_name(app, r.device_id)),
@@ -53,9 +55,14 @@ pub fn space_header(app: &mut App, ui: &mut egui::Ui) {
             let selected = match app.ui.sidebar_mode {
                 SidebarMode::Sessions => 0,
                 SidebarMode::Files => 1,
+                SidebarMode::Notes => 2,
             };
-            if let Some(i) = theme::segmented(ui, &[Seg::text("세션"), Seg::text("파일")], selected, 24.0) {
-                app.ui.sidebar_mode = if i == 0 { SidebarMode::Sessions } else { SidebarMode::Files };
+            if let Some(i) = theme::segmented(ui, &MODES.map(Seg::text), selected, 24.0) {
+                app.ui.sidebar_mode = match i {
+                    0 => SidebarMode::Sessions,
+                    1 => SidebarMode::Files,
+                    _ => SidebarMode::Notes,
+                };
             }
         },
     );

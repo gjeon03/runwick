@@ -40,6 +40,9 @@ pub fn close(app: &mut App, ctx: &egui::Context) {
 #[derive(Clone)]
 enum Action {
     NewSession,
+    NewNote,
+    Memo,
+    Note(uuid::Uuid),
     OpenFolder,
     Settings,
     History,
@@ -113,6 +116,8 @@ fn commands(app: &App) -> Vec<Entry> {
     };
     let collapsed = app.ui.sidebar_collapsed;
     let mut entries = vec![
+        cmd("새 노트", "프로젝트에 노트를 만들어요", icons::FILE_TEXT, "", Action::NewNote),
+        cmd("전역 메모", "모든 프로젝트에서 같은 메모를 열어요", icons::FILE_TEXT, "⌘⇧M", Action::Memo),
         cmd("새 세션", "선택한 작업 공간에서 CLI 시작", icons::PLUS, "⌘T", Action::NewSession),
         cmd("폴더 열기", "폴더를 프로젝트로 열기", icons::FOLDER_PLUS, "⌘O", Action::OpenFolder),
         cmd("대화 검색", "기록과 핀", icons::HISTORY, "⌘⇧F", Action::History),
@@ -191,6 +196,19 @@ fn pane_commands(zoomed: bool) -> Vec<Entry> {
 
 fn entries(app: &mut App) -> Vec<Entry> {
     let mut v = commands(app);
+    if let Some(project) = app.ui.selected_project
+        && let Some(notes) = crate::views::notes::project_list(app, project).data
+    {
+        for note in notes.iter() {
+            v.push(Entry {
+                title: format!("노트: {}", note.title),
+                sub: "프로젝트 노트".into(),
+                mark: Mark::Icon(icons::FILE_TEXT),
+                hint: "노트",
+                action: Action::Note(note.id),
+            });
+        }
+    }
     let (Some(projects), Some(workspaces)) = (data::projects(app).data, data::workspaces(app).data) else { return v };
     let visible: Vec<_> = data::visible_projects(&projects).collect();
     for p in &visible {
@@ -412,6 +430,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 
 fn perform(app: &mut App, a: Action) {
     match a {
+        Action::NewNote => crate::views::notes::create(app),
+        Action::Memo => actions::toggle_right(app, RightPanel::Memo),
+        Action::Note(id) => crate::views::notes::open(app, id),
         Action::NewSession => actions::new_session(app),
         Action::OpenFolder => actions::open_folder_dialog(app),
         Action::Settings => actions::open_settings(app, None),

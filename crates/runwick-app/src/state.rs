@@ -63,6 +63,9 @@ pub enum TabKind {
     Merge {
         ws: WsKey,
     },
+    Note {
+        id: Uuid,
+    },
     /// Start screen inside a workspace (pick a CLI or open files).
     Start,
 }
@@ -83,6 +86,7 @@ pub enum SidebarMode {
     #[default]
     Sessions,
     Files,
+    Notes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -100,11 +104,17 @@ pub enum RightPanel {
     History,
     Pins,
     Workers,
+    Memo,
 }
 
 impl RightPanel {
-    pub const ALL: [(Self, &'static str); 4] =
-        [(Self::Activity, "활동"), (Self::History, "기록"), (Self::Pins, "핀"), (Self::Workers, "작업자")];
+    pub const ALL: [(Self, &'static str); 5] = [
+        (Self::Activity, "활동"),
+        (Self::History, "기록"),
+        (Self::Pins, "핀"),
+        (Self::Workers, "작업자"),
+        (Self::Memo, "메모"),
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,6 +229,7 @@ fn deserialize_right<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<R
             "Activity" | "Space" => Some(RightPanel::Activity),
             "History" => Some(RightPanel::History),
             "Pins" => Some(RightPanel::Pins),
+            "Memo" => Some(RightPanel::Memo),
             "Workers" | "Collab" | "Result" => Some(RightPanel::Workers),
             _ => None,
         }
@@ -414,7 +425,7 @@ impl UiState {
             } else {
                 crate::theme::size::RIGHT_PANEL
             };
-            if self.right.is_some() {
+            if self.right.is_some() && self.right != Some(RightPanel::Memo) {
                 self.right = Some(p.selected);
             }
             self.panel_workspace = Some(key);
@@ -442,7 +453,7 @@ impl UiState {
 
     pub fn panel_entry_matches(&self, tab: RightPanel, target: Option<PanelTarget>) -> bool {
         self.right == Some(tab)
-            && (if tab == RightPanel::Activity {
+            && (if matches!(tab, RightPanel::Activity | RightPanel::Memo) {
                 self.panel().is_none_or(|p| p.current().is_none())
             } else {
                 self.panel_target() == target
@@ -610,7 +621,7 @@ mod tests {
 
     #[test]
     fn panel_tabs_have_a_fixed_order_and_unresolved_details_do_not_claim_another_session() {
-        assert_eq!(RightPanel::ALL.map(|(_, label)| label), ["활동", "기록", "핀", "작업자"]);
+        assert_eq!(RightPanel::ALL.map(|(_, label)| label), ["활동", "기록", "핀", "작업자", "메모"]);
         let (mut ui, _, _, _) = panel_sessions();
         ui.push_panel(RightPanel::Workers, PanelDetail::Result { host: HostKey::Local, request: Uuid::new_v4() }, None);
         assert_eq!(ui.panel_target(), None);

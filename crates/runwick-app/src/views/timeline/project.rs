@@ -14,12 +14,10 @@ use runwick_core::api::timeline::{
     NoteItem, Range, RangeQuery, Resume, SaveNote, TimelineRange, TimelineResume, TimelineSaveNote,
 };
 
-/// Memo being edited and the remaining-item field.
+/// The remaining-item field.
 #[derive(Default)]
 pub struct NoteState {
     project: Option<ProjectId>,
-    memo: Option<String>,
-    focus_memo: bool,
     new_item: String,
 }
 
@@ -154,7 +152,7 @@ fn resume_card(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
             let cols = if w >= 3.0 * 240.0 + 32.0 { 3 } else { 1 };
             let col_w = if cols == 3 { (w - 32.0) / 3.0 } else { w };
             let draw = |app: &mut App, ui: &mut egui::Ui, i: usize| match i {
-                0 => memo(app, ui, r),
+                0 => crate::views::notes::timeline_list(app, ui, r.project_id),
                 1 => summary(app, ui, r),
                 _ => items(app, ui, r),
             };
@@ -192,69 +190,9 @@ fn resume_card(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
 fn save(app: &mut App, project: ProjectId, memo: String, items: Vec<NoteItem>) {
     app.hub.call::<TimelineSaveNote>(HostKey::Local, SaveNote { project_id: project, memo, items }, |app, res| {
         if let Err(e) = res {
-            app.toast_error(&format!("메모를 저장하지 못했어요: {}", e.message));
+            app.toast_error(&format!("남은 일을 저장하지 못했어요: {}", e.message));
         }
     });
-}
-
-fn memo(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
-    ui.spacing_mut().item_spacing.y = 6.0;
-    ui.horizontal(|ui| {
-        fmt::label(ui, "내 메모");
-        if app.feat.timeline.note.memo.is_none()
-            && ui
-                .add(egui::Button::new(RichText::new("고치기").font(font(11.5)).color(c::TEXT_2)).frame(false).small())
-                .clicked()
-        {
-            app.feat.timeline.note.memo = Some(r.note.memo.clone());
-            app.feat.timeline.note.focus_memo = true;
-        }
-    });
-    let mut done = None;
-    let note = &mut app.feat.timeline.note;
-    match note.memo.as_mut() {
-        Some(draft) => {
-            let resp = ui.add(
-                egui::TextEdit::multiline(draft)
-                    .font(font(13.0))
-                    .desired_rows(4)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("다음에 이어서 할 때 볼 메모"),
-            );
-            if note.focus_memo {
-                resp.request_focus();
-                note.focus_memo = false;
-            }
-            ui.horizontal(|ui| {
-                if theme::secondary_button(ui, "저장").clicked() {
-                    done = Some(true);
-                }
-                if ui.add(egui::Button::new(RichText::new("취소").font(font(12.0))).frame(false)).clicked() {
-                    done = Some(false);
-                }
-            });
-        }
-        None => {
-            let text = if r.note.memo.trim().is_empty() {
-                "메모 없음 · '고치기'로 남겨 두세요"
-            } else {
-                r.note.memo.as_str()
-            };
-            let color = if r.note.memo.trim().is_empty() { c::TEXT_3 } else { c::TEXT_STRONG };
-            ui.add(egui::Label::new(RichText::new(text).font(font(13.0)).color(color)).wrap());
-            if let Some(t) = r.note.updated_at {
-                ui.label(RichText::new(format!("{} 저장", fmt::when_full(t))).font(font(11.0)).color(c::TEXT_3));
-            }
-        }
-    }
-    match done {
-        Some(true) => {
-            let memo = app.feat.timeline.note.memo.take().unwrap_or_default();
-            save(app, r.project_id, memo, r.note.items.clone());
-        }
-        Some(false) => app.feat.timeline.note.memo = None,
-        None => {}
-    }
 }
 
 fn summary(app: &mut App, ui: &mut egui::Ui, r: &Resume) {

@@ -68,6 +68,7 @@ pub fn select_workspace(app: &mut App, project: ProjectId, ws: WsKey) {
         app.ui.page = Page::Work;
     }
     if changed {
+        crate::views::notes::flush(app, crate::views::notes::model::Flush::WorkspaceChange);
         app.shell.center.note_switch(prev, ws);
         app.shell.sidebar.flyout = false;
         if ws.host == HostKey::Local {
@@ -116,6 +117,7 @@ pub fn open_center_tab(app: &mut App, kind: TabKind) {
 
 /// Close a tab in the view only. Terminal runs and records continue.
 pub fn close_tab(app: &mut App, ws: WsKey, id: TabId) {
+    crate::views::notes::flush(app, crate::views::notes::model::Flush::TabClose);
     let kind = app.ui.tabset(&ws).and_then(|s| s.tabs.iter().find(|t| t.id == id)).map(|t| t.kind.clone());
     // A document with unsaved edits asks first (저장 / 편집 유지 / 버리기).
     if let Some(TabKind::Doc { ws: doc_ws, path }) = &kind

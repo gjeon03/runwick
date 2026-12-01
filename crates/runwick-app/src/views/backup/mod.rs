@@ -178,6 +178,7 @@ fn unsaved_documents(app: &App) -> u32 {
         })
         .collect();
     docs.into_iter().filter(|(ws, path)| crate::views::docs::is_dirty(app, *ws, path)).count() as u32
+        + app.feat.notes.entries.values().filter(|d| d.dirty() || d.saving.is_some()).count() as u32
 }
 
 #[cfg(test)]

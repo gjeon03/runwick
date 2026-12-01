@@ -33,6 +33,7 @@ pub enum SyncKind {
     Pins,
     Wiki,
     Timeline,
+    Notes,
     Roles,
     Env,
     Prefs,
@@ -40,13 +41,14 @@ pub enum SyncKind {
 }
 
 impl SyncKind {
-    pub const ALL: [SyncKind; 10] = [
+    pub const ALL: [SyncKind; 11] = [
         SyncKind::Projects,
         SyncKind::Sessions,
         SyncKind::Messages,
         SyncKind::Pins,
         SyncKind::Wiki,
         SyncKind::Timeline,
+        SyncKind::Notes,
         SyncKind::Roles,
         SyncKind::Env,
         SyncKind::Prefs,
@@ -60,7 +62,8 @@ impl SyncKind {
             SyncKind::Messages => "대화",
             SyncKind::Pins => "핀",
             SyncKind::Wiki => "위키 문서",
-            SyncKind::Timeline => "타임라인 메모·요약",
+            SyncKind::Timeline => "타임라인 남은 일·요약",
+            SyncKind::Notes => "메모",
             SyncKind::Roles => "역할",
             SyncKind::Env => "공통 환경변수",
             SyncKind::Prefs => "일반 설정",
@@ -76,7 +79,8 @@ impl SyncKind {
             SyncKind::Messages => "수집한 대화 원문 (만든 기기만 씀)",
             SyncKind::Pins => "고정한 내용과 메모",
             SyncKind::Wiki => "현재 문서 (두 기기에서 고치면 다른 쪽 변경은 제안으로)",
-            SyncKind::Timeline => "프로젝트 메모 · 남은 일 · 날짜별 요약",
+            SyncKind::Timeline => "남은 일 · 날짜별 요약",
+            SyncKind::Notes => "공용 메모 · 프로젝트 메모",
             SyncKind::Roles => "지시문 · 선호 도구 · 절차",
             SyncKind::Env => "이름 · 설명 · 비밀 여부 · 비밀이 아닌 값",
             SyncKind::Prefs => "터미널 글자 크기 · 움직임 줄이기 · Option 키 · 중지 확인",

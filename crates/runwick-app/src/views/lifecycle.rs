@@ -69,6 +69,7 @@ fn request_quit(app: &mut App, ctx: &egui::Context) {
         // Not known yet (host not answering): the dialog says what it can.
         None => true,
     };
+    crate::views::notes::flush(app, crate::views::notes::model::Flush::WindowClose);
     if alive || !unsaved_docs(app).is_empty() {
         app.ui.modal = Some(Modal::Quit);
     } else {

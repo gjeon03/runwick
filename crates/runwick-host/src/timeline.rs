@@ -1,8 +1,7 @@
 //! Timeline (no AI): per project and day, what was observed — sessions started and ended,
 //! conversation activity, pins, git commits — plus events other features record
 //! ([`record_event`]: wiki, collaboration, file changes) and stored AI day summaries
-//! ([`store_summary`], always shown as AI with time and basis). Also the resume card's memo and
-//! remaining items.
+//! ([`store_summary`], always shown as AI with time and basis), and the resume card's checklist.
 //!
 //! Days are cut in the viewer's time zone (`utc_offset_min`). Git history is read with the
 //! person's `git` and cached for a few minutes per project; a missing project folder only
@@ -60,7 +59,6 @@ pub const MIGRATIONS: &[Migration] = &[(
 pub const MAX_RANGE_DAYS: i64 = 62;
 const GIT_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_COMMITS: usize = 2000;
-const MAX_MEMO: usize = 20_000;
 const MAX_ITEMS: usize = 100;
 const MAX_ITEM: usize = 500;
 
@@ -501,15 +499,21 @@ fn last_session(c: &Connection, project: ProjectId) -> rusqlite::Result<Option<(
 }
 
 fn load_note(c: &Connection, project: ProjectId) -> rusqlite::Result<Note> {
-    Ok(c.query_row("SELECT memo, items, updated_at FROM project_notes WHERE project_id = ?1", [project], |r| {
-        Ok(Note {
-            memo: r.get(0)?,
-            items: serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or_default(),
-            updated_at: opt_ts(r.get(2)?),
+    let mut checklist = c
+        .query_row("SELECT items, updated_at FROM project_notes WHERE project_id = ?1", [project], |r| {
+            Ok(Note {
+                memo: String::new(),
+                items: serde_json::from_str(&r.get::<_, String>(0)?).unwrap_or_default(),
+                updated_at: opt_ts(r.get(1)?),
+            })
         })
-    })
-    .optional()?
-    .unwrap_or_default())
+        .optional()?
+        .unwrap_or_default();
+    if let Some(note) = crate::notes::read(c, crate::notes::legacy_id(project))? {
+        checklist.memo = note.body;
+        checklist.updated_at = checklist.updated_at.max(Some(note.updated_at));
+    }
+    Ok(checklist)
 }
 
 fn latest_summary(c: &Connection, project: ProjectId) -> rusqlite::Result<Option<Summary>> {
@@ -561,9 +565,6 @@ async fn resume(host: &Arc<Host>, project_id: ProjectId) -> Result<Resume, RpcEr
 
 fn save_note(store: &Store, n: &SaveNote) -> Result<Note, RpcError> {
     crate::projects::get_project(store, n.project_id)?;
-    if n.memo.chars().count() > MAX_MEMO {
-        return Err(RpcError::invalid(format!("메모는 {MAX_MEMO}자까지 저장할 수 있어요")));
-    }
     if n.items.len() > MAX_ITEMS {
         return Err(RpcError::invalid(format!("남은 일은 {MAX_ITEMS}개까지 적을 수 있어요")));
     }
@@ -576,16 +577,16 @@ fn save_note(store: &Store, n: &SaveNote) -> Result<Note, RpcError> {
     let now = runwick_core::now();
     let json = serde_json::to_string(&items).map_err(RpcError::internal)?;
     store
-        .with(|c| {
+        .tx(|c| {
             c.execute(
-                "INSERT INTO project_notes (project_id, memo, items, updated_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(project_id) DO UPDATE SET memo = excluded.memo, items = excluded.items,
+                "INSERT INTO project_notes (project_id, items, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(project_id) DO UPDATE SET items = excluded.items,
                      updated_at = excluded.updated_at",
-                params![n.project_id, n.memo, json, ts_to_sql(&now)],
-            )
+                params![n.project_id, json, ts_to_sql(&now)],
+            )?;
+            load_note(c, n.project_id)
         })
-        .map_err(db_err)?;
-    Ok(Note { memo: n.memo.clone(), items, updated_at: Some(now) })
+        .map_err(db_err)
 }
 
 #[cfg(test)]
@@ -711,11 +712,28 @@ mod tests {
     #[test]
     fn notes_are_saved_trimmed_and_resume_reads_them() {
         let (store, p, s) = store_with_project();
+        let now = runwick_core::now();
+        store
+            .with(|c| {
+                crate::notes::write(
+                    c,
+                    &runwick_core::api::notes::Note {
+                        id: crate::notes::legacy_id(p),
+                        project_id: Some(p),
+                        title: "메모".into(),
+                        body: "스테이징에서 재현 확인".into(),
+                        position: 0,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                )
+            })
+            .unwrap();
         let saved = save_note(
             &store,
             &SaveNote {
                 project_id: p,
-                memo: "스테이징에서 재현 확인".into(),
+                memo: "오래된 내용".into(),
                 items: vec![
                     NoteItem { text: " auth-tests 통합 ".into(), done: false },
                     NoteItem { text: " ".into(), done: true },

@@ -8,7 +8,7 @@
 
 mod compare;
 mod drafts;
-mod editor;
+pub(crate) mod editor;
 mod header;
 pub mod model;
 

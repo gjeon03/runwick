@@ -414,7 +414,7 @@ pub fn show(
 
 /// Markdown images would be read from this computer's disk (or the web) by the preview; show
 /// their text instead so a remote document never mixes in local files.
-fn strip_images(text: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn strip_images(text: &str) -> std::borrow::Cow<'_, str> {
     if !text.contains("![") {
         return std::borrow::Cow::Borrowed(text);
     }

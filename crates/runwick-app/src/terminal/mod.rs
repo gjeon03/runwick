@@ -227,3 +227,76 @@ mod tests {
         assert_eq!(view.attached, None, "the view attaches again on the new connection");
     }
 }
+
+pub(crate) fn input_permitted(connected: bool, interactive: bool, me: Option<u64>, owner: Option<u64>) -> bool {
+    interactive && connected && (owner.is_none() || owner == me)
+}
+
+/// Target discovery may precede reattaching a hidden terminal; sending rechecks everything.
+pub(crate) fn note_target_allowed(app: &App, host: HostKey, live: &SessionLive, text: &str) -> bool {
+    let state = app.hub.state(host);
+    input_permitted(state.is_connected(), true, state.info().map(|i| i.client_id), live.input_owner_client)
+        && app.terms.views.get(&(host, live.id)).is_none_or(|view| {
+            view.attached.is_none()
+                || (view.attached_interactive && !input::paste_needs_confirm(text, *view.shared.lock().term.mode()))
+        })
+}
+
+fn note_paste_bytes(app: &App, host: HostKey, session: SessionId, text: &str) -> Option<Vec<u8>> {
+    let view = app.terms.views.get(&(host, session))?;
+    let live = app.terms.live.get(&(host, session))?;
+    let state = app.hub.state(host);
+    if live.phase != runwick_core::api::sessions::Phase::Running
+        || !view.attached.is_some_and(|g| app.hub.conn(host).is_some_and(|c| c.generation() == g))
+        || !input_permitted(
+            state.is_connected(),
+            view.attached_interactive,
+            state.info().map(|i| i.client_id),
+            live.input_owner_client,
+        )
+    {
+        return None;
+    }
+    let terminal = view.shared.lock();
+    let mode = *terminal.term.mode();
+    if input::paste_needs_confirm(text, mode) {
+        return None;
+    }
+    Some(input::paste_bytes(text, mode))
+}
+
+pub(crate) fn can_paste_note(app: &App, host: HostKey, session: SessionId, text: &str) -> bool {
+    note_paste_bytes(app, host, session, text).is_some()
+}
+
+/// Check and encode under one mode snapshot, without adding a submit key.
+pub(crate) fn paste_note(app: &mut App, host: HostKey, session: SessionId, text: &str) -> bool {
+    let Some(bytes) = note_paste_bytes(app, host, session, text) else { return false };
+    let Some(conn) = app.hub.conn(host) else { return false };
+    if !conn.send_input(session, &bytes) {
+        return false;
+    }
+    verify::record("sent", &String::from_utf8_lossy(&bytes));
+    true
+}
+
+#[cfg(test)]
+mod note_input_tests {
+    use super::*;
+    #[test]
+    fn note_paste_uses_the_same_input_owner_and_readonly_gate() {
+        assert!(input_permitted(true, true, Some(1), None));
+        assert!(input_permitted(true, true, Some(1), Some(1)));
+        assert!(!input_permitted(true, true, Some(1), Some(2)));
+        assert!(!input_permitted(true, false, Some(1), None));
+        assert!(!input_permitted(false, true, Some(1), None));
+    }
+    #[test]
+    fn note_paste_never_appends_enter_and_multiline_requires_brackets() {
+        use alacritty_terminal::term::TermMode;
+        let mode = TermMode::BRACKETED_PASTE;
+        assert_eq!(input::paste_bytes("첫 줄\n다음 줄", mode), "\u{1b}[200~첫 줄\n다음 줄\u{1b}[201~".as_bytes());
+        assert!(input::paste_needs_confirm("첫 줄\n다음 줄", TermMode::empty()));
+        assert_eq!(input::paste_bytes("한 줄", TermMode::empty()), "한 줄".as_bytes());
+    }
+}

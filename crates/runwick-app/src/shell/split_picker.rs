@@ -18,6 +18,7 @@ pub(super) struct Picker {
 
 enum Mode {
     Targets,
+    Notes,
     File { focus: bool, search: Box<crate::views::files::FilePicker> },
     Cli(Tool),
 }
@@ -45,7 +46,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
     let set = app.ui.tabset(&ws).cloned().unwrap_or_default();
     let current = set.pane_tab(target.pane());
     let choices: Vec<_> = set.tabs.iter().filter(|tab| Some(tab.id) != current).collect();
-    let count = choices.len() + 2;
+
     let sessions = tabs::session_map(app, ws);
     let lines = data::tool_lines(app, ws.host, true);
     let default_tool = app
@@ -55,19 +56,23 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         .filter(|t| lines.iter().any(|(tool, line, _)| tool == t && line.startable))
         .or_else(|| lines.iter().find(|(_, line, _)| line.startable).map(|(tool, _, _)| *tool))
         .unwrap_or(Tool::Shell);
+    let note_list = app.ui.selected_project.and_then(|p| crate::views::notes::project_list(app, p).data);
     let targets = matches!(picker.mode, Mode::Targets);
+    let choosing_notes = matches!(picker.mode, Mode::Notes);
+    let count = if choosing_notes { 1 + note_list.as_ref().map_or(0, |n| n.len()) } else { choices.len() + 3 };
+    let selecting = targets || choosing_notes;
     let (down, up, enter, escape) = if app.shell.keys.composing {
         (false, false, false, false)
     } else {
         ctx.input_mut(|i| {
-            let down = targets
+            let down = selecting
                 && (i.consume_key(Modifiers::NONE, Key::ArrowDown) || i.consume_key(Modifiers::NONE, Key::ArrowRight));
-            let up = targets
+            let up = selecting
                 && (i.consume_key(Modifiers::NONE, Key::ArrowUp) || i.consume_key(Modifiers::NONE, Key::ArrowLeft));
             (
                 down,
                 up,
-                targets && i.consume_key(Modifiers::NONE, Key::Enter),
+                selecting && i.consume_key(Modifiers::NONE, Key::Enter),
                 i.consume_key(Modifiers::NONE, Key::Escape),
             )
         })
@@ -75,11 +80,44 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
     picker.selected = next_selection(picker.selected, count, down, up);
     let mut activate = enter.then_some(picker.selected);
     let mut file = None;
+    let mut note = None;
+    let mut new_note = false;
     let mut next_mode = None;
     let mut cancel = escape;
     let ((), close) = modal::dialog(ctx, "split-target", 380.0, |ui| {
         modal::dialog_title(ui, "열 것 고르기", Some(target.description()));
-        if let Mode::File { focus, search } = &mut picker.mode {
+        if matches!(picker.mode, Mode::Notes) {
+            if widgets::menu_item(ui, icons::ARROW_LEFT, "목록으로 돌아가기").clicked() {
+                next_mode = Some(Mode::Targets);
+            }
+            if target_row(ui, &tabs::Mark::Icon(icons::PLUS), "+ 새 노트", picker.selected == 0).clicked() {
+                new_note = true;
+            }
+            egui::ScrollArea::vertical()
+                .id_salt("split-notes")
+                .max_height((ctx.content_rect().height() - 230.0).clamp(80.0, 300.0))
+                .show(ui, |ui| {
+                    if let Some(notes) = &note_list {
+                        for (index, n) in notes.iter().enumerate() {
+                            let response = target_row(
+                                ui,
+                                &tabs::Mark::Icon(icons::FILE_TEXT),
+                                &n.title,
+                                picker.selected == index + 1,
+                            );
+                            if (up || down) && picker.selected == index + 1 {
+                                response.scroll_to_me(None);
+                            }
+                            if response.clicked() {
+                                note = Some(n.id);
+                            }
+                        }
+                        if notes.is_empty() {
+                            widgets::empty_note(ui, "아직 노트가 없어요. 새 노트를 만들어 보세요.");
+                        }
+                    }
+                });
+        } else if let Mode::File { focus, search } = &mut picker.mode {
             if widgets::menu_item(ui, icons::ARROW_LEFT, "목록으로 돌아가기").clicked() {
                 next_mode = Some(Mode::Targets);
             }
@@ -110,6 +148,9 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
                 },
             );
             ui.separator();
+            if target_row(ui, &tabs::Mark::Icon(icons::FILE_TEXT), "노트", picker.selected == count - 2).clicked() {
+                activate = Some(count - 2);
+            }
             if target_row(ui, &tabs::Mark::Icon(icons::FOLDER_OPEN), "파일 열기…", picker.selected == count - 1)
                 .clicked()
             {
@@ -127,6 +168,21 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         }
         return;
     }
+    if choosing_notes && let Some(index) = activate.take() {
+        if index == 0 {
+            new_note = true;
+        } else {
+            note = note_list.as_ref().and_then(|ns| ns.get(index - 1)).map(|n| n.id);
+        }
+    }
+    if let Some(id) = note {
+        panes::place_kind(app, ws, TabKind::Note { id }, target);
+        return;
+    }
+    if new_note && let Some(project) = app.ui.selected_project {
+        crate::views::notes::create_in_pane(app, project, target);
+        return;
+    }
     if let Some(path) = file {
         if panes::place_kind(app, ws, TabKind::Doc { ws, path: path.clone() }, target) {
             crate::views::docs::focus_editor(app, ws, &path);
@@ -139,12 +195,15 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         } else if let Some(tab) = choices.get(index - 1) {
             panes::place_tab(app, ws, tab.id, target);
             return;
+        } else if index == count - 2 {
+            next_mode = Some(Mode::Notes);
         } else {
             next_mode = Some(Mode::File { focus: true, search: Box::default() });
         }
     }
     if let Some(mode) = next_mode {
         picker.mode = mode;
+        picker.selected = 0;
     }
     app.shell.center.picker = Some(picker);
 }

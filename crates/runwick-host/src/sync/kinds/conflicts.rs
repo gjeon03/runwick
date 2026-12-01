@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 pub const DIR: &str = "conflicts";
 pub const RESOLVED: &str = "conflicts/resolved/";
+const NOTE_PREVIEW_CHARS: usize = 4_000;
 
 pub fn path_of(id: Uuid) -> String {
     format!("{DIR}/{id}.json")
@@ -87,6 +88,12 @@ pub fn check(kind: SyncKind, path: &str, title: &str, lost: &str) -> Result<(), 
                 return bad("위키 문서 경로가 아니에요");
             }
         }
+        SyncKind::Notes => {
+            let Ok(value) = serde_json::from_str::<Value>(lost) else {
+                return bad("메모 내용을 읽지 못했어요");
+            };
+            super::notes::parse_record(path, &value).map_err(|_| "메모 경로와 내용이 맞지 않아요".to_string())?;
+        }
         k if super::is_shared_json(k) => {
             if !super::super::wc::safe_path(path) || super::kind_of(path) != Some(k) {
                 return bad("기록 종류와 경로가 달라요");
@@ -102,23 +109,28 @@ pub fn check(kind: SyncKind, path: &str, title: &str, lost: &str) -> Result<(), 
 
 /// Record a conflict this computer found (once per path and content).
 pub fn record(cx: &Cx, c: &Connection, f: &Found, remote: &Author) -> rusqlite::Result<()> {
+    record_id(cx, c, f, remote).map(|_| ())
+}
+
+pub fn record_id(cx: &Cx, c: &Connection, f: &Found, remote: &Author) -> rusqlite::Result<Option<Uuid>> {
     let seen = c
         .query_row("SELECT 1 FROM sync_conflicts WHERE path = ?1 AND lost = ?2", params![f.path, f.content], |_| Ok(()))
         .optional()?
         .is_some();
-    if seen {
-        return Ok(());
+    if seen || (f.kind == SyncKind::Notes && note_conflict_already_open(c, f)?) {
+        return Ok(None);
     }
     let me = (Some(cx.device.host_id), cx.device.name.clone());
     let (lost, kept) = match f.lost {
         Side::Local => (&me, remote),
         Side::Remote => (remote, &me),
     };
+    let id = Uuid::now_v7();
     c.execute(
         "INSERT INTO sync_conflicts (id, host_id, device, kind, path, title, kept_device, kept_host, lost_host, lost_device, lost, at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
-            Uuid::now_v7(),
+            id,
             cx.device.host_id,
             cx.device.name,
             kind_sql(f.kind),
@@ -132,7 +144,32 @@ pub fn record(cx: &Cx, c: &Connection, f: &Found, remote: &Author) -> rusqlite::
             ts_to_sql(&runwick_core::now()),
         ],
     )?;
-    Ok(())
+    Ok(Some(id))
+}
+
+fn note_conflict_already_open(c: &Connection, f: &Found) -> rusqlite::Result<bool> {
+    use runwick_core::api::notes::Note;
+    let Ok(new) = serde_json::from_str::<Note>(&f.content) else { return Ok(false) };
+    let mut st = c.prepare(
+        "SELECT lost FROM sync_conflicts s WHERE path = ?1 AND kind = 'notes' AND dismissed = 0
+         AND NOT EXISTS (SELECT 1 FROM sync_conflict_resolutions r WHERE r.conflict_id = s.id)",
+    )?;
+    let rows = st.query_map([&f.path], |r| r.get::<_, String>(0))?;
+    for old in rows {
+        if serde_json::from_str::<Note>(&old?).is_ok_and(|old| super::notes::same_fields(&old, &new)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Fill in the Git author after the transaction that preserves the discarded note.
+pub fn set_remote_author(c: &Connection, id: Uuid, lost: Side, author: &Author) -> rusqlite::Result<()> {
+    let sql = match lost {
+        Side::Local => "UPDATE sync_conflicts SET kept_host = ?2, kept_device = ?3 WHERE id = ?1",
+        Side::Remote => "UPDATE sync_conflicts SET lost_host = ?2, lost_device = ?3 WHERE id = ?1",
+    };
+    c.execute(sql, params![id, author.0, author.1]).map(|_| ())
 }
 
 /// Conflicts this computer found, and how it settled any conflict, as files.
@@ -236,6 +273,9 @@ fn same_content(kind: SyncKind, file: &[u8], lost: &str) -> bool {
         return file == lost.as_bytes();
     }
     match (super::super::format::parse(file), serde_json::from_str::<Value>(lost).ok()) {
+        (Some(a), Some(b)) if kind == SyncKind::Timeline && b.get("items").is_some() && b.get("memo").is_none() => {
+            super::timeline::checklist_only(&a) == b
+        }
         (Some(a), Some(b)) => a == b,
         _ => false,
     }
@@ -334,6 +374,7 @@ fn item(r: &Row, names: &Names, me: Uuid) -> rusqlite::Result<Option<SyncConflic
     };
     let (project_id, slug) = match super::wiki::parse_path(&path) {
         Some((p, s)) if kind == SyncKind::Wiki => (Some(p), Some(s)),
+        _ if kind == SyncKind::Notes => (super::notes::parse_path(&path).and_then(|(project, _)| project), None),
         _ => (super::uuid_at(&path, 1).filter(|_| kind == SyncKind::Timeline), None),
     };
     Ok(Some(SyncConflictItem {
@@ -419,7 +460,33 @@ pub fn restore(cx: &Cx, id: Uuid) -> Result<SyncKind, RpcError> {
             }
             cx.store
                 .tx(|c| {
-                    let current = super::render_shared(cx, c)?.remove(&stored.path);
+                    let mut current = super::render_shared(cx, c)?.remove(&stored.path);
+                    if kind == SyncKind::Notes {
+                        if let Err(e) = super::notes::stamp_restore(c, &stored.path, &mut v) {
+                            return Ok(Err(e));
+                        }
+                    } else if let Some(project) = super::timeline::memo_project(&stored.path) {
+                        if let Some(body) = v.get("memo").and_then(Value::as_str)
+                            && !body.is_empty()
+                        {
+                            match super::notes::restore_legacy(c, project, body) {
+                                Ok(Some(previous)) => {
+                                    let found = Found {
+                                        kind: SyncKind::Notes,
+                                        path: super::notes::path_of(Some(project), previous.id),
+                                        title: previous.title.clone(),
+                                        lost: Side::Remote,
+                                        content: super::super::format::canonical(&json!(previous)),
+                                    };
+                                    record(cx, c, &found, &stored.kept)?;
+                                }
+                                Ok(None) => {}
+                                Err(e) => return Ok(Err(e)),
+                            }
+                        }
+                        current = current.as_ref().map(super::timeline::checklist_only);
+                        v = super::timeline::checklist_only(&v);
+                    }
                     if let Err(e) = super::apply_shared(cx, c, kind, &stored.path, Some(&v)) {
                         return Ok(Err(e));
                     }
@@ -467,7 +534,15 @@ pub fn describe(kind: SyncKind, lost: &str) -> String {
                 .unwrap_or_default();
             vec![format!("이름: {}", s("name")), s("instructions"), format!("절차: {}", steps.join(" → "))]
         }
-        SyncKind::Timeline if v.get("memo").is_some() => {
+        SyncKind::Notes => {
+            let body = v.get("body").and_then(Value::as_str).unwrap_or("");
+            let preview = match body.char_indices().nth(NOTE_PREVIEW_CHARS) {
+                Some((end, _)) => format!("{}\n\n미리보기 4,000자 · 되돌리면 원문 전체를 복구해요", &body[..end]),
+                None => body.to_string(),
+            };
+            vec![s("title"), preview]
+        }
+        SyncKind::Timeline if v.get("items").is_some() => {
             let items: Vec<String> = v
                 .get("items")
                 .and_then(Value::as_array)

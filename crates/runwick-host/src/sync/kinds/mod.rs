@@ -1,6 +1,6 @@
 //! One module per kind of record: how it is written into the data folder and read back.
 //!
-//! - Shared kinds (projects, pins, timeline, roles, settings) are JSON records any computer may
+//! - Shared kinds (projects, pins, timeline, notes, roles, settings) are JSON records any computer may
 //!   change; the engine merges them three ways and hands the result to `apply`.
 //! - Origin-owned kinds (sessions, messages, finished delegation records) are written only by
 //!   the computer that made them; other computers import them as read-only records.
@@ -10,6 +10,7 @@ pub mod collab;
 pub mod conflicts;
 pub mod env;
 pub mod messages;
+pub mod notes;
 pub mod pins;
 pub mod prefs;
 pub mod projects;
@@ -57,6 +58,8 @@ pub struct Tally {
     pub skip_paths: BTreeMap<String, String>,
     /// Content that was not kept, recorded as conflicts once the import is done.
     pub found: Vec<conflicts::Found>,
+    /// Notes conflicts already saved with their winning change, awaiting Git attribution.
+    pub note_conflict_authors: Vec<(Uuid, String, conflicts::Side)>,
     pub topics: BTreeSet<&'static str>,
 }
 
@@ -154,6 +157,7 @@ pub fn kind_of(path: &str) -> Option<SyncKind> {
         "pins" => SyncKind::Pins,
         "wiki" => SyncKind::Wiki,
         "timeline" => SyncKind::Timeline,
+        notes::DIR => SyncKind::Notes,
         "roles" => SyncKind::Roles,
         "collab" => SyncKind::Collab,
         "settings" if path == env::PATH => SyncKind::Env,
@@ -164,12 +168,15 @@ pub fn kind_of(path: &str) -> Option<SyncKind> {
 
 /// Shared JSON kinds, merged by the engine and applied inside the import transaction.
 pub fn is_shared_json(kind: SyncKind) -> bool {
-    matches!(kind, SyncKind::Projects | SyncKind::Pins | SyncKind::Timeline | SyncKind::Roles | SyncKind::Prefs)
+    matches!(
+        kind,
+        SyncKind::Projects | SyncKind::Pins | SyncKind::Timeline | SyncKind::Notes | SyncKind::Roles | SyncKind::Prefs
+    )
 }
 
 /// Kinds whose records can be deleted here; their deletions travel as tombstones.
 pub fn deletable(kind: SyncKind) -> bool {
-    matches!(kind, SyncKind::Pins | SyncKind::Roles | SyncKind::Wiki)
+    matches!(kind, SyncKind::Pins | SyncKind::Roles | SyncKind::Wiki | SyncKind::Notes)
 }
 
 /// Every shared JSON record of this computer, by path (inside one read).
@@ -178,6 +185,7 @@ pub fn render_shared(cx: &Cx, c: &Connection) -> rusqlite::Result<BTreeMap<Strin
     projects::render(cx, c, &mut out)?;
     pins::render(c, &mut out)?;
     timeline::render(c, &mut out)?;
+    notes::render(c, &mut out)?;
     roles::render(c, &mut out)?;
     prefs::render(c, &mut out)?;
     Ok(out)
@@ -189,6 +197,7 @@ pub fn apply_shared(cx: &Cx, c: &Connection, kind: SyncKind, path: &str, merged:
         SyncKind::Projects => projects::apply(cx, c, path, merged),
         SyncKind::Pins => pins::apply(c, path, merged),
         SyncKind::Timeline => timeline::apply(c, path, merged),
+        SyncKind::Notes => notes::apply(c, path, merged),
         SyncKind::Roles => roles::apply(c, path, merged),
         SyncKind::Prefs => prefs::apply(c, merged),
         _ => Err("공유 기록이 아니에요".into()),
@@ -200,7 +209,7 @@ pub fn title_of(kind: SyncKind, v: &Value) -> String {
     let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     match kind {
         SyncKind::Projects | SyncKind::Roles => s("name"),
-        SyncKind::Pins => s("title"),
+        SyncKind::Pins | SyncKind::Notes => s("title"),
         SyncKind::Timeline => s("day").map(|d| format!("{d} 요약")).or_else(|| Some("프로젝트 메모".into())),
         SyncKind::Prefs => Some("일반 설정".into()),
         _ => None,

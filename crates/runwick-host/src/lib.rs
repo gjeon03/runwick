@@ -13,6 +13,7 @@ pub mod host;
 pub mod jobs;
 pub mod mcp;
 pub mod meta;
+pub mod notes;
 pub mod prefs;
 pub mod projects;
 pub mod records;

@@ -511,3 +511,37 @@ fn a_restore_keeps_this_computers_variables_devices_and_folders() {
         .unwrap();
     assert_eq!(ws, moved_s);
 }
+
+#[test]
+fn notes_survive_backup_and_restore() {
+    use crate::notes;
+    use runwick_core::api::notes::{CreateNote, UpdateNote};
+    let live = Live::new();
+    let make = |project, title: &str, body: &str| {
+        notes::create(&live.store, CreateNote { project_id: project, title: title.into(), body: body.into() }).unwrap()
+    };
+    let project = make(Some(live.project), "프로젝트 메모", "# 백업할 내용");
+    let global = make(None, "공용 메모", "기기에서 보이는 메모");
+    let deleted = make(Some(live.project), "삭제", "백업 전에 지운 본문");
+    notes::delete(&live.store, deleted.id).unwrap();
+    let (path, _) = archive::create(&live.src(), &live.home.join("backups"), None).unwrap();
+    let unpacked = live.home.join("notes-preview");
+    let manifest = archive::verify(&path, &unpacked).unwrap();
+    assert_eq!(manifest.counts.iter().find(|k| k.kind == SyncKind::Notes).unwrap().count, 2);
+    notes::update(
+        &live.store,
+        UpdateNote {
+            id: global.id,
+            updated_at: global.updated_at,
+            title: None,
+            body: Some("백업 뒤 편집".into()),
+            position: None,
+        },
+    )
+    .unwrap();
+    notes::delete(&live.store, project.id).unwrap();
+    restore::activate(&live.store, &live.wiki(), &unpacked).unwrap();
+    assert_eq!(notes::list(&live.store, Some(live.project)).unwrap(), vec![project]);
+    assert_eq!(notes::list(&live.store, None).unwrap(), vec![global]);
+    assert!(live.store.with(|c| notes::deletion(c, deleted.id)).unwrap().is_some());
+}

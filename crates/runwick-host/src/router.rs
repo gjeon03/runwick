@@ -92,6 +92,7 @@ pub fn build() -> Router {
     crate::files::register(&mut r);
     crate::records::register(&mut r);
     crate::timeline::register(&mut r);
+    crate::notes::register(&mut r);
     crate::wiki::register(&mut r);
     crate::jobs::register(&mut r);
     crate::collab::register(&mut r);
@@ -111,7 +112,7 @@ pub fn build() -> Router {
 mod window_tests {
     use super::*;
     use runwick_core::api::{
-        collab::*, env::*, files::*, host::*, jobs::*, prefs::*, projects::*, sessions::*, sync::*, wiki::*,
+        collab::*, env::*, files::*, host::*, jobs::*, notes::*, prefs::*, projects::*, sessions::*, sync::*, wiki::*,
     };
 
     #[test]
@@ -159,6 +160,11 @@ mod window_tests {
             ProjectGroupsUpdate::NAME,
             ProjectGroupsDelete::NAME,
             ProjectGroupsMove::NAME,
+            NotesList::NAME,
+            NotesGet::NAME,
+            NotesCreate::NAME,
+            NotesUpdate::NAME,
+            NotesDelete::NAME,
             WikiSave::NAME,
             JobsList::NAME,
             KvGet::NAME,
@@ -169,5 +175,47 @@ mod window_tests {
             assert!(!allowed_without_window(m), "{m}");
             assert!(r.has(m), "window-only method does not exist: {m}");
         }
+    }
+
+    #[tokio::test]
+    async fn note_routes_refuse_agents_and_return_conflicts_to_windows() {
+        use crate::{
+            host::{Client, Host},
+            store::Store,
+        };
+        use std::sync::atomic::Ordering;
+        use uuid::Uuid;
+
+        let info = HostInfo {
+            host_id: Uuid::now_v7(),
+            device_name: "test".into(),
+            version: "test".into(),
+            os: "test".into(),
+            arch: "test".into(),
+            home: String::new(),
+            started_at: runwick_core::now(),
+            pid: std::process::id(),
+            client_id: 0,
+        };
+        let host = Host::new(info, Store::open_in_memory().unwrap());
+        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let client = Arc::new(Client::new(1, sender));
+        client.set_session(Uuid::now_v7());
+        let ctx = Ctx { host, client: client.clone() };
+        let router = build();
+        for method in [NotesList::NAME, NotesGet::NAME, NotesCreate::NAME, NotesUpdate::NAME, NotesDelete::NAME] {
+            let error = router.dispatch(ctx.clone(), method, Value::Null).await.unwrap_err();
+            assert_eq!(error.code, codes::DENIED, "{method}");
+        }
+        client.interactive.store(true, Ordering::Relaxed);
+        let notes = router.dispatch(ctx.clone(), NotesList::NAME, serde_json::json!({})).await.unwrap();
+        let note = &notes[0];
+        let edit = serde_json::json!({ "id": note["id"], "updated_at": note["updated_at"], "body": "저장" });
+        let current = router.dispatch(ctx.clone(), NotesUpdate::NAME, edit.clone()).await.unwrap();
+        let conflict = router.dispatch(ctx, NotesUpdate::NAME, edit).await.unwrap_err();
+        assert_eq!(conflict.code, codes::CONFLICT);
+        assert_eq!(conflict.data, Some(serde_json::json!({ "current": current })));
+        let wire = serde_json::to_vec(&conflict).unwrap();
+        assert_eq!(serde_json::from_slice::<RpcError>(&wire).unwrap(), conflict);
     }
 }

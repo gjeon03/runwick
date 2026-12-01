@@ -216,6 +216,7 @@ fn known(c: &Connection, kind: SyncKind, f: &str) -> rusqlite::Result<bool> {
         SyncKind::Projects => id1.map_or(Ok(false), |id| exists("SELECT 1 FROM projects WHERE id = ?1", id)),
         SyncKind::Sessions => id2.map_or(Ok(false), |id| exists("SELECT 1 FROM sessions WHERE id = ?1", id)),
         SyncKind::Pins => id1.map_or(Ok(false), |id| exists("SELECT 1 FROM pins WHERE id = ?1", id)),
+        SyncKind::Notes => id2.map_or(Ok(false), |id| exists("SELECT 1 FROM notes WHERE id = ?1", id)),
         SyncKind::Roles => id1.map_or(Ok(false), |id| exists("SELECT 1 FROM roles WHERE id = ?1", id)),
         SyncKind::Collab => id2.map_or(Ok(false), |id| exists("SELECT 1 FROM collab_requests WHERE id = ?1", id)),
         SyncKind::Wiki => match wiki::parse_path(f) {

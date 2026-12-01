@@ -31,6 +31,7 @@ pub fn all_migrations() -> Vec<Migration> {
         "ALTER TABLE sessions ADD COLUMN source_session_id BLOB;
          CREATE INDEX sessions_source ON sessions(source_session_id);",
     ));
+    v.extend_from_slice(crate::notes::MIGRATIONS);
     v
 }
 
@@ -206,6 +207,62 @@ mod tests {
                         r.get(0)
                     })?;
                 assert_eq!(applied, 1);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn notes_migration_preserves_checklists_and_converts_each_nonempty_memo_once() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL);").unwrap();
+        let store = Store { conn: Mutex::new(c) };
+        let migrations = all_migrations();
+        let before_notes = migrations.iter().position(|m| m.0 == "notes_1").unwrap();
+        store.migrate(&migrations[..before_notes]).unwrap();
+        let at = "2026-01-01T00:00:00.912Z";
+        let items = r#"[{"text":"옮길 일","done":true}]"#;
+        let nonempty = Uuid::now_v7();
+        let empty = Uuid::new_v4();
+        store
+            .with(|c| {
+                for (id, root, memo) in [(nonempty, "/old", "원래 메모"), (empty, "/empty", "")] {
+                    c.execute(
+                        "INSERT INTO projects (id, name, root, created_at) VALUES (?1, 'old', ?2, ?3)",
+                        rusqlite::params![id, root, at],
+                    )?;
+                    c.execute(
+                        "INSERT INTO project_notes (project_id, memo, items, updated_at) VALUES (?1, ?2, ?3, ?4)",
+                        rusqlite::params![id, memo, items, at],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        for _ in 0..2 {
+            store.migrate(&migrations).unwrap();
+        }
+        let notes = crate::notes::list(&store, Some(nonempty)).unwrap();
+        assert_eq!(notes.len(), 1);
+        let note = &notes[0];
+        assert_eq!(note.id, crate::notes::legacy_id(nonempty));
+        assert_eq!(note.title, "메모");
+        assert_eq!(note.body, "원래 메모");
+        assert_eq!(note.position, 0);
+        assert_eq!(note.updated_at, ts_from_sql(at));
+        assert_eq!(note.created_at, ts_from_sql(at));
+        assert!(crate::notes::list(&store, Some(empty)).unwrap().is_empty());
+        store
+            .with(|c| {
+                let saved: (String, String, String) = c.query_row(
+                    "SELECT memo, items, updated_at FROM project_notes WHERE project_id = ?1",
+                    [nonempty],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+                assert_eq!(saved, (String::new(), items.into(), at.into()));
+                let global: i64 =
+                    c.query_row("SELECT COUNT(*) FROM notes WHERE project_id IS NULL", [], |r| r.get(0))?;
+                assert_eq!(global, 0);
                 Ok(())
             })
             .unwrap();

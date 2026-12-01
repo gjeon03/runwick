@@ -114,6 +114,7 @@ pub fn contents(app: &mut App, ui: &mut egui::Ui) {
             egui::Frame::new().inner_margin(egui::Margin { left: 6, right: 6, top: 0, bottom: 8 }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(0.0, 1.0);
                 match (app.ui.sidebar_mode, app.ui.selected_ws) {
+                    (SidebarMode::Notes, _) => crate::views::notes::show_sidebar(app, ui),
                     (SidebarMode::Files, Some(ws)) => crate::views::files::show_sidebar(app, ui, ws),
                     _ => sessions::list(app, ui, &mut acts),
                 }

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 /// Per-feature view state. Each feature owns its `State` type in its own module.
 #[derive(Default)]
 pub struct Features {
+    pub notes: views::notes::State,
     pub files: views::files::State,
     pub docs: views::docs::State,
     pub history: views::history::State,
@@ -67,7 +68,7 @@ impl App {
         // Verification runs may start from a given UI state (see snapshot.rs).
         let ui =
             hook_env!("RUNWICK_UI_STATE").and_then(|s| serde_json::from_str::<UiState>(&s).ok()).unwrap_or_default();
-        Self {
+        let mut app = Self {
             hub,
             ui,
             feat: Features::default(),
@@ -79,7 +80,9 @@ impl App {
             snapshot: crate::snapshot::Snapshot::from_env(),
             #[cfg(any(debug_assertions, feature = "verify-hooks"))]
             verify: terminal::verify::Script::from_env(),
-        }
+        };
+        views::notes::init(&mut app);
+        app
     }
 
     pub fn toast(&mut self, kind: ToastKind, text: impl Into<String>) {
@@ -118,6 +121,7 @@ impl eframe::App for App {
         }
         // Saved general preferences (scale, motion, terminal keys and font) apply everywhere.
         views::settings::general::on_frame(self, ctx);
+        views::notes::tick(self, ctx);
         terminal::end_frame(self);
     }
 

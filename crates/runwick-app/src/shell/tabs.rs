@@ -87,6 +87,7 @@ pub fn look(app: &App, tab: &Tab, sessions: &HashMap<uuid::Uuid, SessionInfo>) -
         TabKind::Record { .. } => simple("기록", icons::HISTORY),
         TabKind::Result { .. } => simple("결과", icons::LIST_CHECKS),
         TabKind::Merge { .. } => simple("통합", icons::GIT_MERGE),
+        TabKind::Note { id } => simple(&crate::views::notes::title(app, *id), icons::FILE_TEXT),
         TabKind::Start => simple("새 세션", icons::PLUS),
     }
 }
@@ -141,6 +142,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                         let lk = look(app, tab, &sessions);
                         let (hit, resp) = tab_ui(ui, r, tab, &lk, active, in_split, i);
                         resp.dnd_set_drag_payload(TabDrag { ws, id: tab.id });
+                        if let TabKind::Note { id } = tab.kind
+                            && resp.double_clicked()
+                        {
+                            crate::views::notes::rename(app, id);
+                        }
                         match hit {
                             TabHit::Activate => activate = Some(tab.id),
                             TabHit::Close => close = Some(tab.id),
@@ -182,6 +188,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                                 && widgets::menu_item(ui, icons::PENCIL, "이름 바꾸기").clicked()
                             {
                                 rename = Some((*host, *session));
+                            }
+                            if let TabKind::Note { id } = tab.kind
+                                && widgets::menu_item(ui, icons::PENCIL, "이름 바꾸기").clicked()
+                            {
+                                crate::views::notes::rename(app, id);
                             }
                             let close_label = if matches!(tab.kind, TabKind::Terminal { .. }) {
                                 "탭 닫기 (실행 유지)"

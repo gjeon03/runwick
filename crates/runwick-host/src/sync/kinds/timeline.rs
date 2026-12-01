@@ -1,4 +1,4 @@
-//! `timeline/<project>/memo.json` (the person's memo and remaining items) and
+//! `timeline/<project>/memo.json` (the checklist plus a compatibility memo projection) and
 //! `timeline/<project>/summaries/<YYYY-MM-DD>.json` (day summaries). Observed events are
 //! rebuilt from records on each computer and are not written here.
 
@@ -14,6 +14,19 @@ pub fn memo_path(project: Uuid) -> String {
     format!("{DIR}/{project}/memo.json")
 }
 
+pub fn memo_project(path: &str) -> Option<Uuid> {
+    let project = super::uuid_at(path, 1)?;
+    (memo_path(project) == path).then_some(project)
+}
+
+pub fn checklist_only(v: &Value) -> Value {
+    let mut v = v.clone();
+    if let Some(fields) = v.as_object_mut() {
+        fields.remove("memo");
+    }
+    v
+}
+
 pub fn summary_path(project: Uuid, day: &str) -> String {
     format!("{DIR}/{project}/summaries/{day}.json")
 }
@@ -21,19 +34,20 @@ pub fn summary_path(project: Uuid, day: &str) -> String {
 pub fn render(c: &Connection, out: &mut BTreeMap<String, Value>) -> rusqlite::Result<()> {
     let synced = super::projects::SYNCED;
     let mut st = c.prepare(&format!(
-        "SELECT n.project_id, n.memo, n.items, n.updated_at FROM project_notes n JOIN projects p ON p.id = n.project_id
+        "SELECT n.project_id, n.items, n.updated_at FROM project_notes n JOIN projects p ON p.id = n.project_id
          WHERE {synced}"
     ))?;
     let rows = st.query_map([], |r| {
         let project: Uuid = r.get(0)?;
-        let items: Value = serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_else(|_| json!([]));
+        let items: Value = serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or_else(|_| json!([]));
+        let memo = crate::notes::read(c, crate::notes::legacy_id(project))?.map_or_else(String::new, |n| n.body);
         Ok((
             memo_path(project),
             json!({
                 "project_id": project.to_string(),
-                "memo": r.get::<_, String>(1)?,
+                "memo": crate::notes::legacy_body(&memo),
                 "items": items,
-                "updated_at": r.get::<_, String>(3)?,
+                "updated_at": r.get::<_, String>(2)?,
             }),
         ))
     })?;
@@ -83,10 +97,10 @@ pub fn apply(c: &Connection, path: &str, merged: Option<&Value>) -> Result<(), S
                 return Err("남은 일 목록 형식이 아니에요".into());
             }
             c.execute(
-                "INSERT INTO project_notes (project_id, memo, items, updated_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(project_id) DO UPDATE SET memo = excluded.memo, items = excluded.items,
+                "INSERT INTO project_notes (project_id, items, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(project_id) DO UPDATE SET items = excluded.items,
                      updated_at = excluded.updated_at",
-                params![project, opt_str(v, "memo").unwrap_or_default(), items.to_string(), ts_text(v, "updated_at")?],
+                params![project, items.to_string(), ts_text(v, "updated_at")?],
             )
             .map_err(db)?;
         }

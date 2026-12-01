@@ -105,6 +105,7 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
 /// Records per kind in a store (for manifests and previews).
 pub fn counts(c: &Connection) -> rusqlite::Result<Vec<KindCount>> {
     let q = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).map(|n| n.max(0) as u64);
+    let has_notes = q("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'notes'")? > 0;
     let list = [
         (SyncKind::Projects, q("SELECT COUNT(*) FROM projects")?),
         (SyncKind::Sessions, q("SELECT COUNT(*) FROM sessions")?),
@@ -114,6 +115,14 @@ pub fn counts(c: &Connection) -> rusqlite::Result<Vec<KindCount>> {
         (
             SyncKind::Timeline,
             q("SELECT (SELECT COUNT(*) FROM project_notes) + (SELECT COUNT(*) FROM timeline_summaries)")?,
+        ),
+        (
+            SyncKind::Notes,
+            q(if has_notes {
+                "SELECT COUNT(*) FROM notes"
+            } else {
+                "SELECT COUNT(*) FROM project_notes WHERE memo <> ''"
+            })?,
         ),
         (SyncKind::Roles, q("SELECT COUNT(*) FROM roles")?),
         (SyncKind::Env, q("SELECT COUNT(*) FROM env_vars")?),

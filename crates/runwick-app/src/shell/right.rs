@@ -31,6 +31,7 @@ pub fn track_focus(app: &mut App, ctx: &egui::Context) {
 }
 
 pub fn close(app: &mut App, ctx: &egui::Context) {
+    crate::views::notes::flush(app, crate::views::notes::model::Flush::PanelChange);
     crate::views::history::commit_title(app);
     app.ui.right = None;
     app.shell.right.focused = false;
@@ -90,7 +91,7 @@ fn body(app: &mut App, ui: &mut egui::Ui, panel: &RightPanel) {
         UiBuilder::new().max_rect(rest).id_salt("right-body").layout(egui::Layout::top_down(egui::Align::Min)),
     );
     child.set_clip_rect(rest.intersect(ui.clip_rect()));
-    if *panel != RightPanel::Activity {
+    if !matches!(panel, RightPanel::Activity | RightPanel::Memo) {
         target_row(app, &mut child);
     }
     navigation(app, &mut child);
@@ -248,6 +249,7 @@ fn panel_head(app: &mut App, ui: &mut egui::Ui, panel: &RightPanel) {
         })
         .inner;
     if let Some(p) = switch {
+        crate::views::notes::flush(app, crate::views::notes::model::Flush::PanelChange);
         crate::views::history::commit_title(app);
         app.ui.show_panel(p, None);
     }

@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
+mod notes;
+
 struct Dev {
     _tmp: tempfile::TempDir,
     home: PathBuf,
@@ -473,10 +475,7 @@ fn a_new_computer_gets_everything_except_secrets() {
         "INSERT INTO roles (id, name, instructions, procedure, created_at, updated_at) VALUES (?1, '리뷰', '꼼꼼히', '[\"테스트\"]', ?2, ?2)",
         params![Uuid::now_v7(), now()],
     );
-    a.exec(
-        "INSERT INTO project_notes (project_id, memo, items, updated_at) VALUES (?1, '내일 배포', '[]', ?2)",
-        params![p, now()],
-    );
+    let note = notes::make_note(&a, Some(p), "메모", "내일 배포");
     env::set(
         &a.store,
         &a.env,
@@ -512,6 +511,7 @@ fn a_new_computer_gets_everything_except_secrets() {
         "pins/",
         "wiki/",
         "timeline/",
+        "notes/",
         "roles/",
         "settings/",
         "collab/",
@@ -545,7 +545,7 @@ fn a_new_computer_gets_everything_except_secrets() {
     assert_eq!(b.text("SELECT title FROM pins WHERE id = ?1", pin), "중요한 결정");
     assert!(b.page_body(p, &slug).contains("1. 빌드"));
     assert_eq!(b.count("SELECT COUNT(*) FROM roles WHERE name = '리뷰'"), 1);
-    assert_eq!(b.text("SELECT memo FROM project_notes WHERE project_id = ?1", p), "내일 배포");
+    assert_eq!(crate::notes::get(&b.store, note.id).unwrap().body, "내일 배포");
     // A value from another computer waits for review; accepting it uses it here.
     assert!(!env::list(&b.store, &b.env).unwrap().vars.iter().any(|v| v.key == "API_BASE"));
     super::kinds::env::decide(&b.store, &b.env, "API_BASE", true).unwrap();
@@ -1039,20 +1039,23 @@ fn both_sides_changed_content_is_recorded_on_both_computers_and_can_be_restored(
     let a = Dev::new("A");
     let (p, _) = a.project("앱");
     let pin = a.pin(p, "핀");
-    a.exec(
-        "INSERT INTO project_notes (project_id, memo, items, updated_at) VALUES (?1, '처음 메모', '[]', ?2)",
-        params![p, now()],
-    );
+    a.exec("INSERT INTO project_notes (project_id, items, updated_at) VALUES (?1, '[]', ?2)", params![p, now()]);
     a.connect(&url);
     a.sync();
     let b = Dev::new("B");
     b.connect(&url);
     b.sync();
     a.exec("UPDATE pins SET note = 'A의 메모', updated_at = ?2 WHERE id = ?1", params![pin, now()]);
-    a.exec("UPDATE project_notes SET memo = 'A가 쓴 메모', updated_at = ?2 WHERE project_id = ?1", params![p, now()]);
+    a.exec(
+        "UPDATE project_notes SET items = ?3, updated_at = ?2 WHERE project_id = ?1",
+        params![p, now(), r#"[{"text":"A가 적은 할 일","done":false}]"#],
+    );
     later();
     b.exec("UPDATE pins SET note = 'B의 메모', updated_at = ?2 WHERE id = ?1", params![pin, now()]);
-    b.exec("UPDATE project_notes SET memo = 'B가 쓴 메모', updated_at = ?2 WHERE project_id = ?1", params![p, now()]);
+    b.exec(
+        "UPDATE project_notes SET items = ?3, updated_at = ?2 WHERE project_id = ?1",
+        params![p, now(), r#"[{"text":"B가 적은 할 일","done":false}]"#],
+    );
     a.sync();
     let r = b.sync();
     assert!(r.conflicts.iter().any(|c| c.kind == SyncKind::Pins), "{r:?}");
@@ -1060,7 +1063,7 @@ fn both_sides_changed_content_is_recorded_on_both_computers_and_can_be_restored(
     assert_eq!(b.text("SELECT note FROM pins WHERE id = ?1", pin), "B의 메모");
     let on_b = b.conflicts();
     assert!(on_b.iter().any(|c| c.kind == SyncKind::Pins && c.lost_text.contains("A의 메모") && !c.lost_here));
-    assert!(on_b.iter().any(|c| c.kind == SyncKind::Timeline && c.lost_text.contains("A가 쓴 메모")));
+    assert!(on_b.iter().any(|c| c.kind == SyncKind::Timeline && c.lost_text.contains("A가 적은 할 일")));
     // A is told its edit was replaced, and sees the same record.
     let r = a.sync();
     assert!(r.conflicts.iter().any(|c| c.resolution.contains("다른 컴퓨터의 변경으로 바뀌었어요")), "{r:?}");

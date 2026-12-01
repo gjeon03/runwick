@@ -4,7 +4,7 @@
 pub mod actions;
 mod center;
 pub mod data;
-mod keys;
+pub(crate) mod keys;
 pub mod layout;
 pub mod modal;
 mod palette;
@@ -73,6 +73,7 @@ pub fn on_connected(app: &mut App, host: HostKey) {
 }
 
 pub fn on_exit(app: &mut App) {
+    crate::views::notes::on_exit(app);
     crate::views::history::commit_title(app);
     layout::flush(app);
     crate::views::docs::save_drafts(app);
@@ -129,6 +130,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
     crate::views::history::finish_title_frame(app);
     toasts::show(app, &ctx);
     drop_overlay(app, &ctx);
+    crate::views::notes::tick(app, &ctx);
+    crate::views::notes::show_overlays(app, &ctx);
     layout::tick(app, &ctx);
 }
 
