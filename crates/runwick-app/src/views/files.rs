@@ -280,7 +280,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, cx: &Ctx, path: &str, is_dir: bool, acts: 
         if widgets::menu_item(ui, icons::FILE_TEXT, "열기").clicked() {
             acts.push(Act::Open(path.to_string(), false));
         }
-        if widgets::menu_item(ui, icons::COLUMNS_2, "나란히 열기").clicked() {
+        if widgets::menu_item(ui, icons::PANEL_RIGHT_DASHED, "나란히 열기").clicked() {
             acts.push(Act::Open(path.to_string(), true));
         }
     }

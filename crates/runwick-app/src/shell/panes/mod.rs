@@ -5,9 +5,9 @@ mod drag;
 mod draw;
 
 use super::split_picker;
-use crate::App;
 use crate::state::layout::{Direction, PaneId, Preset, PresetResult};
 use crate::state::{Page, TabId, TabKind, WsKey};
+use crate::{App, icons};
 pub(super) use draw::show;
 use egui::{Rect, Vec2};
 
@@ -26,6 +26,47 @@ pub enum Command {
     Replace,
     Close,
     CloseAll,
+}
+
+/// Icon that pictures where a new pane goes (a dashed panel on that side).
+pub fn split_icon(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Left => icons::PANEL_LEFT_DASHED,
+        Direction::Right => icons::PANEL_RIGHT_DASHED,
+        Direction::Up => icons::PANEL_TOP_DASHED,
+        Direction::Down => icons::PANEL_BOTTOM_DASHED,
+    }
+}
+
+/// Icon that pictures the arrangement a preset produces.
+pub fn preset_icon(preset: Preset) -> &'static str {
+    match preset {
+        Preset::Columns2 => icons::COLUMNS_2,
+        Preset::Rows2 => icons::ROWS_2,
+        Preset::Columns3 => icons::COLUMNS_3,
+        Preset::Grid => icons::GRID_2X2,
+    }
+}
+
+/// Icon for a pane command in menus and the palette.
+pub fn command_icon(command: Command) -> &'static str {
+    match command {
+        Command::Split(direction) => split_icon(direction),
+        Command::Preset(preset) => preset_icon(preset),
+        Command::Focus(Direction::Left) => icons::ARROW_LEFT,
+        Command::Focus(Direction::Right) => icons::ARROW_RIGHT,
+        Command::Focus(Direction::Up) => icons::ARROW_UP,
+        Command::Focus(Direction::Down) => icons::ARROW_DOWN,
+        Command::Cycle(true) => icons::CHEVRON_LEFT,
+        Command::Cycle(false) => icons::CHEVRON_RIGHT,
+        Command::Zoom => icons::MAXIMIZE_2,
+        Command::Equalize => icons::EQUAL,
+        Command::Resize(Direction::Left | Direction::Right) => icons::MOVE_HORIZONTAL,
+        Command::Resize(Direction::Up | Direction::Down) => icons::MOVE_VERTICAL,
+        Command::Replace => icons::REPLACE,
+        Command::Close => icons::X,
+        Command::CloseAll => icons::SQUARE_X,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

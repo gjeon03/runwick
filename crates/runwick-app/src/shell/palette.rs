@@ -182,7 +182,7 @@ fn pane_commands(zoomed: bool) -> Vec<Entry> {
         .map(|(title, sub, hint, command)| Entry {
             title: title.into(),
             sub: sub.into(),
-            mark: Mark::Icon(icons::COLUMNS_2),
+            mark: Mark::Icon(super::panes::command_icon(command)),
             hint,
             action: Action::Pane(command),
         })

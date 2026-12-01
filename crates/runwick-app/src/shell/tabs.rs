@@ -152,13 +152,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                             app.shell.center.revealed_tab = Some(tab.id);
                         }
                         resp.context_menu(|ui| {
-                            for (direction, glyph, label) in [
-                                (Direction::Right, icons::ARROW_RIGHT, "오른쪽에 열기"),
-                                (Direction::Down, icons::ARROW_DOWN, "아래에 열기"),
-                                (Direction::Left, icons::ARROW_LEFT, "왼쪽에 열기"),
-                                (Direction::Up, icons::ARROW_UP, "위에 열기"),
+                            for (direction, label) in [
+                                (Direction::Right, "오른쪽에 열기"),
+                                (Direction::Down, "아래에 열기"),
+                                (Direction::Left, "왼쪽에 열기"),
+                                (Direction::Up, "위에 열기"),
                             ] {
-                                if widgets::menu_item(ui, glyph, label).clicked() {
+                                if widgets::menu_item(ui, panes::split_icon(direction), label).clicked() {
                                     split_with = Some((tab.id, direction));
                                 }
                             }
@@ -257,23 +257,23 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                 ("오른쪽으로 나누기  ⌘D", panes::Command::Split(Direction::Right)),
                 ("아래로 나누기  ⌘⇧D", panes::Command::Split(Direction::Down)),
             ] {
-                if widgets::menu_item(ui, icons::COLUMNS_2, label).clicked() {
+                if widgets::menu_item(ui, panes::command_icon(command), label).clicked() {
                     panes::perform(app, command);
                 }
             }
             ui.separator();
             ui.label(egui::RichText::new("배치").font(font(ty::SMALL)).color(c::TEXT_3));
             for preset in Preset::ALL {
-                if widgets::menu_item(ui, icons::COLUMNS_2, preset.label()).clicked() {
+                if widgets::menu_item(ui, panes::preset_icon(preset), preset.label()).clicked() {
                     panes::perform(app, panes::Command::Preset(preset));
                 }
             }
             if split_on {
                 ui.separator();
-                if widgets::menu_item(ui, icons::COLUMNS_2, "크기 균등하게  ⌘⌃=").clicked() {
+                if widgets::menu_item(ui, icons::EQUAL, "크기 균등하게  ⌘⌃=").clicked() {
                     panes::perform(app, panes::Command::Equalize);
                 }
-                if widgets::menu_item(ui, icons::X, "분할 모두 닫기").clicked() {
+                if widgets::menu_item(ui, icons::SQUARE_X, "분할 모두 닫기").clicked() {
                     panes::perform(app, panes::Command::CloseAll);
                 }
             }

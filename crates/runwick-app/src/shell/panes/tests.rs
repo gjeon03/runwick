@@ -148,3 +148,17 @@ fn snapshot_ui_state_example_loads_three_panes_and_round_trips() {
     let back: crate::state::UiState = serde_json::from_value(serde_json::to_value(&ui).unwrap()).unwrap();
     assert_eq!(back.current_tabset(), ui.current_tabset());
 }
+
+#[test]
+fn split_directions_and_presets_each_have_their_own_icon() {
+    let mut glyphs: Vec<&str> = [Direction::Left, Direction::Right, Direction::Up, Direction::Down]
+        .into_iter()
+        .map(split_icon)
+        .chain(Preset::ALL.into_iter().map(preset_icon))
+        .chain([command_icon(Command::Equalize), command_icon(Command::CloseAll)])
+        .collect();
+    let count = glyphs.len();
+    glyphs.sort_unstable();
+    glyphs.dedup();
+    assert_eq!(glyphs.len(), count, "menu icons must tell the split kinds apart");
+}
