@@ -258,7 +258,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, host: HostKey, session:
                 app.shell.modal.ask_stop(host, session);
             }
             if widgets::menu_item(ui, icons::X, "탭 닫기 (실행 유지)").clicked() {
-                actions::close_tab(app, ws, tab);
+                actions::close_tab_keep_running(app, ws, tab);
             }
         });
     }

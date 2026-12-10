@@ -8,8 +8,8 @@ use runwick_core::api::projects::{
     OpenFolder, ProjectId, ProjectUpdate, ProjectsOpen, ProjectsUpdate, WorkspaceUpdate, WorkspacesUpdate,
 };
 use runwick_core::api::sessions::{
-    HandoffSession, Restart, SessionId, SessionUpdate, SessionsHandoff, SessionsRestart, SessionsStart, SessionsStop,
-    SessionsUpdate, StartSession, Stop, Tool,
+    HandoffSession, Phase, Restart, SessionId, SessionLive, SessionUpdate, SessionsHandoff, SessionsRestart,
+    SessionsStart, SessionsStop, SessionsUpdate, StartSession, Stop, Tool,
 };
 use runwick_core::josa;
 
@@ -115,8 +115,43 @@ pub fn open_center_tab(app: &mut App, kind: TabKind) {
     }
 }
 
-/// Close a tab in the view only. Terminal runs and records continue.
+/// What closing a terminal tab does to its run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseRun {
+    /// Only the tab goes; the run continues (AI CLIs, runs that are not alive).
+    Keep,
+    /// The tab goes and the run stops (a shell back at its prompt, like a terminal window).
+    Stop,
+    /// A shell runs a command: ask whether to keep it running or stop it.
+    Ask,
+}
+
+/// Closing a tab keeps AI CLIs running. A shell stops like a terminal window does, unless a
+/// command runs in it; unknown state keeps the run.
+pub fn close_run(tool: Tool, live: Option<&SessionLive>) -> CloseRun {
+    if tool.is_agent() {
+        return CloseRun::Keep;
+    }
+    match live {
+        Some(l) if l.phase == Phase::Starting => CloseRun::Stop,
+        Some(l) if l.phase == Phase::Running && l.foreground_job => CloseRun::Ask,
+        Some(l) if l.phase == Phase::Running => CloseRun::Stop,
+        _ => CloseRun::Keep,
+    }
+}
+
+/// Close a tab (×, ⌘W). A terminal tab follows [`close_run`]; other runs and all records continue.
 pub fn close_tab(app: &mut App, ws: WsKey, id: TabId) {
+    close_tab_as(app, ws, id, None);
+}
+
+/// "탭 닫기 (실행 유지)": close a tab and keep its run going, whatever it is.
+pub fn close_tab_keep_running(app: &mut App, ws: WsKey, id: TabId) {
+    close_tab_as(app, ws, id, Some(CloseRun::Keep));
+}
+
+/// Close a tab; `run` overrides what happens to a terminal's run (None: decide by [`close_run`]).
+pub fn close_tab_as(app: &mut App, ws: WsKey, id: TabId, run: Option<CloseRun>) {
     crate::views::notes::flush(app, crate::views::notes::model::Flush::TabClose);
     let kind = app.ui.tabset(&ws).and_then(|s| s.tabs.iter().find(|t| t.id == id)).map(|t| t.kind.clone());
     // A document with unsaved edits asks first (저장 / 편집 유지 / 버리기).
@@ -126,7 +161,23 @@ pub fn close_tab(app: &mut App, ws: WsKey, id: TabId) {
         return;
     }
     if let Some(TabKind::Terminal { host, session }) = kind {
+        let run = run.unwrap_or_else(|| {
+            let list = super::data::all_sessions(app, host).data;
+            let info = list.as_ref().and_then(|l| l.iter().find(|s| s.session.id == session));
+            info.map(|s| close_run(s.session.tool, super::data::live_of(app, host, s).as_ref())).unwrap_or(CloseRun::Keep)
+        });
+        if run == CloseRun::Ask {
+            app.shell.modal.close_shell = Some(super::modal::CloseShellAsk { ws, tab: id, host, session });
+            return;
+        }
         app.hub.send::<SessionsUpdate>(host, SessionUpdate { id: session, hidden: Some(true), ..Default::default() });
+        if run == CloseRun::Stop {
+            app.hub.call::<SessionsStop>(host, Stop { id: session, force: false }, |app, res| {
+                if let Err(e) = res {
+                    app.toast_error(&format!("셸을 종료하지 못했어요. 사이드바의 ‘실행 종료…’로 다시 시도하세요: {}", e.message));
+                }
+            });
+        }
     }
     app.ui.close_tab(&ws, id);
 }
@@ -293,5 +344,46 @@ pub fn open_settings(app: &mut App, section: Option<crate::state::SettingsSectio
     app.ui.page = Page::Settings;
     if let Some(s) = section {
         app.ui.settings_section = s;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn live(phase: Phase, foreground_job: bool) -> SessionLive {
+        SessionLive {
+            id: uuid::Uuid::new_v4(),
+            phase,
+            busy: false,
+            attention: None,
+            last_output_at: None,
+            cols: 80,
+            rows: 24,
+            pid: Some(1),
+            input_owner: None,
+            unread: false,
+            error: None,
+            error_kind: None,
+            input_owner_client: None,
+            foreground_job,
+            input_prompt: false,
+            leftovers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn closing_a_tab_stops_an_idle_shell_asks_for_a_busy_one_and_keeps_ai_clis() {
+        assert_eq!(close_run(Tool::Shell, Some(&live(Phase::Running, false))), CloseRun::Stop);
+        assert_eq!(close_run(Tool::Shell, Some(&live(Phase::Starting, false))), CloseRun::Stop);
+        assert_eq!(close_run(Tool::Shell, Some(&live(Phase::Running, true))), CloseRun::Ask);
+        for phase in [Phase::Exited, Phase::NotRunning] {
+            assert_eq!(close_run(Tool::Shell, Some(&live(phase, false))), CloseRun::Keep, "{phase:?}");
+        }
+        assert_eq!(close_run(Tool::Shell, None), CloseRun::Keep, "unknown state keeps the run");
+        for tool in [Tool::Claude, Tool::Codex] {
+            assert_eq!(close_run(tool, Some(&live(Phase::Running, true))), CloseRun::Keep, "{tool:?}");
+            assert_eq!(close_run(tool, Some(&live(Phase::Running, false))), CloseRun::Keep, "{tool:?}");
+        }
     }
 }

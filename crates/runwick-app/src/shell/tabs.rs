@@ -18,7 +18,13 @@ pub struct TabLook {
     pub mark: Mark,
     pub dot: Option<(Tone, &'static str, bool)>,
     pub tip: String,
+    /// Tooltip of the × button (what closing does to a run).
+    pub close_tip: &'static str,
 }
+
+const CLOSE_TIP: &str = "탭 닫기 (⌘W)";
+const CLOSE_KEEPS_RUN: &str = "탭 닫기 (⌘W) — 실행은 계속돼요";
+const CLOSE_STOPS_SHELL: &str = "탭 닫기 (⌘W) — 셸도 종료해요. 명령이 실행 중이면 먼저 물어봐요";
 
 pub enum Mark {
     Text(&'static str),
@@ -45,16 +51,19 @@ pub fn look(app: &App, tab: &Tab, sessions: &HashMap<uuid::Uuid, SessionInfo>) -
                     Tone::Running => Some((Tone::Running, "실행 중", st.pulse)),
                     _ => None,
                 };
+                let agent = s.session.tool.is_agent();
                 TabLook {
                     title: s.session.title.clone(),
                     mark: Mark::Text(data::tool_mark(s.session.tool)),
                     dot,
                     tip: format!(
-                        "{}\n{} · {}\n탭을 닫아도 실행은 계속돼요",
+                        "{}\n{} · {}\n{}",
                         s.session.title,
                         s.session.tool.label(),
-                        st.label
+                        st.label,
+                        if agent { "탭을 닫아도 실행은 계속돼요" } else { "탭을 닫으면 셸도 종료해요" }
                     ),
+                    close_tip: if agent { CLOSE_KEEPS_RUN } else { CLOSE_STOPS_SHELL },
                 }
             }
             None => TabLook {
@@ -62,6 +71,7 @@ pub fn look(app: &App, tab: &Tab, sessions: &HashMap<uuid::Uuid, SessionInfo>) -
                 mark: Mark::Icon(icons::TERMINAL),
                 dot: None,
                 tip: "세션 정보를 불러오는 중".into(),
+                close_tip: CLOSE_KEEPS_RUN,
             },
         },
         TabKind::Doc { ws, path } => {
@@ -72,7 +82,7 @@ pub fn look(app: &App, tab: &Tab, sessions: &HashMap<uuid::Uuid, SessionInfo>) -
             let name = runwick_core::api::files::display_path(&name).to_string();
             let dot = crate::views::docs::tab_dot(app, *ws, path);
             let mark = Mark::Icon(crate::views::files::file_icon(path, false, false));
-            TabLook { title: name, mark, dot, tip: path.clone() }
+            TabLook { title: name, mark, dot, tip: path.clone(), close_tip: CLOSE_TIP }
         }
         TabKind::Timeline { .. } => simple("타임라인", icons::CHART_GANTT),
         TabKind::History => simple(&crate::views::history::tab_title(app), icons::HISTORY),
@@ -86,7 +96,7 @@ pub fn look(app: &App, tab: &Tab, sessions: &HashMap<uuid::Uuid, SessionInfo>) -
 }
 
 fn simple(title: &str, glyph: &'static str) -> TabLook {
-    TabLook { title: title.into(), mark: Mark::Icon(glyph), dot: None, tip: title.into() }
+    TabLook { title: title.into(), mark: Mark::Icon(glyph), dot: None, tip: title.into(), close_tip: CLOSE_TIP }
 }
 
 /// Sessions of a workspace by id (for tab titles and states).
@@ -110,6 +120,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
     ui.painter().vline(tools_rect.left() + 0.5, tools_rect.y_range(), Stroke::new(1.0, c::LINE));
     let sessions = session_map(app, ws);
     let mut close = None;
+    // The tab menu's "탭 닫기 (실행 유지)" keeps the run; × and ⌘W follow `actions::close_run`.
+    let mut keep_running = false;
     let mut activate = None;
     let mut split_with = None;
     let mut rename = None;
@@ -194,6 +206,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                             };
                             if widgets::menu_item(ui, icons::X, close_label).clicked() {
                                 close = Some(tab.id);
+                                keep_running = true;
                             }
                         });
                     }
@@ -297,7 +310,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
         app.ui.modal = Some(crate::state::Modal::Rename { target: crate::state::RenameTarget::Session { host, id } });
     }
     if let Some(id) = close {
-        actions::close_tab(app, ws, id);
+        if keep_running {
+            actions::close_tab_keep_running(app, ws, id);
+        } else {
+            actions::close_tab(app, ws, id);
+        }
     }
 }
 
@@ -366,8 +383,7 @@ fn tab_ui(
     let mut hit = TabHit::None;
     if show_close {
         let cr = ui.interact(close_r, ui.scope_id().with(("tabclose", tab.id)), Sense::click());
-        let is_term = matches!(tab.kind, TabKind::Terminal { .. });
-        let tip = if is_term { "탭 닫기 (⌘W) — 실행은 계속돼요" } else { "탭 닫기 (⌘W)" };
+        let tip = lk.close_tip;
         cr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
         if cr.hovered() {
             painter.rect_filled(close_r, CornerRadius::same(4), c::CONTROL_HOVER);

@@ -1,11 +1,11 @@
 //! Modal dialogs. [`dialog`] is the shared frame (dim backdrop, Esc closes, focus stays inside);
-//! feature modules use it for their own flows. The shell owns the CLI chooser, rename and the
-//! stop confirmation.
+//! feature modules use it for their own flows. The shell owns the CLI chooser, rename, the
+//! stop confirmation and the question when a tab of a busy shell closes.
 
 use super::{actions, data};
 use crate::App;
 use crate::client::HostKey;
-use crate::state::{RenameTarget, WsKey};
+use crate::state::{RenameTarget, TabId, WsKey};
 use crate::theme::{self, Tone, c, font, medium, semibold, size, ty};
 use egui::{Align2, CornerRadius, Pos2, Rect, RichText, Sense, Vec2};
 use runwick_core::api::projects::{ProjectUpdate, ProjectsUpdate, WorkspaceUpdate, WorkspacesUpdate};
@@ -15,6 +15,8 @@ use runwick_core::api::sessions::{SessionId, SessionUpdate, SessionsUpdate, Tool
 pub struct State {
     /// Stop confirmation target (drawn over everything, owned by the shell).
     pub stop: Option<StopAsk>,
+    /// A shell tab closed while a command runs in it: keep it running or stop it.
+    pub close_shell: Option<CloseShellAsk>,
     pub last_tool: Option<Tool>,
     new_title: String,
     new_tool: Option<Tool>,
@@ -30,6 +32,13 @@ pub struct StopAsk {
     pub with_workers: Vec<(SessionId, bool)>,
     initialized: bool,
     archive_after: bool,
+}
+
+pub struct CloseShellAsk {
+    pub ws: WsKey,
+    pub tab: TabId,
+    pub host: HostKey,
+    pub session: SessionId,
 }
 
 impl State {
@@ -88,6 +97,9 @@ pub fn show_container(app: &mut App, ctx: &egui::Context) {
         }
     }
     super::sidebar::show_dialogs(app, ctx);
+    if app.shell.modal.close_shell.is_some() {
+        close_shell_confirm(app, ctx);
+    }
     if let Some(ask) = app.shell.modal.stop.as_ref() {
         if ask.archive_after || crate::views::settings::general::confirm_stop() {
             stop_confirm(app, ctx);
@@ -537,6 +549,52 @@ fn stop_confirm(app: &mut App, ctx: &egui::Context) {
         app.shell.modal.stop = None;
     } else if close || cancel {
         app.shell.modal.stop = None;
+    }
+}
+
+/// Closing the tab of a shell that runs a command: 탭만 닫기 keeps the command running (the
+/// sidebar reopens it), 실행 종료 stops the shell with it.
+fn close_shell_confirm(app: &mut App, ctx: &egui::Context) {
+    let Some(ask) = app.shell.modal.close_shell.as_ref() else { return };
+    let (ws, tab, host, session) = (ask.ws, ask.tab, ask.host, ask.session);
+    let title = data::all_sessions(app, host)
+        .data
+        .and_then(|l| l.iter().find(|s| s.session.id == session).map(|s| s.session.title.clone()));
+    let mut choice = None;
+    let ((), close) = dialog(ctx, "close-shell", 440.0, |ui| {
+        dialog_title(
+            ui,
+            "셸에서 명령이 실행 중이에요",
+            Some("탭만 닫으면 명령은 계속 돌고, 사이드바에서 다시 열 수 있어요. 실행을 종료하면 셸과 실행 중인 명령을 함께 멈춰요."),
+        );
+        if let Some(t) = &title {
+            ui.label(RichText::new(t).font(medium(ty::BODY)).color(c::TEXT_STRONG));
+        }
+        ui.add_space(8.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let stop = theme::danger_button(ui, "실행 종료");
+            crate::terminal::verify::target("close-shell:실행 종료", stop.rect);
+            if stop.clicked() {
+                choice = Some(actions::CloseRun::Stop);
+            }
+            let keep = theme::secondary_button(ui, "탭만 닫기");
+            crate::terminal::verify::target("close-shell:탭만 닫기", keep.rect);
+            if keep.clicked() {
+                choice = Some(actions::CloseRun::Keep);
+            }
+            if theme::secondary_button(ui, "취소").clicked() {
+                choice = Some(actions::CloseRun::Ask);
+            }
+        });
+    });
+    match choice {
+        Some(run @ (actions::CloseRun::Stop | actions::CloseRun::Keep)) => {
+            app.shell.modal.close_shell = None;
+            actions::close_tab_as(app, ws, tab, Some(run));
+        }
+        Some(actions::CloseRun::Ask) => app.shell.modal.close_shell = None,
+        None if close => app.shell.modal.close_shell = None,
+        None => {}
     }
 }
 
