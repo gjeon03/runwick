@@ -20,8 +20,10 @@ enum Act {
     ToggleLog(usize),
 }
 
+/// First line with words in it, without the box frame a CLI screen draws around it.
 pub fn first_line(text: &str, max: usize) -> String {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let frame = |c: char| c.is_whitespace() || ('\u{2500}'..='\u{259F}').contains(&c);
+    let line = text.lines().map(|l| l.trim_matches(frame)).find(|l| l.chars().any(char::is_alphanumeric)).unwrap_or("");
     let mut s: String = line.chars().take(max).collect();
     if line.chars().count() > max {
         s.push('…');
@@ -107,7 +109,14 @@ fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, request: Uuid, panel: b
             not_done(ui, &cx);
             if let Some(answer) = &cx.view.answer {
                 ui.label(RichText::new("전체 답변").font(medium(12.0)).color(c::TEXT_3));
-                ui.add(egui::Label::new(RichText::new(answer).font(font(ty::BODY)).color(c::TEXT)).wrap());
+                if cx.view.answer_from == Some(SummaryFrom::Screen) {
+                    // Terminal cells line up only in the terminal's font and width.
+                    egui::ScrollArea::horizontal().id_salt(("screen-answer", request, panel)).show(ui, |ui| {
+                        ui.add(egui::Label::new(RichText::new(answer).font(mono(12.0)).color(c::TEXT)).extend());
+                    });
+                } else {
+                    ui.add(egui::Label::new(RichText::new(answer).font(font(ty::BODY)).color(c::TEXT)).wrap());
+                }
             }
         });
     });
@@ -545,5 +554,8 @@ mod tests {
         let t = tail(&long);
         assert!(t.starts_with('…') && t.ends_with("refresh.test.ts") && t.chars().count() == 48);
         assert_eq!(first_line("\n  첫 줄\n둘째", 10), "첫 줄");
+        let screen = "╭──────╮\n│      │\n│ ✨Update available! │\n╰──────╯";
+        assert_eq!(first_line(screen, 80), "✨Update available!");
+        assert_eq!(first_line("────\n", 10), "");
     }
 }

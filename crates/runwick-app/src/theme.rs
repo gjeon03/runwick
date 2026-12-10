@@ -205,15 +205,72 @@ fn system_symbol_fonts() -> Vec<FontData> {
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
         "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
     ];
-    candidates
+    candidates.iter().filter_map(|path| map_font(std::path::Path::new(path))).collect()
+}
+
+fn map_font(path: &std::path::Path) -> Option<FontData> {
+    let file = std::fs::File::open(path).ok()?;
+    // SAFETY: installed font files are not modified while the app runs.
+    let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+    Some(FontData::from_blob(Arc::new(map), 0))
+}
+
+/// Nerd Font icons that shell prompts draw (Apple logo, folder, git branch) sit in the Private
+/// Use Area, which neither the bundled nor the system fonts cover. Use a Nerd Font the user
+/// installed for their terminal; none installed means none here either.
+fn installed_nerd_font() -> Option<FontData> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let roots = [
+        home.as_ref().map(|h| h.join("Library/Fonts")),
+        Some("/Library/Fonts".into()),
+        home.as_ref().map(|h| h.join(".local/share/fonts")),
+        home.as_ref().map(|h| h.join(".fonts")),
+        Some("/usr/local/share/fonts".into()),
+        Some("/usr/share/fonts".into()),
+    ];
+    let entries = |dir: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect()
+    };
+    // Linux keeps fonts one folder down (`/usr/share/fonts/TTF/...`).
+    let files: Vec<std::path::PathBuf> = roots
         .iter()
-        .filter_map(|path| {
-            let file = std::fs::File::open(path).ok()?;
-            // SAFETY: system font files are not modified while the app runs.
-            let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
-            Some(FontData::from_blob(Arc::new(map), 0))
+        .flatten()
+        .flat_map(|root| entries(root))
+        .flat_map(|p| if p.is_dir() { entries(&p) } else { vec![p] })
+        .collect();
+    let best = files
+        .iter()
+        .filter_map(|p| {
+            let name = p.file_name()?.to_str()?;
+            nerd_font_rank(name).map(|rank| (rank, name, p))
         })
-        .collect()
+        .min()?;
+    map_font(best.2)
+}
+
+/// Every Nerd Font carries the same icons; the face decides their width. `Mono` faces fit them
+/// to the family's cell, so JetBrains Mono's matches the bundled terminal font exactly. The
+/// symbols-only `Mono` face is one em wide, wider than a cell. `None` for other fonts and styles.
+fn nerd_font_rank(file_name: &str) -> Option<u8> {
+    let name = file_name.replace(' ', "");
+    let (stem, ext) = name.rsplit_once('.')?;
+    if !matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf") {
+        return None;
+    }
+    // v3 names: `JetBrainsMonoNerdFontMono-Regular`; v2 names: `Sauce Code Pro Nerd Font Complete Mono`.
+    let mono = stem.contains("NerdFontMono") || stem.ends_with("NerdFontCompleteMono");
+    let regular = stem.ends_with("-Regular") || stem.ends_with("NerdFontComplete") || (mono && !stem.contains('-'));
+    if !stem.contains("NerdFont") || !regular {
+        return None;
+    }
+    let symbols = stem.starts_with("SymbolsNerdFont");
+    Some(match (mono, symbols) {
+        (true, false) if stem.starts_with("JetBrainsMono") => 0,
+        (true, false) => 1,
+        (true, true) => 2,
+        (false, true) => 3,
+        (false, false) => 4,
+    })
 }
 
 fn system_cjk_fonts() -> Option<[FontData; 3]> {
@@ -278,9 +335,15 @@ pub fn install_fonts(ctx: &egui::Context) {
             name
         })
         .collect();
+    // Before the system symbols: STIX maps its own math glyphs to some of the same codepoints.
+    let nerd = installed_nerd_font().map(|data| {
+        defs.font_data.insert("nerd".to_owned(), Arc::new(data));
+        "nerd".to_owned()
+    });
     let mono_chain = |first: &str| -> Vec<String> {
         let mut v = vec![first.to_owned()];
         v.extend(cjk.clone());
+        v.extend(nerd.clone());
         v.extend(symbols.iter().cloned());
         v.extend(defaults_mono.iter().cloned());
         v
@@ -623,5 +686,26 @@ pub fn focus_ring(ui: &Ui, resp: &Response, radius: CornerRadius) {
             Stroke::new(1.5, c::TEXT_STRONG),
             egui::StrokeKind::Outside,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nerd_font_rank;
+
+    #[test]
+    fn nerd_font_prefers_faces_whose_icons_fit_a_terminal_cell() {
+        assert_eq!(nerd_font_rank("JetBrainsMonoNerdFontMono-Regular.ttf"), Some(0));
+        assert_eq!(nerd_font_rank("JetBrainsMonoNLNerdFontMono-Regular.ttf"), Some(0));
+        assert_eq!(nerd_font_rank("MesloLGSNerdFontMono-Regular.ttf"), Some(1));
+        assert_eq!(nerd_font_rank("Sauce Code Pro Nerd Font Complete Mono.ttf"), Some(1));
+        assert_eq!(nerd_font_rank("SymbolsNerdFontMono-Regular.ttf"), Some(2));
+        assert_eq!(nerd_font_rank("SymbolsNerdFont-Regular.ttf"), Some(3));
+        assert_eq!(nerd_font_rank("MesloLGSNerdFont-Regular.ttf"), Some(4));
+        assert_eq!(nerd_font_rank("Sauce Code Pro Nerd Font Complete.ttf"), Some(4));
+        assert_eq!(nerd_font_rank("JetBrainsMonoNerdFontMono-Bold.ttf"), None);
+        assert_eq!(nerd_font_rank("JetBrainsMonoNerdFontPropo-Regular.ttf"), Some(4));
+        assert_eq!(nerd_font_rank("JetBrainsMono-Regular.ttf"), None);
+        assert_eq!(nerd_font_rank("SymbolsNerdFontMono-Regular.woff2"), None);
     }
 }
