@@ -84,6 +84,7 @@ impl T {
             started_at: runwick_core::now(),
             pid: std::process::id(),
             client_id: 0,
+            build: String::new(),
         };
         let host = Host::new(info, Store::open_in_memory().unwrap());
         runwick_host::env::boot(&host);

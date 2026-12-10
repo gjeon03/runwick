@@ -39,6 +39,7 @@ impl Reads {
                 started_at: runwick_core::now(),
                 pid: std::process::id(),
                 client_id: 0,
+                build: String::new(),
             },
             store,
         );

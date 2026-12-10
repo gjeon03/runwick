@@ -90,9 +90,10 @@ pub async fn serve_at(home: &std::path::Path, sock: &std::path::Path) -> anyhow:
         started_at: runwick_core::now(),
         pid: std::process::id(),
         client_id: 0,
+        build: runwick_core::build_id::get().unwrap_or_default().to_string(),
     };
     std::fs::write(paths::pid_path(), std::process::id().to_string()).ok();
-    tracing::info!(version = %info.version, socket = %sock.display(), "host started");
+    tracing::info!(version = %info.version, build = %info.build, socket = %sock.display(), "host started");
 
     let host = Host::new(info, store);
     let router = Arc::new(router::build());

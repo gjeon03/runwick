@@ -15,6 +15,7 @@ pub mod refresh;
 pub mod settings;
 pub mod split;
 pub mod timeline;
+pub mod update;
 pub mod window_refusal;
 
 use crate::App;
@@ -79,6 +80,7 @@ pub fn show_modal(app: &mut App, ctx: &egui::Context, modal: &Modal) -> bool {
         Modal::Refresh { host, session } => refresh::show_modal(app, ctx, *host, *session),
         Modal::Quit => lifecycle::show_quit_modal(app, ctx),
         Modal::Resume => lifecycle::show_resume_modal(app, ctx),
+        Modal::Update => update::show_modal(app, ctx),
         Modal::AddDevice => devices::show_add_modal(app, ctx),
         Modal::Rename { target } => crate::shell::show_rename_modal(app, ctx, target),
     }

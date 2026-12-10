@@ -28,6 +28,7 @@ fn fixture() -> (Ctx, Router, SessionId, Arc<Rt>) {
             started_at: runwick_core::now(),
             pid: std::process::id(),
             client_id: 1,
+            build: String::new(),
         },
         store,
     );

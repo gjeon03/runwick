@@ -253,7 +253,7 @@ fn activity_pill(app: &mut App, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
 fn connection(app: &mut App, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
     let st = app.hub.state(HostKey::Local);
     let reason = match &st {
-        ConnState::Connected(_) => return right,
+        ConnState::Connected(_) => return update_pill(app, ui, right, cy),
         ConnState::Connecting => None,
         ConnState::Disconnected { reason, .. } => Some(reason.clone()),
     };
@@ -280,5 +280,27 @@ fn connection(app: &mut App, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
     ui.painter().text(Pos2::new(r.left() + 6.0, cy), Align2::CENTER_CENTER, glyph, icon_font(12.0), color);
     ui.painter().text(Pos2::new(r.left() + 16.0, cy), Align2::LEFT_CENTER, text, font(12.0), color);
     ui.interact(r, ui.scope_id().with("conn"), Sense::hover()).on_hover_text(tip);
+    r.left() - 8.0
+}
+
+/// The window and the host run different builds (views/update.rs): what to do, one click away.
+fn update_pill(app: &mut App, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
+    let Some(which) = crate::views::update::stale(app) else {
+        return right;
+    };
+    let (text, tip) = crate::views::update::pill_text(which);
+    let w = widgets::text_width(ui, text, medium(12.0)) + 36.0;
+    let r = Rect::from_min_size(Pos2::new(right - w, cy - 14.0), Vec2::new(w, 28.0));
+    let resp = ui.interact(r, ui.scope_id().with("update"), Sense::click());
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    let bg = if resp.hovered() || resp.has_focus() { c::EMBER_BG.gamma_multiply(1.4) } else { c::EMBER_BG };
+    ui.painter().rect_filled(r, CornerRadius::same(size::RADIUS), bg);
+    ui.painter().text(Pos2::new(r.left() + 16.5, cy), Align2::CENTER_CENTER, icons::REFRESH_CW, icon_font(13.0), c::EMBER);
+    ui.painter().text(Pos2::new(r.left() + 28.0, cy), Align2::LEFT_CENTER, text, medium(12.0), c::EMBER);
+    crate::theme::focus_ring(ui, &resp, CornerRadius::same(size::RADIUS));
+    crate::terminal::verify::target("update:pill", r);
+    if resp.on_hover_text(tip).clicked() {
+        app.ui.modal = Some(crate::state::Modal::Update);
+    }
     r.left() - 8.0
 }

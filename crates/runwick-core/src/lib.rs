@@ -2,6 +2,7 @@
 //! (the GUI, agent CLIs, and remote bridges).
 
 pub mod api;
+pub mod build_id;
 pub mod josa;
 pub mod launch;
 pub mod nfc;

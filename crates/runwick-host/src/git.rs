@@ -553,6 +553,7 @@ mod tests {
             started_at: runwick_core::now(),
             pid: 0,
             client_id: 0,
+            build: String::new(),
         };
         let host = crate::host::Host::new(info, store);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();

@@ -265,6 +265,8 @@ pub enum Modal {
     Quit,
     /// After a reboot: choose sessions to resume.
     Resume,
+    /// The window and this computer's host run different builds (views/update.rs).
+    Update,
     /// Add a device (S13 devices).
     AddDevice,
     /// Rename something inline-confirmed.

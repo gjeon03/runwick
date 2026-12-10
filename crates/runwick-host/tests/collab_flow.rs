@@ -126,6 +126,7 @@ impl T {
             started_at: runwick_core::now(),
             pid: std::process::id(),
             client_id: 0,
+            build: String::new(),
         };
         let host = Host::new(info, store);
         let path = format!("{}:/usr/bin:/bin", e.bin.display());

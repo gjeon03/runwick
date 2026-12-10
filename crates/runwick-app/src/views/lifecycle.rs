@@ -7,7 +7,8 @@
 //!   closing the window only — the runs survive either way.
 //! - After a reboot (runs that were alive when the host went away): choose which sessions to
 //!   resume. Nothing runs by itself; an agent resumes its saved conversation, a shell starts anew,
-//!   and a session without a saved conversation id can only be read.
+//!   and a session without a saved conversation id can only be read. The same choice follows a
+//!   host restart for an app update (`update.rs`), for the sessions that restart stopped.
 
 use crate::App;
 use crate::client::{EVENT_CONN_READY, HostKey};
@@ -35,6 +36,25 @@ pub struct State {
     quit_key_freed: bool,
     /// After 작업까지 종료: runs the host could not stop completely (title, live processes).
     leftovers: Option<Vec<(String, Vec<String>)>>,
+    /// Sessions stopped to restart the host for an app update, offered with the interrupted ones.
+    restarted: HashSet<SessionId>,
+}
+
+/// After the host restarted for an app update: offer the sessions it stopped.
+pub fn offer_after_restart(app: &mut App, stopped: Vec<SessionId>) {
+    app.feat.lifecycle.restarted = stopped.into_iter().collect();
+    app.feat.lifecycle.resume_pick = None;
+    app.ui.modal = Some(Modal::Resume);
+}
+
+/// Sessions of this computer whose runs are alive; `None` until the host answered.
+pub(crate) fn running_sessions(app: &mut App) -> Option<Vec<SessionInfo>> {
+    let list: Vec<SessionInfo> = data::all_sessions(app, HostKey::Local).data?.as_ref().clone();
+    Some(
+        list.into_iter()
+            .filter(|s| data::status(&s.session, data::live_of(app, HostKey::Local, s).as_ref()).alive)
+            .collect(),
+    )
 }
 
 pub fn on_event(app: &mut App, host: HostKey, topic: &str, _data: &Value) {
@@ -210,7 +230,7 @@ enum Comeback {
 }
 
 /// What the records say about each session's conversation (one query for all sessions).
-fn capture_statuses(app: &mut App) -> Option<Vec<CaptureStatus>> {
+pub(crate) fn capture_statuses(app: &mut App) -> Option<Vec<CaptureStatus>> {
     app.hub.query::<RecordsStatus>(HostKey::Local, &StatusQuery::default()).data.map(|l| l.as_ref().clone())
 }
 
@@ -230,7 +250,7 @@ fn comeback(s: &SessionInfo, statuses: Option<&[CaptureStatus]>) -> Comeback {
 }
 
 /// Resume possibility after stopping, in words.
-fn after_stop(s: &SessionInfo, statuses: Option<&[CaptureStatus]>) -> &'static str {
+pub(crate) fn after_stop(s: &SessionInfo, statuses: Option<&[CaptureStatus]>) -> &'static str {
     match (s.session.tool, comeback(s, statuses)) {
         (Tool::Shell, _) => "다시 시작만 가능",
         (_, Comeback::SameConversation) => "나중에 재개 가능",
@@ -239,7 +259,7 @@ fn after_stop(s: &SessionInfo, statuses: Option<&[CaptureStatus]>) -> &'static s
     }
 }
 
-fn ws_name(app: &mut App, s: &SessionInfo) -> String {
+pub(crate) fn ws_name(app: &mut App, s: &SessionInfo) -> String {
     let p = crate::views::collab::place(app, HostKey::Local, &s.session);
     format!("{} / {}", p.project, p.workspace)
 }
@@ -430,7 +450,7 @@ pub fn show_quit_modal(app: &mut App, ctx: &egui::Context) -> bool {
 }
 
 /// Runs the host could not stop completely, by session title (or a plain word when unknown).
-fn leftover_rows(left: &[Leftover], sessions: &[SessionInfo]) -> Vec<(String, Vec<String>)> {
+pub(crate) fn leftover_rows(left: &[Leftover], sessions: &[SessionInfo]) -> Vec<(String, Vec<String>)> {
     left.iter()
         .map(|l| {
             let title = sessions
@@ -531,10 +551,16 @@ pub fn show_resume_modal(app: &mut App, ctx: &egui::Context) -> bool {
     let Some(list) = data::all_sessions(app, HostKey::Local).data else {
         return true;
     };
-    let items: Vec<SessionInfo> =
-        list.iter().filter(|s| s.session.interrupted && !s.session.archived).cloned().collect();
+    let restarted = &app.feat.lifecycle.restarted;
+    let items: Vec<SessionInfo> = list
+        .iter()
+        .filter(|s| (s.session.interrupted || restarted.contains(&s.session.id)) && !s.session.archived)
+        .cloned()
+        .collect();
+    let after_update = !restarted.is_empty();
     if items.is_empty() {
         app.feat.lifecycle.resume_pick = None;
+        app.feat.lifecycle.restarted.clear();
         return false;
     }
     let statuses = capture_statuses(app);
@@ -565,7 +591,12 @@ pub fn show_resume_modal(app: &mut App, ctx: &egui::Context) -> bool {
     let ended = why_ended(boot_time(), last_alive);
     let mut act: Option<bool> = None;
     let ((), close) = dialog(ctx, "resume", 680.0, |ui| {
-        dialog_title(ui, "이어갈 세션을 골라 주세요", Some(ended_line(ended)));
+        let line = if after_update {
+            "실행 관리자를 새 버전으로 다시 시작하면서 멈춘 세션이에요. 화면과 기록은 그대로이고, 어떤 명령도 자동으로 실행하지 않았습니다."
+        } else {
+            ended_line(ended)
+        };
+        dialog_title(ui, "이어갈 세션을 골라 주세요", Some(line));
         egui::Frame::new().fill(c::PANEL_2).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
@@ -668,12 +699,14 @@ pub fn show_resume_modal(app: &mut App, ctx: &egui::Context) -> bool {
                 }
             }
             app.feat.lifecycle.resume_pick = None;
+            app.feat.lifecycle.restarted.clear();
             false
         }
         None if close => {
             // Closing without a choice changes nothing for the sessions, and the dialog does not
             // come back by itself for them: 전체 활동 keeps listing them with 재개 선택.
             app.feat.lifecycle.resume_pick = None;
+            app.feat.lifecycle.restarted.clear();
             app.ui.resume_seen.extend(items.iter().map(|s| s.session.id));
             false
         }

@@ -23,6 +23,7 @@ pub struct Features {
     pub lifecycle: views::lifecycle::State,
     pub devices: views::devices::State,
     pub backup: views::backup::State,
+    pub update: views::update::State,
 }
 
 pub struct App {
@@ -63,6 +64,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, exe: PathBuf) -> Self {
         theme::install_fonts(&cc.egui_ctx);
         theme::apply_style(&cc.egui_ctx);
+        views::update::mark_started();
         let hub = Hub::new(cc.egui_ctx.clone(), exe.clone());
         // Verification runs may start from a given UI state (see snapshot.rs).
         let ui =

@@ -33,6 +33,10 @@ pub struct HostInfo {
     pub pid: u32,
     /// Id the host assigned to this connection.
     pub client_id: u64,
+    /// Build of the host program ([`crate::build_id`]). Empty from hosts that predate the field
+    /// and where the build cannot be read.
+    #[serde(default)]
+    pub build: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
