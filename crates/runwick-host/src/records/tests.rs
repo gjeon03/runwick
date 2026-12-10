@@ -1,7 +1,6 @@
 //! Store-level tests: search, pins, context and the reads other features use.
 
 use super::*;
-use crate::store::ts_to_sql;
 use runwick_core::api::sessions::Tool;
 use uuid::Uuid;
 
@@ -196,17 +195,12 @@ fn context_reads_around_a_message_and_at_the_session_end() {
 #[test]
 fn reads_for_other_features() {
     let d = data();
-    let since = chrono::DateTime::parse_from_rfc3339("2026-11-05T02:02:00Z").unwrap().with_timezone(&chrono::Utc);
-    let m = messages_since(&d.store, d.project, since, 10).unwrap();
-    assert_eq!(m.iter().map(|m| m.id).collect::<Vec<_>>(), d.ids[1..4].to_vec());
-    assert_eq!(messages_since(&d.store, d.project, since, 1).unwrap().len(), 1);
     let tail = session_messages(&d.store, d.session, 2).unwrap();
     assert_eq!(tail.iter().map(|m| m.id).collect::<Vec<_>>(), d.ids[2..4].to_vec(), "newest two, oldest first");
     assert_eq!(session_messages(&d.store, d.session, 100).unwrap().len(), 4);
     let t = turn_info(&d.store, d.session).unwrap();
     assert_eq!(t.last_answer.map(|m| m.id), Some(d.ids[3]));
     assert_eq!(t.turn_ended_at, None);
-    let _ = ts_to_sql(&since);
 }
 
 #[test]

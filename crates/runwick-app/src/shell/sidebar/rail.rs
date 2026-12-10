@@ -36,7 +36,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, narrow: bool) {
             ui.painter().hline(cx - 11.0..=cx + 11.0, y, Stroke::new(1.0, c::LINE_STRONG));
             y += 9.0;
             // Sessions of the selected workspace.
-            let tools_top = full.bottom() - 8.0 - 3.0 * 38.0;
+            let tools_top = full.bottom() - 8.0 - 2.0 * 38.0;
             if let (Some(ws), Some(project)) = (app.ui.selected_ws, app.ui.selected_project) {
                 let list = data::sessions_in(app, ws).data;
                 let active = match app.ui.focused_tab().map(|t| t.kind.clone()) {
@@ -70,7 +70,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, narrow: bool) {
                 }
             }
             // Tools.
-            let tools = [(icons::HISTORY, "기록"), (icons::BOOK_OPEN, "위키"), (icons::CHART_GANTT, "타임라인")];
+            let tools = [(icons::HISTORY, "기록"), (icons::CHART_GANTT, "타임라인")];
             for (i, (glyph, name)) in tools.into_iter().enumerate() {
                 let r = Rect::from_center_size(Pos2::new(cx, tools_top + 17.0 + i as f32 * 38.0), Vec2::splat(34.0));
                 if square(ui, r, &format!("rail-tool-{i}"), name, false, false, |p, r, fg| {
@@ -80,11 +80,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, narrow: bool) {
                 {
                     match i {
                         0 => actions::toggle_right(app, RightPanel::History),
-                        1 => {
-                            if let Some(project) = app.ui.selected_project {
-                                actions::open_center_tab(app, TabKind::Wiki { project, page: None });
-                            }
-                        }
                         _ => actions::open_center_tab(app, TabKind::Timeline { project: app.ui.selected_project }),
                     }
                 }

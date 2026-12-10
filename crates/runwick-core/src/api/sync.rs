@@ -31,7 +31,6 @@ pub enum SyncKind {
     Sessions,
     Messages,
     Pins,
-    Wiki,
     Timeline,
     Notes,
     Roles,
@@ -41,12 +40,11 @@ pub enum SyncKind {
 }
 
 impl SyncKind {
-    pub const ALL: [SyncKind; 11] = [
+    pub const ALL: [SyncKind; 10] = [
         SyncKind::Projects,
         SyncKind::Sessions,
         SyncKind::Messages,
         SyncKind::Pins,
-        SyncKind::Wiki,
         SyncKind::Timeline,
         SyncKind::Notes,
         SyncKind::Roles,
@@ -61,8 +59,7 @@ impl SyncKind {
             SyncKind::Sessions => "세션",
             SyncKind::Messages => "대화",
             SyncKind::Pins => "핀",
-            SyncKind::Wiki => "위키 문서",
-            SyncKind::Timeline => "타임라인 남은 일·요약",
+            SyncKind::Timeline => "타임라인 남은 일",
             SyncKind::Notes => "메모",
             SyncKind::Roles => "역할",
             SyncKind::Env => "공통 환경변수",
@@ -78,8 +75,7 @@ impl SyncKind {
             SyncKind::Sessions => "제목 · 도구 · 시각 · 만든 기기 (다른 기기에서는 읽기 전용)",
             SyncKind::Messages => "수집한 대화 원문 (만든 기기만 씀)",
             SyncKind::Pins => "고정한 내용과 메모",
-            SyncKind::Wiki => "현재 문서 (두 기기에서 고치면 다른 쪽 변경은 제안으로)",
-            SyncKind::Timeline => "남은 일 · 날짜별 요약",
+            SyncKind::Timeline => "남은 일",
             SyncKind::Notes => "공용 메모 · 프로젝트 메모",
             SyncKind::Roles => "지시문 · 선호 도구 · 절차",
             SyncKind::Env => "이름 · 설명 · 비밀 여부 · 비밀이 아닌 값",
@@ -95,7 +91,6 @@ pub const NOT_SYNCED: &[&str] = &[
     "CLI 원본 대화 파일",
     "터미널 화면 기록",
     "검색 색인 · 캐시",
-    "자동 작업 실행 상태",
     "실행 상태 파일",
     "이 컴퓨터에서 분리한 작업 폴더",
     "창 배치",
@@ -105,6 +100,14 @@ pub const NOT_SYNCED: &[&str] = &[
 pub struct KindCount {
     pub kind: SyncKind,
     pub count: u64,
+}
+
+/// Counts stored by an older version (a backup manifest, the last sync report) may name a
+/// kind that was removed since (`wiki`); such entries are left out instead of failing the
+/// whole record.
+pub fn known_counts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<KindCount>, D::Error> {
+    let raw = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(raw.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
 /// One step of a sync, in order.
@@ -213,8 +216,10 @@ pub struct SyncConflict {
 pub struct SyncReport {
     pub finished_at: Ts,
     /// Records brought in from other computers.
+    #[serde(deserialize_with = "known_counts")]
     pub imported: Vec<KindCount>,
     /// Records this computer wrote into the repository.
+    #[serde(deserialize_with = "known_counts")]
     pub exported: Vec<KindCount>,
     pub conflicts: Vec<SyncConflict>,
     /// Repository files that could not be read; they are left untouched.
@@ -373,7 +378,6 @@ method!(SyncStatusGet, "sync.status", () => SyncStatus, [
     topic::SESSIONS,
     topic::MESSAGES,
     topic::PINS,
-    topic::WIKI,
     topic::TIMELINE,
     topic::ENV,
     topic::SETTINGS,
@@ -416,11 +420,9 @@ pub struct SyncConflictItem {
     /// The content that was not kept, readable.
     pub lost_text: String,
     pub can_restore: bool,
-    /// For wiki pages (open the page and its history) and project notes.
+    /// For project notes.
     #[serde(default)]
     pub project_id: Option<ProjectId>,
-    #[serde(default)]
-    pub slug: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

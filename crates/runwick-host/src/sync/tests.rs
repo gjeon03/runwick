@@ -6,10 +6,8 @@ use super::kinds::{Cx, Device};
 use super::{repo, state};
 use crate::env::{self, EnvService, secrets::FakeStore};
 use crate::store::{Store, ts_to_sql};
-use crate::wiki::ops;
 use runwick_core::api::env::SetVar;
 use runwick_core::api::sync::{ConnectPreview, RepoContent, SyncKind, SyncReport, SyncStep};
-use runwick_core::api::wiki::{Author, PageStatus, SaveOutcome, SavedBy};
 use rusqlite::params;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,8 +54,7 @@ fn handoff_links_survive_sync_even_when_the_source_arrives_later() {
     assert!(linked.provider_conv_id.is_none());
     assert_eq!(crate::sessions::session_record(&b.store, source).unwrap().title, "earlier conversation");
     // An older peer omitting the new field must not erase an already known link.
-    let wiki = a.wiki();
-    let acx = Cx { store: &a.store, home: &a.home, wiki_root: &wiki, env: &a.env, device: &a.device };
+    let acx = Cx { store: &a.store, home: &a.home, env: &a.env, device: &a.device };
     let (path, mut value) = a
         .store
         .with(|c| super::kinds::sessions::render_own(&acx, c))
@@ -67,8 +64,7 @@ fn handoff_links_survive_sync_even_when_the_source_arrives_later() {
         .unwrap();
     assert_eq!(value["source_session_id"], source.to_string());
     value.as_object_mut().unwrap().remove("source_session_id");
-    let bwiki = b.wiki();
-    let bcx = Cx { store: &b.store, home: &b.home, wiki_root: &bwiki, env: &b.env, device: &b.device };
+    let bcx = Cx { store: &b.store, home: &b.home, env: &b.env, device: &b.device };
     b.store
         .with(|c| {
             super::kinds::sessions::apply(&bcx, c, &path, &value).unwrap();
@@ -118,8 +114,7 @@ fn project_order_and_groups_sync_with_empty_groups_collapse_and_deletion() {
     assert_eq!(get_project(&b.store, p).unwrap().group_id, None);
     assert_eq!(list_projects(&b.store).unwrap().len(), 2);
     // An old client omitting organization metadata must not reset existing placement.
-    let wiki = b.wiki();
-    let cx = Cx { store: &b.store, home: &b.home, wiki_root: &wiki, env: &b.env, device: &b.device };
+    let cx = Cx { store: &b.store, home: &b.home, env: &b.env, device: &b.device };
     let path = super::kinds::projects::path_of(p);
     let mut v = b.store.with(|c| super::kinds::render_shared(&cx, c)).unwrap().remove(&path).unwrap();
     v.as_object_mut().unwrap().remove("placement");
@@ -142,7 +137,7 @@ impl Dev {
     fn new(name: &str) -> Dev {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
-        std::fs::create_dir_all(home.join("wiki")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
         Dev {
             store: Store::open(&home.join("runwick.db")).unwrap(),
             home,
@@ -151,10 +146,6 @@ impl Dev {
             device: Device { host_id: Uuid::now_v7(), name: name.into() },
             git: Git::new(GitEnv::process()).unwrap(),
         }
-    }
-
-    fn wiki(&self) -> PathBuf {
-        self.home.join("wiki")
     }
 
     fn wc(&self) -> PathBuf {
@@ -175,8 +166,7 @@ impl Dev {
     }
 
     fn sync_with(&self, step: &(dyn Fn(SyncStep) + Sync)) -> SyncReport {
-        let wiki = self.wiki();
-        let cx = Cx { store: &self.store, home: &self.home, wiki_root: &wiki, env: &self.env, device: &self.device };
+        let cx = Cx { store: &self.store, home: &self.home, env: &self.env, device: &self.device };
         let wc = WorkingCopy { dir: self.wc(), branch: "main".into() };
         let engine = Engine { cx: &cx, git: &self.git, wc: &wc, step, deadline: None };
         match engine.run() {
@@ -190,8 +180,7 @@ impl Dev {
     }
 
     fn try_sync(&self) -> Result<SyncReport, super::engine::Failure> {
-        let wiki = self.wiki();
-        let cx = Cx { store: &self.store, home: &self.home, wiki_root: &wiki, env: &self.env, device: &self.device };
+        let cx = Cx { store: &self.store, home: &self.home, env: &self.env, device: &self.device };
         let wc = WorkingCopy { dir: self.wc(), branch: "main".into() };
         Engine { cx: &cx, git: &self.git, wc: &wc, step: &|_| {}, deadline: None }.run().map(|o| o.report)
     }
@@ -252,53 +241,6 @@ impl Dev {
         id
     }
 
-    fn page(&self, project: Uuid, title: &str, body: &str) -> String {
-        let p = ops::create(
-            &self.store,
-            &self.wiki(),
-            ops::NewPage {
-                project_id: project,
-                title: title.into(),
-                body: body.into(),
-                tags: vec!["배포".into()],
-                sources: Vec::new(),
-                created_by: Author::User,
-                status: PageStatus::Reviewed,
-                saved_by: SavedBy::User,
-                note: None,
-                slug: None,
-            },
-        )
-        .unwrap();
-        p.summary.slug
-    }
-
-    fn edit_page(&self, project: Uuid, slug: &str, body: &str) {
-        let page = ops::get(&self.store, &self.wiki(), project, slug).unwrap();
-        let out = ops::save(
-            &self.store,
-            &self.wiki(),
-            ops::Save {
-                project_id: project,
-                slug,
-                base_version: page.summary.version,
-                title: &page.summary.title,
-                body,
-                tags: None,
-                mark_reviewed: false,
-                add_sources: &[],
-                saved_by: SavedBy::User,
-                note: None,
-            },
-        )
-        .unwrap();
-        assert!(matches!(out, SaveOutcome::Saved { .. }));
-    }
-
-    fn page_body(&self, project: Uuid, slug: &str) -> String {
-        ops::get(&self.store, &self.wiki(), project, slug).unwrap().body
-    }
-
     fn exec(&self, sql: &str, p: impl rusqlite::Params) {
         self.store.with(|c| c.execute(sql, p)).unwrap();
     }
@@ -312,8 +254,7 @@ impl Dev {
     }
 
     fn with_cx<T>(&self, f: impl FnOnce(&Cx) -> T) -> T {
-        let wiki = self.wiki();
-        let cx = Cx { store: &self.store, home: &self.home, wiki_root: &wiki, env: &self.env, device: &self.device };
+        let cx = Cx { store: &self.store, home: &self.home, env: &self.env, device: &self.device };
         f(&cx)
     }
 
@@ -470,7 +411,6 @@ fn a_new_computer_gets_everything_except_secrets() {
         a.message(s, i, &format!("답변 {i}"));
     }
     let pin = a.pin(p, "중요한 결정");
-    let slug = a.page(p, "배포 절차", "# 배포 절차\n\n1. 빌드\n");
     a.exec(
         "INSERT INTO roles (id, name, instructions, procedure, created_at, updated_at) VALUES (?1, '리뷰', '꼼꼼히', '[\"테스트\"]', ?2, ?2)",
         params![Uuid::now_v7(), now()],
@@ -509,7 +449,6 @@ fn a_new_computer_gets_everything_except_secrets() {
         "sessions/",
         "messages/",
         "pins/",
-        "wiki/",
         "timeline/",
         "notes/",
         "roles/",
@@ -543,7 +482,6 @@ fn a_new_computer_gets_everything_except_secrets() {
     assert_eq!(b.text("SELECT origin_device FROM sessions WHERE id = ?1", s), "MacBook Pro");
     assert_eq!(b.count("SELECT COUNT(*) FROM sessions WHERE provider_conv_id IS NOT NULL"), 0);
     assert_eq!(b.text("SELECT title FROM pins WHERE id = ?1", pin), "중요한 결정");
-    assert!(b.page_body(p, &slug).contains("1. 빌드"));
     assert_eq!(b.count("SELECT COUNT(*) FROM roles WHERE name = '리뷰'"), 1);
     assert_eq!(crate::notes::get(&b.store, note.id).unwrap().body, "내일 배포");
     // A value from another computer waits for review; accepting it uses it here.
@@ -623,50 +561,52 @@ fn edits_on_both_computers_merge_by_field_and_newer_wins_on_the_same_field() {
 }
 
 #[test]
-fn a_wiki_page_changed_on_both_keeps_local_text_and_offers_the_other_as_a_proposal() {
+fn files_of_the_removed_wiki_and_day_summaries_are_left_alone() {
     let (_r, url) = bare_repo();
     let a = Dev::new("A");
     let (p, _) = a.project("앱");
-    let slug = a.page(p, "배포 절차", "# 배포 절차\n\n공통\n");
     a.connect(&url);
     a.sync();
-    let b = Dev::new("B");
-    b.connect(&url);
-    b.sync();
+    // What an older version on another computer still writes.
+    let old = Dev::new("Old");
+    old.connect(&url);
+    old.sync();
+    let summary = format!("timeline/{p}/summaries/2026-11-05.json");
+    let conflict = format!("conflicts/{}.json", Uuid::now_v7());
+    let files = vec![
+        (format!("wiki/{p}/배포-절차.md"), "---\ntitle: \"배포 절차\"\n---\n\n본문\n".to_string()),
+        (format!("tombstones/wiki/{p}/옛-문서.json"), format!("{{\"deleted_at\":\"{}\",\"device\":\"Old\"}}", now())),
+        (
+            summary.clone(),
+            format!(
+                "{{\"basis_count\":3,\"day\":\"2026-11-05\",\"generated_at\":\"{}\",\"project_id\":\"{p}\",\"text\":\"요약\"}}",
+                now()
+            ),
+        ),
+        (
+            conflict.clone(),
+            serde_json::json!({
+                "id": Uuid::now_v7().to_string(), "host_id": old.device.host_id.to_string(), "device": "Old",
+                "kind": "wiki", "path": format!("wiki/{p}/배포-절차.md"), "title": "배포 절차",
+                "lost": "예전 본문", "at": now(),
+            })
+            .to_string(),
+        ),
+    ];
+    old.push_raw(&files);
 
-    a.edit_page(p, &slug, "# 배포 절차\n\nA가 쓴 내용\n");
-    b.edit_page(p, &slug, "# 배포 절차\n\nB가 쓴 내용\n");
-    a.sync();
-    let r = b.sync();
-    assert!(r.conflicts.iter().any(|c| c.kind == SyncKind::Wiki && c.resolution.contains("제안")), "{r:?}");
-    assert!(b.page_body(p, &slug).contains("B가 쓴 내용"));
-    let proposal: String = b
-        .store
-        .with(|c| c.query_row("SELECT body FROM wiki_proposals WHERE status = 'open'", [], |r| r.get(0)))
-        .unwrap();
-    assert!(proposal.contains("A가 쓴 내용"));
-    let rationale: String =
-        b.store.with(|c| c.query_row("SELECT rationale FROM wiki_proposals", [], |r| r.get(0))).unwrap();
-    assert!(rationale.starts_with("다른 컴퓨터의 변경"));
-
-    // A had not changed since: it takes the kept text, and its own text stays in its history.
-    a.sync();
-    assert!(a.page_body(p, &slug).contains("B가 쓴 내용"));
-    let versions = ops::history(&a.store, &a.wiki(), p, &slug).unwrap();
-    assert!(versions.len() >= 3);
-    // Syncing again does not add the same proposal twice.
-    b.sync();
-    assert_eq!(b.count("SELECT COUNT(*) FROM wiki_proposals"), 1);
-
-    // A page added on B arrives on A; a page removed on A is removed on B.
-    let other = b.page(p, "새 문서", "# 새 문서\n\n내용\n");
-    b.sync();
-    a.sync();
-    assert!(a.page_body(p, &other).contains("내용"));
-    std::fs::remove_file(a.wiki().join(p.to_string()).join(format!("{other}.md"))).unwrap();
-    a.sync();
-    b.sync();
-    assert!(ops::get(&b.store, &b.wiki(), p, &other).is_err());
+    let r = a.sync();
+    assert!(r.skipped.is_empty(), "{r:?}");
+    assert!(r.conflicts.is_empty() && a.conflicts().is_empty(), "{r:?}");
+    assert!(r.imported.is_empty(), "{r:?}");
+    // This computer neither reads nor removes them.
+    let at_origin = a.remote_files();
+    for (f, _) in &files {
+        assert!(at_origin.contains(f), "{f} was removed");
+    }
+    assert!(!a.home.join("wiki").exists());
+    // Nothing is left over for the next sync either.
+    assert!(a.sync().imported.is_empty());
 }
 
 #[test]
@@ -929,8 +869,7 @@ fn a_slow_remote_is_cut_at_the_deadline_and_nothing_is_half_written() {
     let mut env = GitEnv::process();
     env.vars.insert("GIT_SSH_COMMAND".into(), "sleep 30".into());
     let slow = Git::new(env).unwrap();
-    let wiki = a.wiki();
-    let cx = Cx { store: &a.store, home: &a.home, wiki_root: &wiki, env: &a.env, device: &a.device };
+    let cx = Cx { store: &a.store, home: &a.home, env: &a.env, device: &a.device };
     let wc = WorkingCopy { dir: a.wc(), branch: "main".into() };
     let started = std::time::Instant::now();
     let engine = Engine {
@@ -1405,37 +1344,6 @@ fn change_times_from_the_future_do_not_win_forever() {
 }
 
 #[test]
-fn decomposed_korean_page_names_are_one_page() {
-    let (_r, url) = bare_repo();
-    let a = Dev::new("A");
-    let (p, _) = a.project("앱");
-    a.connect(&url);
-    a.sync();
-    // A page file pushed with a decomposed (NFD) name, as a Linux machine or a tool would.
-    let w = Dev::new("W");
-    w.connect(&url);
-    let nfd = "\u{1112}\u{116C}\u{110B}\u{1174}-\u{1106}\u{1166}\u{1106}\u{1169}";
-    let f = w.wc().join("wiki").join(p.to_string()).join(format!("{nfd}.md"));
-    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-    std::fs::write(&f, "---\ntitle: \"회의 메모\"\nstatus: reviewed\ntags: []\nsources: []\n---\n\n본문\n").unwrap();
-    w.git.ok(Some(&w.wc()), &["-c", "core.precomposeunicode=false", "add", "-A"], super::git::LOCAL).unwrap();
-    w.git
-        .ok(Some(&w.wc()), &["-c", "user.name=w", "-c", "user.email=w@w", "commit", "-qm", "nfd"], super::git::LOCAL)
-        .unwrap();
-    w.git.ok(Some(&w.wc()), &["push", "-q", "origin", "HEAD:refs/heads/main"], super::git::LOCAL).unwrap();
-    a.sync();
-    let slugs: Vec<String> = a
-        .store
-        .with(|c| {
-            let mut st = c.prepare("SELECT slug FROM wiki_pages WHERE deleted = 0")?;
-            let rows = st.query_map([], |r| r.get(0))?;
-            rows.collect()
-        })
-        .unwrap();
-    assert_eq!(slugs, vec!["회의-메모".to_string()]);
-}
-
-#[test]
 fn a_delegation_file_never_replaces_a_request_of_this_computer() {
     let a = Dev::new("A");
     let (p, ws) = a.project("앱");
@@ -1455,8 +1363,7 @@ fn a_delegation_file_never_replaces_a_request_of_this_computer() {
     );
     let v = serde_json::json!({ "id": id.to_string(), "worker_id": foreign.to_string(), "title": "바꿔치기", "tool": "claude",
         "prompt": "y", "source": "agent", "via": "runwick", "status": "done", "created_at": now(), "updated_at": now() });
-    let wiki = a.wiki();
-    let cx = Cx { store: &a.store, home: &a.home, wiki_root: &wiki, env: &a.env, device: &a.device };
+    let cx = Cx { store: &a.store, home: &a.home, env: &a.env, device: &a.device };
     let res = a.store.with(|c| Ok(super::kinds::collab::apply(&cx, c, &v))).unwrap();
     assert!(res.is_err());
     assert_eq!(a.text("SELECT title FROM collab_requests WHERE id = ?1", id), "내 요청");
@@ -1683,22 +1590,13 @@ fn a_variable_changed_on_both_computers_waits_and_is_never_reported_as_replaced(
 }
 
 #[test]
-fn opening_a_project_or_a_page_files_time_alone_is_not_a_change_to_sync() {
+fn opening_a_project_alone_is_not_a_change_to_sync() {
     let a = Dev::new("A");
     let (p, _) = a.project("앱");
-    let slug = a.page(p, "문서", "본문\n");
     let n = || state::fingerprint(&a.store).unwrap();
     let before = n();
     a.exec("UPDATE projects SET last_opened_at = ?2 WHERE id = ?1", params![p, now()]);
     a.exec("UPDATE projects SET archived = 0, last_opened_at = ?2 WHERE id = ?1", params![p, now()]);
-    let file = a.wiki().join(p.to_string()).join(format!("{slug}.md"));
-    std::fs::File::options()
-        .write(true)
-        .open(&file)
-        .unwrap()
-        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
-        .unwrap();
-    ops::refresh(&a.store, &a.wiki(), None).unwrap();
     a.exec("UPDATE env_vars SET changed_in = changed_in WHERE 1 = 0", []);
     assert_eq!(n(), before, "nothing that is written into the repository changed");
     a.exec("UPDATE projects SET name = 'xyz' WHERE id = ?1", [p]);

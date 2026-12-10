@@ -216,12 +216,6 @@ fn menu(app: &mut App, ui: &mut egui::Ui, host: HostKey, pin: &Pin) {
         }
         ui.close();
     }
-    let wiki = widgets::menu_item(ui, icons::BOOK_OPEN, "위키 초안으로");
-    crate::terminal::verify::target("pin:위키 초안으로", wiki.rect);
-    if wiki.clicked() {
-        super::draft_to_wiki(app, host, pin.session_id, wiki_seed(pin));
-        ui.close();
-    }
     widgets::menu_sep(ui);
     if widgets::menu_item(ui, icons::PIN_OFF, "핀 해제").clicked() {
         if needs_confirmation(pin) {
@@ -239,18 +233,6 @@ fn needs_confirmation(pin: &Pin) -> bool {
         PinKind::Terminal => true,
         PinKind::Excerpt => !pin.source_available || pin.message_id.is_none(),
     }
-}
-
-/// What "위키 초안으로" quotes: the pin's words, its session and time, and a link to the
-/// message while the records still have it.
-fn wiki_seed(pin: &Pin) -> crate::views::wiki::Seed {
-    let mut source = pin.session_title.clone();
-    if pin.kind == PinKind::Terminal {
-        source.push_str(" · 터미널 발췌");
-    }
-    source.push_str(&format!(" · {}", fmt::date_time(pin.source_at)));
-    let link = pin.message_id.filter(|_| pin.source_available);
-    crate::views::wiki::Seed::quote(&pin.title, &pin.text, &source, pin.session_id, link)
 }
 
 fn begin_edit(app: &mut App, host: HostKey, pin: &Pin, field: PinField) {

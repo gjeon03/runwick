@@ -6,7 +6,6 @@
 use runwick_core::Ts;
 use runwick_core::api::activity::{Group, RequestIndex, headline_counts, request_group, session_group};
 use runwick_core::api::collab::{ReqStatus, Request};
-use runwick_core::api::jobs::{Job, JobStatus};
 use runwick_core::api::projects::{Project, ProjectId, Workspace, WorkspaceId};
 use runwick_core::api::sessions::{Phase, SessionId, SessionInfo};
 use std::collections::HashMap;
@@ -20,29 +19,22 @@ const MAX_META_CHARS: usize = 44;
 pub struct Counts {
     /// 확인할 일.
     pub needs: usize,
-    /// 실행: live runs (alive sessions and running automatic jobs), the title bar's count.
+    /// 실행: live runs (alive sessions), the title bar's count.
     pub running: usize,
     /// Of those, alive sessions waiting for input with nothing else to show.
     pub idle: usize,
 }
 
-/// Where a row leads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    Session(SessionId),
-    /// Automatic jobs have no tab of their own; 전체 활동 lists them.
-    Activity,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
-    pub target: Target,
+    /// The session the row opens.
+    pub session: SessionId,
     pub title: String,
     /// The same words the window uses for this item ("승인 필요", "응답 생성 중", "대기 중", …).
     pub state: String,
     /// Where it runs, as the window writes it: "payments-api / 기본 공간".
     pub place: String,
-    /// With what: the CLI ("Claude Code", "Codex", "셸") or "자동 작업".
+    /// With what: the CLI ("Claude Code", "Codex", "셸").
     pub tool: &'static str,
     /// `None`: alive but quiet (대기 중).
     pub group: Option<Group>,
@@ -52,7 +44,7 @@ pub struct Row {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Snapshot {
     pub counts: Counts,
-    /// Live processes the host keeps: alive sessions and running automatic jobs.
+    /// Live processes the host keeps: alive sessions.
     pub alive: usize,
     /// Action needed, new responses, running work, then recent results; stable timestamps within.
     pub rows: Vec<Row>,
@@ -107,8 +99,8 @@ impl Names {
     }
 }
 
-/// `requests` newest first (as `collab.list` returns them); `jobs` the active ones.
-pub fn snapshot(sessions: &[SessionInfo], requests: &[Request], jobs: &[Job], names: &Names) -> Snapshot {
+/// `requests` newest first (as `collab.list` returns them).
+pub fn snapshot(sessions: &[SessionInfo], requests: &[Request], names: &Names) -> Snapshot {
     let mut snap = Snapshot::default();
     // (group, alive) of everything counted, for the shared headline numbers.
     let mut heads: Vec<(Option<Group>, bool)> = Vec::new();
@@ -156,7 +148,7 @@ pub fn snapshot(sessions: &[SessionInfo], requests: &[Request], jobs: &[Job], na
         }
         let place = names.place(s.session.project_id, s.session.workspace_id);
         snap.rows.push(Row {
-            target: Target::Session(s.session.id),
+            session: s.session.id,
             title: one_line(&title),
             state,
             place,
@@ -166,32 +158,6 @@ pub fn snapshot(sessions: &[SessionInfo], requests: &[Request], jobs: &[Job], na
                 .and_then(|l| l.attention.as_ref().map(|a| a.since))
                 .or_else(|| latest.map(|r| r.finished_at.unwrap_or(r.created_at)))
                 .or(Some(s.session.created_at)),
-        });
-    }
-    for j in jobs {
-        let (group, state) = match j.status {
-            JobStatus::Running => (Group::Running, "자동 · 실행 중".to_string()),
-            JobStatus::Queued => (Group::Waiting, "자동 · 대기".to_string()),
-            JobStatus::Held => {
-                let why = j.held_reason.as_deref().unwrap_or("이유 확인 불가");
-                (Group::Waiting, format!("보류 · {why}"))
-            }
-            _ => continue,
-        };
-        snap.alive += usize::from(j.status == JobStatus::Running);
-        heads.push((Some(group), j.status == JobStatus::Running));
-        let project = match &j.project_name {
-            Some(name) => one_line(name),
-            None => names.place(j.project_id, WorkspaceId::nil()),
-        };
-        snap.rows.push(Row {
-            target: Target::Activity,
-            title: j.kind.label().to_string(),
-            state,
-            place: project,
-            tool: "자동 작업",
-            group: Some(group),
-            at: j.started_at.or(Some(j.created_at)),
         });
     }
     (snap.counts.needs, snap.counts.running) = headline_counts(heads);
@@ -220,7 +186,7 @@ pub fn looks_same(a: &View, b: &View) -> bool {
                 s.rows
                     .iter()
                     .take(MAX_ROWS)
-                    .map(|r| (r.target, row_text(r), needs_person(r.group)))
+                    .map(|r| (r.session, row_text(r), needs_person(r.group)))
                     .collect::<Vec<_>>(),
             )
         })
@@ -451,7 +417,7 @@ mod tests {
         ];
         // A shell back at its prompt (no foreground job) waits for input.
         list[3].session.tool = Tool::Shell;
-        let s = snapshot(&list, &[], &[], &Names::default());
+        let s = snapshot(&list, &[], &Names::default());
         assert_eq!(
             s.counts,
             Counts { needs: 1, running: 3, idle: 1 },
@@ -487,12 +453,12 @@ mod tests {
     #[test]
     fn long_and_multiline_titles_stay_on_one_short_line() {
         let long = "사내 정산 리포트 자동화 및 문서 정리 프로젝트의 초안 작성\n둘째 줄";
-        let s = snapshot(&[info(long, Phase::Running, false, true)], &[], &[], &Names::default());
+        let s = snapshot(&[info(long, Phase::Running, false, true)], &[], &Names::default());
         let label = row_label(&s.rows[0]);
         assert!(!label.contains('\n'));
         assert!(label.starts_with("사내 정산 리포트 자동화 및 문서 정리 프로젝트의 초안…"), "{label}");
         assert!(label.ends_with("— 응답 생성 중"));
-        let unnamed = snapshot(&[info("  ", Phase::Starting, false, false)], &[], &[], &Names::default());
+        let unnamed = snapshot(&[info("  ", Phase::Starting, false, false)], &[], &Names::default());
         assert_eq!(unnamed.rows[0].title, "이름 없는 세션");
     }
 
@@ -513,7 +479,7 @@ mod tests {
         (b.session.project_id, b.session.workspace_id, b.session.tool) = (billing, tests_ws, Tool::Codex);
         let mut c = info("이름 모를 곳", Phase::Running, false, true);
         c.session.project_id = uuid::Uuid::new_v4();
-        let s = snapshot(&[a, b, c], &[], &[], &names);
+        let s = snapshot(&[a, b, c], &[], &names);
         let texts: Vec<String> = s.rows.iter().map(row_text).collect();
         assert_eq!(texts[0], "로그인 오류 수정 — 승인 필요\npayments-api / 기본 공간 · Claude Code");
         assert!(
@@ -534,7 +500,7 @@ mod tests {
     #[test]
     fn newer_output_alone_does_not_change_the_menu() {
         let list = vec![info("빌드", Phase::Running, false, true)];
-        let a = Some(snapshot(&list, &[], &[], &Names::default()));
+        let a = Some(snapshot(&list, &[], &Names::default()));
         let mut b = a.clone();
         b.as_mut().unwrap().rows[0].at = Some(runwick_core::now());
         assert!(looks_same(&a, &b));
@@ -557,13 +523,13 @@ mod tests {
         }))
         .unwrap();
         let requests = [request];
-        let s = snapshot(&[parent.clone(), child.clone()], &requests, &[], &Names::default());
+        let s = snapshot(&[parent.clone(), child.clone()], &requests, &Names::default());
         assert_eq!((s.counts.needs, s.counts.running), (0, 2));
         assert!(s.rows.iter().any(|r| r.title == "parent" && r.state.contains("작업자 결과 1")));
         assert!(!s.rows.iter().any(|r| r.group == Some(Group::Fresh)));
         child.live.as_mut().unwrap().attention =
             Some(Attention { kind: AttentionKind::Approval, text: "allow".into(), since: runwick_core::now() });
-        let s = snapshot(&[parent, child], &requests, &[], &Names::default());
+        let s = snapshot(&[parent, child], &requests, &Names::default());
         assert_eq!(s.counts.needs, 1);
         assert_eq!(s.rows[0].state, "승인 필요");
     }
@@ -571,7 +537,7 @@ mod tests {
     #[test]
     fn hidden_rows_do_not_rebuild_the_menu_but_overflow_and_counts_do() {
         let list: Vec<_> = (0..8).map(|n| info(&format!("session {n}"), Phase::Running, false, false)).collect();
-        let a = Some(snapshot(&list, &[], &[], &Names::default()));
+        let a = Some(snapshot(&list, &[], &Names::default()));
         let mut b = a.clone();
         b.as_mut().unwrap().rows[7].title = "changed offscreen".into();
         assert!(looks_same(&a, &b));
@@ -588,7 +554,7 @@ mod tests {
         fresh.live.as_mut().unwrap().attention =
             Some(Attention { kind: AttentionKind::Notify, text: "bell".into(), since: runwick_core::now() });
         let list = [info("busy", Phase::Running, false, true), fresh, info("approval", Phase::Running, true, false)];
-        let s = snapshot(&list, &[], &[], &Names::default());
+        let s = snapshot(&list, &[], &Names::default());
         assert_eq!(s.counts.needs, 1);
         assert_eq!(s.rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["approval", "new", "busy"]);
         assert!(!needs_person(s.rows[1].group));

@@ -2,11 +2,10 @@
 //!
 //! The record store is copied with `VACUUM INTO` on a separate read connection: a consistent
 //! snapshot that never blocks the host (CLIs keep running and records keep arriving). The
-//! search index is emptied in the copy (it is rebuilt on restore) and the wiki pages are written
-//! from the snapshot itself, so pages and their index always match. Every file is listed in the
-//! manifest with its SHA-256, and the archive's own hash is kept next to it.
+//! search index is emptied in the copy (it is rebuilt on restore). Every file is listed in the
+//! manifest with its SHA-256, and the archive's own hash is kept next to it. Archives made before
+//! the wiki was removed also hold a `wiki` folder; it is verified like any file and not restored.
 
-use crate::wiki::index;
 use runwick_core::Ts;
 use runwick_core::api::backup::{EXCLUDED, FORMAT, FORMAT_VERSION};
 use runwick_core::api::sync::{KindCount, SyncKind};
@@ -19,7 +18,6 @@ use std::process::Command;
 use uuid::Uuid;
 
 pub const DB_FILE: &str = "runwick.db";
-pub const WIKI_DIR: &str = "wiki";
 pub const MANIFEST: &str = "manifest.json";
 const PREFIX: &str = "runwick-";
 const SUFFIX: &str = ".tar.gz";
@@ -42,6 +40,7 @@ pub struct Manifest {
     /// `before_restore` for the copy kept automatically before a restore.
     #[serde(default)]
     pub reason: Option<String>,
+    #[serde(deserialize_with = "runwick_core::api::sync::known_counts")]
     pub counts: Vec<KindCount>,
     pub files: Vec<FileEntry>,
     pub excluded: Vec<String>,
@@ -111,11 +110,7 @@ pub fn counts(c: &Connection) -> rusqlite::Result<Vec<KindCount>> {
         (SyncKind::Sessions, q("SELECT COUNT(*) FROM sessions")?),
         (SyncKind::Messages, q("SELECT COUNT(*) FROM messages")?),
         (SyncKind::Pins, q("SELECT COUNT(*) FROM pins")?),
-        (SyncKind::Wiki, q("SELECT COUNT(*) FROM wiki_pages WHERE deleted = 0")?),
-        (
-            SyncKind::Timeline,
-            q("SELECT (SELECT COUNT(*) FROM project_notes) + (SELECT COUNT(*) FROM timeline_summaries)")?,
-        ),
+        (SyncKind::Timeline, q("SELECT COUNT(*) FROM project_notes")?),
         (
             SyncKind::Notes,
             q(if has_notes {
@@ -186,7 +181,6 @@ fn make(src: &Source, dir: &Path, staging: &Path, reason: Option<&str>) -> Resul
         // The search index can be rebuilt from the messages; leave it out of the archive.
         c.execute_batch("INSERT INTO messages_fts(messages_fts) VALUES('delete-all'); VACUUM;")
             .map_err(|e| format!("스냅샷을 정리하지 못했어요: {e}"))?;
-        write_wiki(&c, &staging.join(WIKI_DIR))?;
         counts(&c).map_err(|e| e.to_string())?
     };
     let mut files = Vec::new();
@@ -221,7 +215,7 @@ fn make(src: &Source, dir: &Path, staging: &Path, reason: Option<&str>) -> Resul
     // while it is being written).
     let out = private_file(&tmp).map_err(|e| format!("백업 파일을 만들지 못했어요: {e}"))?;
     let mut cmd = tar();
-    cmd.arg("-czf").arg("-").arg("-C").arg(staging).args([MANIFEST, DB_FILE, WIKI_DIR]).stdout(out);
+    cmd.arg("-czf").arg("-").arg("-C").arg(staging).args([MANIFEST, DB_FILE]).stdout(out);
     if let Err(e) = run(cmd, "묶지 못했어요") {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
@@ -243,20 +237,6 @@ fn make(src: &Source, dir: &Path, staging: &Path, reason: Option<&str>) -> Resul
     }
     std::fs::rename(&tmp, &archive).map_err(|e| format!("백업 파일을 저장하지 못했어요: {e}"))?;
     Ok((archive, side))
-}
-
-/// Write every live wiki page of a store as files under `wiki` (the same text the wiki writes).
-pub fn write_wiki(c: &Connection, wiki: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(wiki).map_err(|e| e.to_string())?;
-    for row in index::list(c, None).map_err(|e| e.to_string())? {
-        // A page name comes from the record store; a crafted one must not leave this folder.
-        if !crate::sync::kinds::wiki::valid_slug(&row.slug) || row.slug != runwick_core::nfc::hangul(&row.slug) {
-            return Err(format!("위키 문서 이름이 올바르지 않아 쓰지 않았어요: {:?}", row.slug));
-        }
-        let body = index::body(c, row.id, row.version).map_err(|e| e.to_string())?.map(|(_, b)| b).unwrap_or_default();
-        index::write_file(wiki, &row, &body).map_err(|e| format!("위키 문서를 쓰지 못했어요: {e}"))?;
-    }
-    Ok(())
 }
 
 fn collect(root: &Path, dir: &Path, out: &mut Vec<FileEntry>) -> Result<(), String> {

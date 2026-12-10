@@ -3,7 +3,7 @@
 //! unless it changed the record after the removal.
 
 use super::format::{self, canonical};
-use super::kinds::{notes, pins, roles, wiki};
+use super::kinds::{notes, pins, roles};
 use runwick_core::Ts;
 use serde_json::json;
 use uuid::Uuid;
@@ -18,9 +18,6 @@ pub fn for_entity(path: &str) -> Option<String> {
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
         [pins::DIR, file] | [roles::DIR, file] if file.ends_with(".json") => Some(format!("{DIR}/{path}")),
-        [wiki::DIR, project, file] => {
-            file.strip_suffix(".md").map(|slug| format!("{DIR}/{}/{project}/{slug}.json", wiki::DIR))
-        }
         _ => None,
     }
 }
@@ -34,9 +31,6 @@ pub fn entity_of(path: &str) -> Option<String> {
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
         [pins::DIR, file] | [roles::DIR, file] if file.ends_with(".json") => Some(rest.to_string()),
-        [wiki::DIR, project, file] => {
-            file.strip_suffix(".json").map(|slug| format!("{}/{project}/{slug}.md", wiki::DIR))
-        }
         _ => None,
     }
 }
@@ -46,10 +40,6 @@ pub fn entity_of_deleted(kind: &str, key: &str) -> Option<String> {
     match kind {
         "pins" => Some(pins::path_of(Uuid::parse_str(key).ok()?)),
         "roles" => Some(roles::path_of(Uuid::parse_str(key).ok()?)),
-        "wiki" => {
-            let (project, slug) = key.split_once('/')?;
-            Some(wiki::path_of(Uuid::parse_str(project).ok()?, slug))
-        }
         _ => None,
     }
 }
@@ -73,10 +63,9 @@ mod tests {
         let t = for_entity(&p).unwrap();
         assert_eq!(t, format!("tombstones/pins/{id}.json"));
         assert_eq!(entity_of(&t).as_deref(), Some(p.as_str()));
-        let w = wiki::path_of(id, "배포-절차");
-        let t = for_entity(&w).unwrap();
-        assert_eq!(entity_of(&t).as_deref(), Some(w.as_str()));
-        assert_eq!(entity_of_deleted("wiki", &format!("{}/배포-절차", id.simple())).as_deref(), Some(w.as_str()));
+        // The removed wiki's tombstones and deletions name no record any more.
+        assert!(entity_of(&format!("tombstones/wiki/{id}/배포-절차.json")).is_none());
+        assert!(entity_of_deleted("wiki", &format!("{}/배포-절차", id.simple())).is_none());
         assert!(for_entity("projects/x.json").is_none());
     }
 }

@@ -177,17 +177,15 @@ fn apply(app: &mut App, ctx: &egui::Context, act: Act) {
     }
 }
 
-/// Bottom tools: 기록 · 위키 · 타임라인 for the selected project.
+/// Bottom tools: 기록 · 타임라인 for the selected project.
 fn tool_bar(app: &mut App, ui: &mut egui::Ui) {
     let r = ui.max_rect();
-    let w = (r.width() - 4.0) / 3.0;
+    let w = (r.width() - 2.0) / 2.0;
     let active_kind = app.ui.focused_tab().map(|t| t.kind.clone());
     let history_on = app.ui.right == Some(RightPanel::History);
-    let wiki_on = matches!(active_kind, Some(TabKind::Wiki { .. }) | Some(TabKind::WikiGraph { .. }));
     let timeline_on = matches!(active_kind, Some(TabKind::Timeline { .. }));
     let items = [
         (icons::HISTORY, "기록", history_on, "대화 기록과 핀 (⌘⇧F)"),
-        (icons::BOOK_OPEN, "위키", wiki_on, "프로젝트 위키"),
         (icons::CHART_GANTT, "타임라인", timeline_on, "프로젝트 타임라인"),
     ];
     for (i, (glyph, text, on, tip)) in items.into_iter().enumerate() {
@@ -213,10 +211,6 @@ fn tool_bar(app: &mut App, ui: &mut egui::Ui) {
         if resp.on_hover_text(tip).clicked() {
             match i {
                 0 => actions::toggle_right(app, RightPanel::History),
-                1 => match app.ui.selected_project {
-                    Some(project) => actions::open_center_tab(app, TabKind::Wiki { project, page: None }),
-                    None => app.toast_info("먼저 프로젝트를 고르세요"),
-                },
                 _ => actions::open_center_tab(app, TabKind::Timeline { project: app.ui.selected_project }),
             }
         }

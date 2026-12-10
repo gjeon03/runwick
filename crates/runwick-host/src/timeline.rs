@@ -1,7 +1,6 @@
 //! Timeline (no AI): per project and day, what was observed — sessions started and ended,
 //! conversation activity, pins, git commits — plus events other features record
-//! ([`record_event`]: wiki, collaboration, file changes) and stored AI day summaries
-//! ([`store_summary`], always shown as AI with time and basis), and the resume card's checklist.
+//! ([`record_event`]: collaboration, file changes), and the resume card's checklist.
 //!
 //! Days are cut in the viewer's time zone (`utc_offset_min`). Git history is read with the
 //! person's `git` and cached for a few minutes per project; a missing project folder only
@@ -80,7 +79,6 @@ fn kind_to_sql(k: EventKind) -> &'static str {
         EventKind::Pin => "pin",
         EventKind::Commit => "commit",
         EventKind::File => "file",
-        EventKind::Wiki => "wiki",
         EventKind::Collab => "collab",
     }
 }
@@ -122,36 +120,9 @@ pub fn record_event(store: &Store, ev: &NewEvent) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// Store (or replace) the AI summary of a project day. Emit `topic::TIMELINE` afterwards.
-/// Blocking.
-pub fn store_summary(store: &Store, s: &Summary) -> Result<(), RpcError> {
-    if s.text.trim().is_empty() {
-        return Err(RpcError::invalid("요약 내용이 비어 있어요"));
-    }
-    store
-        .with(|c| {
-            c.execute(
-                "INSERT INTO timeline_summaries (project_id, day, text, generated_at, basis_count, provider)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(project_id, day) DO UPDATE SET text = excluded.text, generated_at = excluded.generated_at,
-                     basis_count = excluded.basis_count, provider = excluded.provider",
-                params![
-                    s.project_id,
-                    s.day.to_string(),
-                    s.text.trim(),
-                    ts_to_sql(&s.generated_at),
-                    s.basis_count,
-                    s.provider
-                ],
-            )
-        })
-        .map_err(db_err)?;
-    Ok(())
-}
-
-/// The observed records of one project day without git commits (what a day summary is based
-/// on). Blocking.
-pub fn observed_day(
+/// The observed records of one project day without git commits. Blocking.
+#[cfg(test)]
+fn observed_day(
     store: &Store,
     project_id: ProjectId,
     day: NaiveDate,
@@ -159,9 +130,8 @@ pub fn observed_day(
 ) -> Result<ProjectDay, RpcError> {
     let (from, to) = (day_start(day, utc_offset_min), day_start(day + ChronoDuration::days(1), utc_offset_min));
     let events = store.with(|c| observed(c, &from, &to, Some(project_id), utc_offset_min)).map_err(db_err)?;
-    let summaries = store.with(|c| summaries(c, day, day, Some(project_id))).map_err(db_err)?;
-    let mut days = group(events, summaries, utc_offset_min);
-    Ok(days.pop().unwrap_or(ProjectDay { project_id, day, count: 0, summary: None, events: Vec::new() }))
+    let mut days = group(events, utc_offset_min);
+    Ok(days.pop().unwrap_or(ProjectDay { project_id, day, count: 0, events: Vec::new() }))
 }
 
 fn day_start(day: NaiveDate, off: i32) -> Ts {
@@ -246,9 +216,10 @@ fn observed(c: &Connection, from: &Ts, to: &Ts, project: Option<ProjectId>, off:
         Ok(e)
     })?;
     out.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+    // Events of the removed wiki stay in older stores and are not shown.
     let mut st = c.prepare(
         "SELECT id, project_id, kind, title, at, session_id, link FROM timeline_events
-         WHERE at >= ?1 AND at < ?2 AND (?3 IS NULL OR project_id = ?3)",
+         WHERE at >= ?1 AND at < ?2 AND (?3 IS NULL OR project_id = ?3) AND kind <> 'wiki'",
     )?;
     let rows = st.query_map(params![f, t, project], |r| {
         let id: Uuid = r.get(0)?;
@@ -267,37 +238,8 @@ fn observed(c: &Connection, from: &Ts, to: &Ts, project: Option<ProjectId>, off:
     Ok(out)
 }
 
-fn summary_from_row(r: &Row) -> rusqlite::Result<Option<Summary>> {
-    let day: String = r.get(1)?;
-    let Ok(day) = NaiveDate::parse_from_str(&day, "%Y-%m-%d") else {
-        return Ok(None);
-    };
-    Ok(Some(Summary {
-        project_id: r.get(0)?,
-        day,
-        text: r.get(2)?,
-        generated_at: ts_from_sql(&r.get::<_, String>(3)?),
-        basis_count: r.get::<_, i64>(4)?.max(0) as u32,
-        provider: r.get(5)?,
-    }))
-}
-
-fn summaries(
-    c: &Connection,
-    from: NaiveDate,
-    to: NaiveDate,
-    project: Option<ProjectId>,
-) -> rusqlite::Result<Vec<Summary>> {
-    let mut st = c.prepare(
-        "SELECT project_id, day, text, generated_at, basis_count, provider FROM timeline_summaries
-         WHERE day >= ?1 AND day <= ?2 AND (?3 IS NULL OR project_id = ?3)",
-    )?;
-    let rows = st.query_map(params![from.to_string(), to.to_string(), project], summary_from_row)?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().flatten().collect())
-}
-
-/// Events and summaries grouped by project and day, newest event first.
-fn group(events: Vec<Event>, summaries: Vec<Summary>, off: i32) -> Vec<ProjectDay> {
+/// Events grouped by project and day, newest event first.
+fn group(events: Vec<Event>, off: i32) -> Vec<ProjectDay> {
     let mut days: BTreeMap<(NaiveDate, ProjectId), ProjectDay> = BTreeMap::new();
     for e in events {
         let day = match e.kind {
@@ -310,21 +252,10 @@ fn group(events: Vec<Event>, summaries: Vec<Summary>, off: i32) -> Vec<ProjectDa
             project_id: e.project_id,
             day,
             count: 0,
-            summary: None,
             events: Vec::new(),
         });
         d.count += e.count;
         d.events.push(e);
-    }
-    for s in summaries {
-        let d = days.entry((s.day, s.project_id)).or_insert_with(|| ProjectDay {
-            project_id: s.project_id,
-            day: s.day,
-            count: 0,
-            summary: None,
-            events: Vec::new(),
-        });
-        d.summary = Some(s);
     }
     let mut out: Vec<ProjectDay> = days.into_values().collect();
     for d in &mut out {
@@ -406,11 +337,10 @@ async fn range(host: &Arc<Host>, q: &RangeQuery) -> Result<Range, RpcError> {
     let off = q.utc_offset_min;
     let (from, to) = (day_start(q.from, off), day_start(q.to + ChronoDuration::days(1), off));
     let (h, qq) = (host.clone(), q.clone());
-    let (mut events, sums, projects) = tokio::task::spawn_blocking(move || -> Result<_, RpcError> {
+    let (mut events, projects) = tokio::task::spawn_blocking(move || -> Result<_, RpcError> {
         let ev = h.store.with(|c| observed(c, &from, &to, qq.project_id, off)).map_err(db_err)?;
-        let sums = h.store.with(|c| summaries(c, qq.from, qq.to, qq.project_id)).map_err(db_err)?;
         let projects = crate::projects::list_projects(&h.store).map_err(db_err)?;
-        Ok((ev, sums, projects))
+        Ok((ev, projects))
     })
     .await
     .map_err(RpcError::internal)??;
@@ -437,7 +367,7 @@ async fn range(host: &Arc<Host>, q: &RangeQuery) -> Result<Range, RpcError> {
             }
         }
     }
-    let days = group(events, sums, off);
+    let days = group(events, off);
     let rows = projects
         .iter()
         .filter(|p| q.project_id == Some(p.id) || days.iter().any(|d| d.project_id == p.id))
@@ -516,17 +446,6 @@ fn load_note(c: &Connection, project: ProjectId) -> rusqlite::Result<Note> {
     Ok(checklist)
 }
 
-fn latest_summary(c: &Connection, project: ProjectId) -> rusqlite::Result<Option<Summary>> {
-    Ok(c.query_row(
-        "SELECT project_id, day, text, generated_at, basis_count, provider FROM timeline_summaries
-             WHERE project_id = ?1 ORDER BY day DESC LIMIT 1",
-        [project],
-        summary_from_row,
-    )
-    .optional()?
-    .flatten())
-}
-
 async fn resume(host: &Arc<Host>, project_id: ProjectId) -> Result<Resume, RpcError> {
     let running = host.sessions.running_ids();
     let h = host.clone();
@@ -555,7 +474,6 @@ async fn resume(host: &Arc<Host>, project_id: ProjectId) -> Result<Resume, RpcEr
             root_exists: project.root_exists,
             last,
             note: s.with(|c| load_note(c, project_id)).map_err(db_err)?,
-            summary: s.with(|c| latest_summary(c, project_id)).map_err(db_err)?,
             pins: crate::records::project_pins(s, project_id, 30)?,
         })
     })
@@ -640,22 +558,23 @@ mod tests {
     }
 
     #[test]
-    fn recorded_events_dedupe_and_summaries_attach() {
+    fn recorded_events_dedupe_and_retired_wiki_rows_stay_hidden() {
         let (store, p, _) = store_with_project();
         let day = NaiveDate::from_ymd_opt(2026, 11, 5).unwrap();
         let at = day_start(day, 0) + ChronoDuration::hours(12);
+        let request = Uuid::now_v7();
         let ev = NewEvent {
             project_id: p,
-            kind: EventKind::Wiki,
-            title: "위키 “로그인과 세션” 제안 도착".into(),
+            kind: EventKind::Collab,
+            title: "로그인 점검 · 맡김".into(),
             at,
             session_id: None,
-            link: Some(EventLink::Wiki { page: "login.md".into() }),
-            dedupe_key: Some("wiki:login:1".into()),
+            link: Some(EventLink::Collab { request, session_id: None }),
+            dedupe_key: Some(format!("collab:{request}")),
         };
         record_event(&store, &ev).unwrap();
-        record_event(&store, &NewEvent { title: "위키 “로그인과 세션” 제안 적용".into(), ..ev.clone() }).unwrap();
-        record_event(&store, &NewEvent { dedupe_key: None, kind: EventKind::Collab, title: "결과 도착".into(), ..ev })
+        record_event(&store, &NewEvent { title: "로그인 점검 · 응답 완료".into(), ..ev.clone() }).unwrap();
+        record_event(&store, &NewEvent { dedupe_key: None, kind: EventKind::File, title: "README.md".into(), link: None, ..ev })
             .unwrap();
         assert!(
             record_event(
@@ -672,41 +591,24 @@ mod tests {
             )
             .is_err()
         );
-        store_summary(
-            &store,
-            &Summary {
-                project_id: p,
-                day,
-                text: "만료 오류를 고쳤습니다.".into(),
-                generated_at: at,
-                basis_count: 7,
-                provider: None,
-            },
-        )
-        .unwrap();
+        // A row the removed wiki wrote into an older store.
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO timeline_events (id, project_id, kind, title, at, link, created_at)
+                     VALUES (?1, ?2, 'wiki', '위키 제안 적용', ?3, '{\"kind\":\"wiki\",\"page\":\"login.md\"}', ?3)",
+                    params![Uuid::now_v7(), p, ts_to_sql(&at)],
+                )
+            })
+            .unwrap();
         let d = observed_day(&store, p, day, 0).unwrap();
-        let wiki: Vec<&Event> = d.events.iter().filter(|e| e.kind == EventKind::Wiki).collect();
-        assert_eq!(wiki.len(), 1);
-        assert!(wiki[0].title.ends_with("적용"));
-        assert_eq!(wiki[0].link, Some(EventLink::Wiki { page: "login.md".into() }));
-        assert_eq!(d.events.iter().filter(|e| e.kind == EventKind::Collab).count(), 1);
-        assert_eq!(d.summary.as_ref().map(|s| s.basis_count), Some(7));
-        // A summary-only day still appears (with zero observed records).
-        let empty_day = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
-        store_summary(
-            &store,
-            &Summary {
-                project_id: p,
-                day: empty_day,
-                text: "x".into(),
-                generated_at: at,
-                basis_count: 0,
-                provider: None,
-            },
-        )
-        .unwrap();
-        let d3 = observed_day(&store, p, empty_day, 0).unwrap();
-        assert_eq!((d3.count, d3.summary.is_some()), (0, true));
+        let collab: Vec<&Event> = d.events.iter().filter(|e| e.kind == EventKind::Collab).collect();
+        assert_eq!(collab.len(), 1);
+        assert!(collab[0].title.ends_with("응답 완료"));
+        assert_eq!(collab[0].link, Some(EventLink::Collab { request, session_id: None }));
+        // Not shown, and not shown as a file change either.
+        assert_eq!(d.events.iter().filter(|e| e.kind == EventKind::File).count(), 1);
+        assert!(d.events.iter().all(|e| e.title != "위키 제안 적용"));
     }
 
     #[test]

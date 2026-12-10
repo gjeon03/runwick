@@ -1,6 +1,6 @@
 //! One look at this computer's host: a short connection with pipelined requests (the
-//! `menubar.enabled` preference, then the sessions, delegated requests and active automatic jobs
-//! the window's 전체 활동 is built from, and the project and workspace names), then closed. A connection kept open would queue every
+//! `menubar.enabled` preference, then the sessions and delegated requests the window's 전체 활동
+//! is built from, and the project and workspace names), then closed. A connection kept open would queue every
 //! event the host broadcasts; a fresh one every few seconds costs nothing.
 //! Never starts a host: when nothing answers, the host is gone.
 
@@ -8,7 +8,6 @@ use super::model::{self, Poll};
 use runwick_app::presence::{MENUBAR_ENABLED_KEY, menubar_enabled};
 use runwick_core::api::collab::{CollabList, RequestQuery};
 use runwick_core::api::host::{Hello, HostHello, KvGet, KvKey};
-use runwick_core::api::jobs::{JobQuery, JobsList};
 use runwick_core::api::projects::{ProjectsList, WorkspaceQuery, WorkspacesList};
 use runwick_core::api::sessions::{SessionQuery, SessionsList};
 use runwick_core::rpc::ResBody;
@@ -20,7 +19,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
-/// Request id of the handshake (the looks use 0..6).
+/// Request id of the handshake (the looks use 0..5).
 const HELLO_ID: u64 = u64::MAX;
 
 pub fn look() -> Poll {
@@ -43,7 +42,6 @@ fn exchange(mut s: UnixStream) -> Result<Option<model::Snapshot>, String> {
         request::<KvGet>(&KvKey { key: MENUBAR_ENABLED_KEY.into() }),
         request::<SessionsList>(&SessionQuery { include_hidden: true, ..Default::default() }),
         request::<CollabList>(&RequestQuery { activity: true, limit: 100, ..Default::default() }),
-        request::<JobsList>(&JobQuery { active_only: true, ..Default::default() }),
         request::<ProjectsList>(&()),
         request::<WorkspacesList>(&WorkspaceQuery { include_archived: true, ..Default::default() }),
     ];
@@ -67,7 +65,7 @@ fn exchange(mut s: UnixStream) -> Result<Option<model::Snapshot>, String> {
     }
     s.write_all(&out).map_err(|e| format!("보내기 실패: {e}"))?;
 
-    let mut answers: [Option<Value>; 6] = Default::default();
+    let mut answers: [Option<Value>; 5] = Default::default();
     let mut dec = Decoder::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -95,15 +93,14 @@ fn exchange(mut s: UnixStream) -> Result<Option<model::Snapshot>, String> {
         }
         dec.push(&buf[..n]);
     }
-    let [enabled, sessions, reqs, jobs, projects, workspaces] = answers.map(Option::unwrap_or_default);
+    let [enabled, sessions, reqs, projects, workspaces] = answers.map(Option::unwrap_or_default);
     if !menubar_enabled(decode::<KvGet>(enabled)?.as_ref()) {
         return Ok(None);
     }
     let sessions = decode::<SessionsList>(sessions)?;
     let reqs = decode::<CollabList>(reqs)?;
-    let jobs = decode::<JobsList>(jobs)?;
     let names = model::Names::new(&decode::<ProjectsList>(projects)?, &decode::<WorkspacesList>(workspaces)?);
-    Ok(Some(model::snapshot(&sessions, &reqs, &jobs, &names)))
+    Ok(Some(model::snapshot(&sessions, &reqs, &names)))
 }
 
 fn request<M: Method>(params: &M::Params) -> (&'static str, Result<Value, String>) {

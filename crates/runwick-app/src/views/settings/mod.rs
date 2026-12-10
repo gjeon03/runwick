@@ -1,7 +1,6 @@
 //! Settings section bodies (S13/S14). The page frame and nav live in `shell::settings_page`.
 //! Each section is owned by one feature track in its own file.
 
-pub mod automation;
 pub mod backup;
 pub mod collab;
 pub mod devices;
@@ -22,7 +21,6 @@ pub struct State {
     pub mcp: mcp::State,
     pub collab: collab::State,
     pub roles: roles::State,
-    pub automation: automation::State,
     pub devices: devices::State,
     pub backup: backup::State,
 }
@@ -36,7 +34,6 @@ pub fn show_section(app: &mut App, ui: &mut egui::Ui, section: SettingsSection) 
         SettingsSection::Mcp => mcp::show(app, ui),
         SettingsSection::Collab => collab::show(app, ui),
         SettingsSection::Roles => roles::show(app, ui),
-        SettingsSection::Automation => automation::show(app, ui),
         SettingsSection::Devices => devices::show(app, ui),
         SettingsSection::Backup => backup::show(app, ui),
     }

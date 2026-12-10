@@ -93,8 +93,6 @@ pub fn build() -> Router {
     crate::records::register(&mut r);
     crate::timeline::register(&mut r);
     crate::notes::register(&mut r);
-    crate::wiki::register(&mut r);
-    crate::jobs::register(&mut r);
     crate::collab::register(&mut r);
     crate::worktree::register(&mut r);
     crate::env::register(&mut r);
@@ -112,7 +110,7 @@ pub fn build() -> Router {
 mod window_tests {
     use super::*;
     use runwick_core::api::{
-        collab::*, env::*, files::*, host::*, jobs::*, notes::*, prefs::*, projects::*, sessions::*, sync::*, wiki::*,
+        collab::*, env::*, files::*, host::*, notes::*, prefs::*, projects::*, sessions::*, sync::*,
     };
 
     #[test]
@@ -165,8 +163,6 @@ mod window_tests {
             NotesCreate::NAME,
             NotesUpdate::NAME,
             NotesDelete::NAME,
-            WikiSave::NAME,
-            JobsList::NAME,
             KvGet::NAME,
             KvPut::NAME,
             "devices.list",

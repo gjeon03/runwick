@@ -74,13 +74,6 @@ pub fn look(app: &App, tab: &Tab, sessions: &HashMap<uuid::Uuid, SessionInfo>) -
             let mark = Mark::Icon(crate::views::files::file_icon(path, false, false));
             TabLook { title: name, mark, dot, tip: path.clone() }
         }
-        TabKind::Wiki { page, .. } => {
-            // The open page's title (and its draft state) as the wiki view knows it.
-            let (t, dot) = crate::views::wiki::tab_look(app, tab.id)
-                .unwrap_or_else(|| (page.as_ref().map_or_else(|| "위키".into(), |p| format!("위키: {p}")), None));
-            TabLook { tip: t.clone(), title: t, mark: Mark::Icon(icons::BOOK_OPEN), dot }
-        }
-        TabKind::WikiGraph { .. } => simple("위키 관계 그래프", icons::WAYPOINTS),
         TabKind::Timeline { .. } => simple("타임라인", icons::CHART_GANTT),
         TabKind::History => simple(&crate::views::history::tab_title(app), icons::HISTORY),
         TabKind::Pin { .. } => simple("핀", icons::PIN),

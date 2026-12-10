@@ -1,5 +1,5 @@
 //! `conflicts/<id>.json`: a record changed on two computers where one side's content was not
-//! kept (an older field value, the other wiki text). The computer that found it writes the file;
+//! kept (an older field value). The computer that found it writes the file;
 //! every computer imports it, shows it under "겹친 변경" with the content that was not kept, and
 //! can put that content back as a new edit. Nothing is lost silently.
 //!
@@ -62,6 +62,12 @@ fn kind_from(s: &str) -> Option<SyncKind> {
     serde_json::from_value(Value::String(s.to_string())).ok()
 }
 
+/// A conflict an older version recorded about content of a removed feature (a wiki page, a
+/// timeline day summary): there is nothing here to show or put back.
+fn retired(kind: &str, path: &str) -> bool {
+    kind == "wiki" || (kind == "timeline" && super::timeline::memo_project(path).is_none())
+}
+
 /// The variable a conflict of the environment is about (`settings/env.json#KEY`).
 fn env_key(path: &str) -> Option<&str> {
     path.strip_prefix(super::env::PATH)?.strip_prefix('#')
@@ -81,11 +87,6 @@ pub fn check(kind: SyncKind, path: &str, title: &str, lost: &str) -> Result<(), 
                 .and_then(|v| v.get("key").and_then(Value::as_str).map(str::to_string));
             if key != title || named.as_deref() != Some(key) || key_problem(key).is_some() {
                 return bad("변수 이름이 서로 달라요");
-            }
-        }
-        SyncKind::Wiki => {
-            if super::wiki::parse_path(path).is_none() {
-                return bad("위키 문서 경로가 아니에요");
             }
         }
         SyncKind::Notes => {
@@ -233,10 +234,13 @@ pub fn apply(
     if host == cx.device.host_id {
         return Ok(None);
     }
-    let kind = kind_from(&str_field(v, "kind")?).ok_or("알 수 없는 기록 종류예요")?;
+    let (kind, path) = (str_field(v, "kind")?, str_field(v, "path")?);
+    if retired(&kind, &path) {
+        return Ok(None);
+    }
+    let kind = kind_from(&kind).ok_or("알 수 없는 기록 종류예요")?;
     let id = super::uuid_field(v, "id")?;
     let title = str_field(v, "title")?;
-    let path = str_field(v, "path")?;
     let lost = str_field(v, "lost")?;
     check(kind, &path, &title, &lost)?;
     let lost_host = opt_uuid(v, "lost_host");
@@ -269,9 +273,6 @@ pub fn apply(
 
 /// A file's content and a conflict's recorded content are the same record.
 fn same_content(kind: SyncKind, file: &[u8], lost: &str) -> bool {
-    if kind == SyncKind::Wiki {
-        return file == lost.as_bytes();
-    }
     match (super::super::format::parse(file), serde_json::from_str::<Value>(lost).ok()) {
         (Some(a), Some(b)) if kind == SyncKind::Timeline && b.get("items").is_some() && b.get("memo").is_none() => {
             super::timeline::checklist_only(&a) == b
@@ -350,10 +351,13 @@ pub fn settle(cx: &Cx, c: &Connection, id: Uuid, how: &str) -> rusqlite::Result<
 }
 
 fn item(r: &Row, names: &Names, me: Uuid) -> rusqlite::Result<Option<SyncConflictItem>> {
-    let Some(kind) = kind_from(&r.get::<_, String>("kind")?) else {
+    let (kind, path): (String, String) = (r.get("kind")?, r.get("path")?);
+    if retired(&kind, &path) {
+        return Ok(None);
+    }
+    let Some(kind) = kind_from(&kind) else {
         return Ok(None);
     };
-    let path: String = r.get("path")?;
     let lost: String = r.get("lost")?;
     let finder: Uuid = r.get("host_id")?;
     let lost_host: Option<Uuid> = r.get("lost_host")?;
@@ -372,10 +376,10 @@ fn item(r: &Row, names: &Names, me: Uuid) -> rusqlite::Result<Option<SyncConflic
     } else {
         names.label(lost_host, &lost_device)
     };
-    let (project_id, slug) = match super::wiki::parse_path(&path) {
-        Some((p, s)) if kind == SyncKind::Wiki => (Some(p), Some(s)),
-        _ if kind == SyncKind::Notes => (super::notes::parse_path(&path).and_then(|(project, _)| project), None),
-        _ => (super::uuid_at(&path, 1).filter(|_| kind == SyncKind::Timeline), None),
+    let project_id = match kind {
+        SyncKind::Notes => super::notes::parse_path(&path).and_then(|(project, _)| project),
+        SyncKind::Timeline => super::uuid_at(&path, 1),
+        _ => None,
     };
     Ok(Some(SyncConflictItem {
         id: r.get("id")?,
@@ -390,7 +394,6 @@ fn item(r: &Row, names: &Names, me: Uuid) -> rusqlite::Result<Option<SyncConflic
         lost_text: describe(kind, &lost),
         can_restore: kind != SyncKind::Prefs,
         project_id,
-        slug,
     }))
 }
 
@@ -437,13 +440,6 @@ pub fn restore(cx: &Cx, id: Uuid) -> Result<SyncKind, RpcError> {
             let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
             super::env::stage_restored(cx, &stored.title, &text("value"), &text("description"), &stored.lost_device)?;
         }
-        SyncKind::Wiki => {
-            let now = super::wiki::current(cx, &stored.path)?;
-            super::wiki::restore(cx, &stored.path, &stored.lost)?;
-            if let Some(text) = now.filter(|t| *t != stored.lost) {
-                cx.store.tx(|c| record(cx, c, &replaced(text), &stored.kept)).map_err(db_err)?;
-            }
-        }
         kind if super::is_shared_json(kind) && kind != SyncKind::Prefs => {
             let mut v = parse()?;
             // A new edit: it must win over what is there now.
@@ -451,12 +447,10 @@ pub fn restore(cx: &Cx, id: Uuid) -> Result<SyncKind, RpcError> {
             if kind == SyncKind::Projects {
                 super::projects::stamp_restored(&mut v, &now);
             }
-            if let Some(o) = v.as_object_mut() {
-                for k in ["updated_at", "generated_at"] {
-                    if o.contains_key(k) {
-                        o.insert(k.into(), Value::String(now.clone()));
-                    }
-                }
+            if let Some(o) = v.as_object_mut()
+                && o.contains_key("updated_at")
+            {
+                o.insert("updated_at".into(), Value::String(now.clone()));
             }
             cx.store
                 .tx(|c| {
@@ -511,7 +505,6 @@ fn same_record(a: &Value, b: &Value) -> bool {
         let mut v = v.clone();
         if let Some(o) = v.as_object_mut() {
             o.remove("updated_at");
-            o.remove("generated_at");
         }
         v
     };
@@ -552,7 +545,6 @@ pub fn describe(kind: SyncKind, lost: &str) -> String {
                 .unwrap_or_default();
             std::iter::once(s("memo")).chain(items).collect()
         }
-        SyncKind::Timeline => vec![s("text")],
         SyncKind::Env => vec![format!("{} = {}", s("key"), s("value")), s("description")],
         SyncKind::Projects => vec![format!("이름: {}", s("name"))],
         _ => vec![super::super::format::canonical(&v)],

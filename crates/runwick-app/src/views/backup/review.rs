@@ -7,8 +7,6 @@ use super::status_line;
 use crate::App;
 use crate::client::HostKey;
 use crate::icons;
-use crate::shell::actions;
-use crate::state::TabKind;
 use crate::theme::{self, Tone, c, font, icon, medium, mono, ty};
 use crate::views::history::fmt;
 use egui::{CornerRadius, RichText};
@@ -162,11 +160,6 @@ fn conflicts(app: &mut App, ui: &mut egui::Ui) {
                     let label = if item.kind == SyncKind::Env { "검토 목록에 올리기" } else { "이 내용으로 되돌리기" };
                     if item.can_restore && fmt::small_button(ui, label).clicked() {
                         restore(app, item.id, item.kind);
-                    }
-                    if let (Some(project), Some(slug)) = (item.project_id, item.slug.clone())
-                        && fmt::small_button(ui, "문서와 이전 버전 보기").clicked()
-                    {
-                        actions::open_center_tab(app, TabKind::Wiki { project, page: Some(slug) });
                     }
                     if fmt::quiet_link(ui, "닫기").on_hover_text("모든 컴퓨터의 목록에서 지워요. 기록은 그대로예요").clicked() {
                         app.hub.send::<SyncConflictDismiss>(HOST, ConflictRef { id: item.id });

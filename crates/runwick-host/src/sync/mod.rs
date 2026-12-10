@@ -113,7 +113,6 @@ const DATA_TOPICS: &[&str] = &[
     topic::SESSIONS,
     topic::MESSAGES,
     topic::PINS,
-    topic::WIKI,
     topic::TIMELINE,
     topic::ENV,
     topic::SETTINGS,
@@ -180,9 +179,8 @@ fn run_engine(host: &Host, svc: &Service, deadline: Option<std::time::Instant>) 
         Err(e) => return Err(fail(&mut last, None, e)),
     };
     let home = paths::home();
-    let wiki_root = paths::wiki_dir();
     let device = device(host);
-    let cx = Cx { store, home: &home, wiki_root: &wiki_root, env: crate::env::service(), device: &device };
+    let cx = Cx { store, home: &home, env: crate::env::service(), device: &device };
     let wc = WorkingCopy { dir: paths::sync_dir(), branch: cfg.repo.branch.clone() };
     if !wc.dir.join(".git").exists() {
         let e = GitError::other("동기화용 복사본이 없어요. 연결을 끊고 저장소를 다시 연결해 주세요");
@@ -310,15 +308,8 @@ pub fn register(r: &mut Router) {
     });
     r.add::<SyncConflictDismiss, _, _>(|ctx: Ctx, p: ConflictRef| async move {
         let home = paths::home();
-        let wiki_root = paths::wiki_dir();
         let device = device(&ctx.host);
-        let cx = Cx {
-            store: &ctx.host.store,
-            home: &home,
-            wiki_root: &wiki_root,
-            env: crate::env::service(),
-            device: &device,
-        };
+        let cx = Cx { store: &ctx.host.store, home: &home, env: crate::env::service(), device: &device };
         ctx.host.store.with(|c| kinds::conflicts::settle(&cx, c, p.id, "dismissed")).map_err(db_err)?;
         ctx.host.bus.changed(&[topic::SYNC]);
         Ok(())
@@ -348,9 +339,8 @@ pub fn register(r: &mut Router) {
 /// Put back content a conflict did not keep (see `kinds::conflicts::restore`).
 fn restore_conflict(host: &Host, id: Uuid) -> Result<Vec<&'static str>, RpcError> {
     let home = paths::home();
-    let wiki_root = paths::wiki_dir();
     let device = device(host);
-    let cx = Cx { store: &host.store, home: &home, wiki_root: &wiki_root, env: crate::env::service(), device: &device };
+    let cx = Cx { store: &host.store, home: &home, env: crate::env::service(), device: &device };
     let kind = kinds::conflicts::restore(&cx, id)?;
     let mut topics = vec![topic::SYNC];
     topics.extend_from_slice(import::topics_of(kind));

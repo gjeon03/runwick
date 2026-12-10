@@ -77,7 +77,6 @@ pub fn on_exit(app: &mut App) {
     crate::views::history::commit_title(app);
     layout::flush(app);
     crate::views::docs::save_drafts(app);
-    crate::views::wiki::save_drafts(app);
     crate::presence::on_window_closed(app);
 }
 

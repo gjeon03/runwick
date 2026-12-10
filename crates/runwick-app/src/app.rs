@@ -14,7 +14,6 @@ pub struct Features {
     pub files: views::files::State,
     pub docs: views::docs::State,
     pub history: views::history::State,
-    pub wiki: views::wiki::State,
     pub timeline: views::timeline::State,
     pub settings: views::settings::State,
     pub collab: views::collab::State,

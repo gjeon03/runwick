@@ -102,7 +102,7 @@ pub fn open_session(app: &mut App, project: ProjectId, ws: WsKey, session: Sessi
     }
 }
 
-/// Open a document-like tab (wiki, timeline, history) in the selected workspace.
+/// Open a document-like tab (timeline, history) in the selected workspace.
 pub fn open_center_tab(app: &mut App, kind: TabKind) {
     match app.ui.selected_ws {
         Some(ws) => {

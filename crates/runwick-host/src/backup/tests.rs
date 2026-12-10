@@ -4,9 +4,7 @@
 use super::archive::{self, Source};
 use super::restore;
 use crate::store::{Store, ts_to_sql};
-use crate::wiki::ops;
 use runwick_core::api::sync::SyncKind;
-use runwick_core::api::wiki::{Author, PageStatus, SavedBy};
 use rusqlite::params;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -22,7 +20,7 @@ impl Live {
     fn new() -> Live {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
-        std::fs::create_dir_all(home.join("wiki")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
         let store = Store::open(&home.join("runwick.db")).unwrap();
         let code = tmp.path().join("code");
         std::fs::create_dir_all(&code).unwrap();
@@ -30,34 +28,8 @@ impl Live {
         Live { _tmp: tmp, home, store, project }
     }
 
-    fn wiki(&self) -> PathBuf {
-        self.home.join("wiki")
-    }
-
     fn src(&self) -> Source<'_> {
         Source { home: &self.home, host_id: Uuid::nil(), device: "MacBook Pro", signer: None }
-    }
-
-    fn page(&self, title: &str, body: &str) -> String {
-        ops::create(
-            &self.store,
-            &self.wiki(),
-            ops::NewPage {
-                project_id: self.project,
-                title: title.into(),
-                body: body.into(),
-                tags: Vec::new(),
-                sources: Vec::new(),
-                created_by: Author::User,
-                status: PageStatus::Reviewed,
-                saved_by: SavedBy::User,
-                note: None,
-                slug: None,
-            },
-        )
-        .unwrap()
-        .summary
-        .slug
     }
 
     fn message(&self, text: &str) {
@@ -122,7 +94,6 @@ fn handoff_links_survive_a_backup_snapshot_and_restore_open() {
 #[test]
 fn a_backup_is_made_while_the_store_is_open_and_verifies() {
     let live = Live::new();
-    live.page("배포 절차", "# 배포 절차\n\n1. 빌드\n");
     live.message("결제 오류를 고쳤어요");
     live.store
         .with(|c| {
@@ -133,7 +104,8 @@ fn a_backup_is_made_while_the_store_is_open_and_verifies() {
     let (path, side) = archive::create(&live.src(), &dir, None).unwrap();
     assert!(archive::is_archive(&path.file_name().unwrap().to_string_lossy()));
     assert_eq!(side.manifest.counts.iter().find(|c| c.kind == SyncKind::Messages).unwrap().count, 1);
-    assert!(side.manifest.files.iter().any(|f| f.path.starts_with("wiki/") && f.path.ends_with(".md")));
+    let files: Vec<&str> = side.manifest.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(files, ["runwick.db"]);
     // No leftovers next to the archive.
     let names: Vec<String> =
         std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
@@ -152,7 +124,7 @@ fn a_backup_is_made_while_the_store_is_open_and_verifies() {
 #[test]
 fn runtime_files_logs_screens_and_the_sync_copy_never_enter_an_archive() {
     let live = Live::new();
-    live.page("메모", "# 메모\n");
+    live.message("메모");
     for f in [
         "gui.lock",
         "menubar.lock",
@@ -174,7 +146,7 @@ fn runtime_files_logs_screens_and_the_sync_copy_never_enter_an_archive() {
     }
     let (path, side) = archive::create(&live.src(), &live.home.join("backups"), None).unwrap();
     for f in &side.manifest.files {
-        assert!(f.path == "runwick.db" || f.path.starts_with("wiki/"), "unexpected file in a backup: {}", f.path);
+        assert!(f.path == "runwick.db", "unexpected file in a backup: {}", f.path);
     }
     let check = live.home.join("check");
     archive::verify(&path, &check).unwrap();
@@ -183,13 +155,13 @@ fn runtime_files_logs_screens_and_the_sync_copy_never_enter_an_archive() {
         names.push(e.file_name().to_string_lossy().to_string());
     }
     names.sort();
-    assert_eq!(names, ["manifest.json", "runwick.db", "wiki"]);
+    assert_eq!(names, ["manifest.json", "runwick.db"]);
 }
 
 #[test]
 fn tampering_is_detected() {
     let live = Live::new();
-    let slug = live.page("메모", "# 메모\n\n원래 내용\n");
+    live.message("원래 내용");
     let dir = live.home.join("backups");
     let (path, _) = archive::create(&live.src(), &dir, None).unwrap();
 
@@ -208,21 +180,16 @@ fn tampering_is_detected() {
     std::fs::create_dir_all(&x).unwrap();
     let st = std::process::Command::new("tar").arg("-xzf").arg(&path).arg("-C").arg(&x).status().unwrap();
     assert!(st.success());
-    let page = x.join("wiki").join(live.project.to_string()).join(format!("{slug}.md"));
-    let text = std::fs::read_to_string(&page).unwrap().replace("원래 내용", "몰래 바꾼 내용");
-    std::fs::write(&page, text).unwrap();
+    tamper(&x.join("runwick.db"));
     std::fs::remove_file(archive::sidecar_path(&path)).unwrap();
-    let st = std::process::Command::new("tar")
-        .arg("-czf")
-        .arg(&path)
-        .arg("-C")
-        .arg(&x)
-        .args(["manifest.json", "runwick.db", "wiki"])
-        .status()
-        .unwrap();
-    assert!(st.success());
+    tar(&["-czf"], &path, &x, &["manifest.json", "runwick.db"]);
     let problems = archive::verify(&path, &live.home.join("v2")).unwrap_err();
-    assert!(problems.iter().any(|p| p.contains(&slug) && p.contains("바뀌었어요")), "{problems:?}");
+    assert!(problems.iter().any(|p| p.contains("runwick.db") && p.contains("바뀌었어요")), "{problems:?}");
+}
+
+/// Change a record in an unpacked record store, as someone editing a backup would.
+fn tamper(db: &Path) {
+    rusqlite::Connection::open(db).unwrap().execute("UPDATE projects SET name = '몰래 바꾼 이름'", []).unwrap();
 }
 
 fn tar(args: &[&str], archive: &Path, dir: &Path, names: &[&str]) {
@@ -234,26 +201,26 @@ fn tar(args: &[&str], archive: &Path, dir: &Path, names: &[&str]) {
 fn a_swapped_archive_with_recomputed_hashes_fails_the_signature() {
     use super::sign::{Check, Signer};
     let live = Live::new();
-    let slug = live.page("메모", "# 메모\n\n원래 내용\n");
+    live.message("원래 내용");
     let me = Signer::from_key(vec![3; 32]);
     let src = Source { signer: Some(&me), ..live.src() };
     let (path, side) = archive::create(&src, &live.home.join("backups"), None).unwrap();
     assert!(side.signature.is_some());
     assert_eq!(archive::signature(&path, Ok(Some(&me))), Check::Valid);
 
-    // Someone rebuilds the archive with a changed page and recomputes every hash.
+    // Someone rebuilds the archive with changed records and recomputes every hash.
     let x = live.home.join("x");
     std::fs::create_dir_all(&x).unwrap();
     tar(&["-xzf"], &path, &x, &[]);
-    let rel = format!("wiki/{}/{slug}.md", live.project);
-    std::fs::write(x.join(&rel), "# 메모\n\n몰래 바꾼 내용\n").unwrap();
+    let rel = "runwick.db";
+    tamper(&x.join(rel));
     let mut manifest: archive::Manifest =
         serde_json::from_slice(&std::fs::read(x.join("manifest.json")).unwrap()).unwrap();
     let entry = manifest.files.iter_mut().find(|f| f.path == rel).unwrap();
-    entry.bytes = std::fs::metadata(x.join(&rel)).unwrap().len();
-    entry.sha256 = archive::sha256_file(&x.join(&rel)).unwrap();
+    entry.bytes = std::fs::metadata(x.join(rel)).unwrap().len();
+    entry.sha256 = archive::sha256_file(&x.join(rel)).unwrap();
     std::fs::write(x.join("manifest.json"), serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
-    tar(&["-czf"], &path, &x, &["manifest.json", "runwick.db", "wiki"]);
+    tar(&["-czf"], &path, &x, &["manifest.json", "runwick.db"]);
     let forged = archive::Sidecar {
         manifest,
         archive_sha256: archive::sha256_file(&path).unwrap(),
@@ -283,7 +250,7 @@ fn backup_files_and_unpacked_copies_are_readable_only_by_this_user() {
     use std::os::unix::fs::PermissionsExt;
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     let live = Live::new();
-    live.page("메모", "# 메모\n");
+    live.message("메모");
     // A folder made for the backup.
     let made = live.home.join("chosen").join("backups");
     let (path, _) = archive::create(&live.src(), &made, None).unwrap();
@@ -309,7 +276,6 @@ fn backup_files_and_unpacked_copies_are_readable_only_by_this_user() {
 #[test]
 fn restore_replaces_the_data_and_rebuilds_the_index() {
     let live = Live::new();
-    let slug = live.page("배포 절차", "# 배포 절차\n\n백업 때 내용\n");
     live.message("백업 때 있던 대화");
     let dir = live.home.join("backups");
     let (path, _) = archive::create(&live.src(), &dir, None).unwrap();
@@ -325,17 +291,14 @@ fn restore_replaces_the_data_and_rebuilds_the_index() {
 
     // Changes after the backup.
     live.message("백업 뒤의 대화");
-    live.page("나중 문서", "# 나중\n");
     assert_eq!(live.count("SELECT COUNT(*) FROM messages"), 2);
 
     let unpacked = live.home.join("restore").join("p");
     archive::verify(&path, &unpacked).unwrap();
-    restore::activate(&live.store, &live.wiki(), &unpacked).unwrap();
+    restore::activate(&live.store, &unpacked).unwrap();
     assert_eq!(live.count("SELECT COUNT(*) FROM messages"), 1);
-    assert_eq!(live.count("SELECT COUNT(*) FROM wiki_pages WHERE deleted = 0"), 1);
     assert_eq!(search(&live.store, "백업 때 있던"), 1);
     assert_eq!(search(&live.store, "백업 뒤의"), 0);
-    assert!(ops::get(&live.store, &live.wiki(), live.project, &slug).unwrap().body.contains("백업 때 내용"));
     // Identity is kept; the sync merge base is dropped so the next sync is a union.
     assert_eq!(live.count("SELECT COUNT(*) FROM kv WHERE key = 'host.id' AND value = '\"this-host\"'"), 1);
     assert_eq!(live.count("SELECT COUNT(*) FROM kv WHERE key = 'sync.base'"), 0);
@@ -361,7 +324,7 @@ fn backup_restores_project_group_order_membership_and_collapse() {
     delete_group(&live.store, group.id).unwrap();
     let unpacked = live.home.join("restore-groups");
     archive::verify(&path, &unpacked).unwrap();
-    restore::activate(&live.store, &live.wiki(), &unpacked).unwrap();
+    restore::activate(&live.store, &unpacked).unwrap();
     assert_eq!(list_groups(&live.store).unwrap(), before_groups);
     let project = get_project(&live.store, live.project).unwrap();
     assert_eq!(project.group_id, before_project.group_id);
@@ -372,7 +335,6 @@ fn backup_restores_project_group_order_membership_and_collapse() {
 fn a_failed_restore_keeps_the_current_data() {
     let live = Live::new();
     live.message("지금 데이터");
-    let slug = live.page("지금 문서", "# 지금\n");
     let (path, _) = archive::create(&live.src(), &live.home.join("backups"), None).unwrap();
     let unpacked = live.home.join("restore").join("p");
     archive::verify(&path, &unpacked).unwrap();
@@ -381,11 +343,10 @@ fn a_failed_restore_keeps_the_current_data() {
         .unwrap()
         .execute("INSERT INTO schema_migrations (name, applied_at) VALUES ('9999_future', 'x')", [])
         .unwrap();
-    assert!(restore::activate(&live.store, &live.wiki(), &unpacked).is_err());
+    assert!(restore::activate(&live.store, &unpacked).is_err());
     assert_eq!(live.count("SELECT COUNT(*) FROM messages"), 1);
-    assert!(ops::get(&live.store, &live.wiki(), live.project, &slug).is_ok());
 
-    // Rows the live schema rejects: the transaction rolls back and the wiki folder comes back.
+    // Rows the live schema rejects: the transaction rolls back.
     let unpacked = live.home.join("restore").join("q");
     archive::verify(&path, &unpacked).unwrap();
     rusqlite::Connection::open(unpacked.join("runwick.db"))
@@ -394,48 +355,61 @@ fn a_failed_restore_keeps_the_current_data() {
             "PRAGMA foreign_keys = OFF; UPDATE sessions SET project_id = x'00000000000000000000000000000001';",
         )
         .unwrap();
-    let err = restore::activate(&live.store, &live.wiki(), &unpacked).unwrap_err();
+    let err = restore::activate(&live.store, &unpacked).unwrap_err();
     assert!(err.contains("지금 데이터를 그대로"), "{err}");
     assert_eq!(live.count("SELECT COUNT(*) FROM messages"), 1);
     assert_eq!(search(&live.store, "지금 데이터"), 1);
-    assert!(Path::new(&live.wiki()).join(live.project.to_string()).join(format!("{slug}.md")).is_file());
 }
 
 #[test]
-fn a_crafted_page_name_or_link_in_a_backup_is_refused() {
+fn a_link_inside_a_backup_is_refused() {
     let live = Live::new();
-    live.page("메모", "# 메모\n");
+    live.message("메모");
     let (path, _) = archive::create(&live.src(), &live.home.join("backups"), None).unwrap();
-    // A page name that would leave the wiki folder, planted in the backup's records.
-    let unpacked = live.home.join("restore").join("p");
-    archive::verify(&path, &unpacked).unwrap();
-    rusqlite::Connection::open(unpacked.join("runwick.db"))
-        .unwrap()
-        .execute("UPDATE wiki_pages SET slug = '../../../escape'", [])
-        .unwrap();
-    let err = restore::activate(&live.store, &live.wiki(), &unpacked).unwrap_err();
-    assert!(err.contains("위키 문서 이름"), "{err}");
-    assert!(!live.home.join("escape.md").exists() && !live.home.parent().unwrap().join("escape.md").exists());
-    assert_eq!(live.count("SELECT COUNT(*) FROM wiki_pages WHERE deleted = 0"), 1);
-
     // A link inside an archive (whatever the manifest says) fails verification.
     let x = live.home.join("x");
     std::fs::create_dir_all(&x).unwrap();
-    let st = std::process::Command::new("tar").arg("-xzf").arg(&path).arg("-C").arg(&x).status().unwrap();
-    assert!(st.success());
-    std::os::unix::fs::symlink("/etc/hosts", x.join("wiki").join("link.md")).unwrap();
+    tar(&["-xzf"], &path, &x, &[]);
+    std::os::unix::fs::symlink("/etc/hosts", x.join("link.md")).unwrap();
     std::fs::remove_file(archive::sidecar_path(&path)).unwrap();
-    let st = std::process::Command::new("tar")
-        .arg("-czf")
-        .arg(&path)
-        .arg("-C")
-        .arg(&x)
-        .args(["manifest.json", "runwick.db", "wiki"])
-        .status()
-        .unwrap();
-    assert!(st.success());
+    tar(&["-czf"], &path, &x, &["manifest.json", "runwick.db", "link.md"]);
     let problems = archive::verify(&path, &live.home.join("v")).unwrap_err();
     assert!(problems.iter().any(|p| p.contains("링크")), "{problems:?}");
+}
+
+#[test]
+fn an_archive_from_before_the_wiki_was_removed_still_verifies_and_restores() {
+    let live = Live::new();
+    live.message("예전 백업의 대화");
+    let (path, _) = archive::create(&live.src(), &live.home.join("backups"), None).unwrap();
+    // Rebuild it the way older versions wrote archives: a `wiki` folder and a wiki count.
+    let x = live.home.join("x");
+    std::fs::create_dir_all(&x).unwrap();
+    tar(&["-xzf"], &path, &x, &[]);
+    let rel = format!("wiki/{}/배포-절차.md", live.project);
+    std::fs::create_dir_all(x.join(&rel).parent().unwrap()).unwrap();
+    std::fs::write(x.join(&rel), "# 배포 절차\n").unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(x.join("manifest.json")).unwrap()).unwrap();
+    manifest["files"].as_array_mut().unwrap().push(serde_json::json!({
+        "path": rel,
+        "bytes": std::fs::metadata(x.join(&rel)).unwrap().len(),
+        "sha256": archive::sha256_file(&x.join(&rel)).unwrap(),
+    }));
+    manifest["counts"].as_array_mut().unwrap().push(serde_json::json!({ "kind": "wiki", "count": 1 }));
+    std::fs::write(x.join("manifest.json"), serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+    std::fs::remove_file(archive::sidecar_path(&path)).unwrap();
+    tar(&["-czf"], &path, &x, &["manifest.json", "runwick.db", "wiki"]);
+
+    assert!(archive::read_manifest(&path).is_some());
+    let unpacked = live.home.join("restore").join("old");
+    let read = archive::verify(&path, &unpacked).unwrap();
+    assert_eq!(read.counts.iter().find(|k| k.kind == SyncKind::Messages).unwrap().count, 1);
+    live.message("백업 뒤의 대화");
+    restore::activate(&live.store, &unpacked).unwrap();
+    assert_eq!(search(&live.store, "예전 백업의"), 1);
+    assert_eq!(search(&live.store, "백업 뒤의"), 0);
+    assert!(!live.home.join("wiki").exists(), "the wiki folder is not restored");
 }
 
 #[test]
@@ -457,7 +431,7 @@ fn a_restore_keeps_this_computers_editor_command_and_marks_the_next_sync() {
     set("\"code\"");
     let unpacked = live.home.join("restore").join("p");
     archive::verify(&path, &unpacked).unwrap();
-    restore::activate(&live.store, &live.wiki(), &unpacked).unwrap();
+    restore::activate(&live.store, &unpacked).unwrap();
     assert_eq!(live.count("SELECT COUNT(*) FROM kv WHERE key = 'files.editor' AND value = '\"code\"'"), 1);
     assert!(crate::sync::state::restored(&live.store));
 }
@@ -497,7 +471,7 @@ fn a_restore_keeps_this_computers_variables_devices_and_folders() {
         .unwrap();
     let unpacked = live.home.join("restore").join("p");
     archive::verify(&path, &unpacked).unwrap();
-    restore::activate(&live.store, &live.wiki(), &unpacked).unwrap();
+    restore::activate(&live.store, &unpacked).unwrap();
     assert_eq!(live.count("SELECT COUNT(*) FROM env_vars WHERE value = 'https://now.example'"), 1);
     assert_eq!(live.count("SELECT COUNT(*) FROM devices"), 1);
     let root: String = live
@@ -540,7 +514,7 @@ fn notes_survive_backup_and_restore() {
     )
     .unwrap();
     notes::delete(&live.store, project.id).unwrap();
-    restore::activate(&live.store, &live.wiki(), &unpacked).unwrap();
+    restore::activate(&live.store, &unpacked).unwrap();
     assert_eq!(notes::list(&live.store, Some(live.project)).unwrap(), vec![project]);
     assert_eq!(notes::list(&live.store, None).unwrap(), vec![global]);
     assert!(live.store.with(|c| notes::deletion(c, deleted.id)).unwrap().is_some());

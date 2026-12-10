@@ -107,7 +107,6 @@ pub fn info(host: &Host) -> StorageInfo {
         device_name: host.info.device_name.clone(),
         home: paths::display_path(&home),
         db_bytes: db,
-        wiki_bytes: size_of(&paths::wiki_dir()),
         screens_bytes: size_of(&home.join("screens")),
         sync_bytes: size_of(&paths::sync_dir()),
         backups_bytes: dirs(host).iter().map(|d| size_of(d)).sum(),
@@ -213,9 +212,6 @@ pub fn create(host: &Host, dir: Option<&str>, reason: Option<&str>) -> Result<Ba
         None => paths::backups_dir(),
     };
     let home = paths::home();
-    let wiki_root = paths::wiki_dir();
-    // Pages edited outside Runwick become versions first, so the snapshot has them.
-    crate::wiki::ops::refresh(&host.store, &wiki_root, None)?;
     // A backup matters more than its signature: without the key it is made unsigned.
     let signer =
         sign::signer(true).inspect_err(|e| tracing::warn!(error = %e, "backup signing key unavailable")).ok().flatten();
@@ -406,7 +402,7 @@ pub fn activate(host: &Arc<Host>, a: &ActivateRestore) -> Result<RestoreDone, Rp
     // Keep the current data as a dated backup first; without it nothing is replaced.
     let kept = create(host, None, Some("before_restore"))
         .map_err(|e| RpcError::internal(format!("지금 데이터를 보관하지 못해서 복구하지 않았어요: {}", e.message)))?;
-    restore::activate(&host.store, &paths::wiki_dir(), &dir).map_err(RpcError::internal)?;
+    restore::activate(&host.store, &dir).map_err(RpcError::internal)?;
     discard(a.id);
     tracing::info!("backup restored; restarting the host to load it");
     // Restart so every feature reloads from the restored records (no run is alive).

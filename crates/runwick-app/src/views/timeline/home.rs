@@ -1,7 +1,7 @@
-//! All projects: a week grid (project × weekday, observed record counts, AI summary dot) and
-//! the chosen day's cards.
+//! All projects: a week grid (project × weekday, observed record counts) and the chosen day's
+//! cards.
 
-use super::{event_row, fmt, kind_chips, retarget, summary_box, summary_switch};
+use super::{event_row, fmt, kind_chips, retarget};
 use crate::App;
 use crate::client::HostKey;
 use crate::icons;
@@ -9,7 +9,6 @@ use crate::state::TabId;
 use crate::theme::{self, Seg, c, font, medium, mono, semibold, ty};
 use chrono::{Datelike, Duration, NaiveDate};
 use egui::{Align2, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use runwick_core::api::jobs::AutomationList;
 use runwick_core::api::timeline::{ProjectDay, Range, RangeQuery, TimelineRange};
 
 fn monday(d: NaiveDate) -> NaiveDate {
@@ -78,7 +77,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, week: NaiveDate, today: NaiveDate) {
             ui.label(RichText::new("타임라인").font(semibold(ty::TITLE)).color(c::TEXT_STRONG));
             ui.add(
                 egui::Label::new(
-                    RichText::new("세션, 핀, 커밋, 위키, 협업 기록을 날짜별로 모아요. AI 요약이 없어도 실제 기록은 그대로 보여요.")
+                    RichText::new("세션, 대화, 핀, 커밋, 협업 기록을 날짜별로 모아요.")
                         .font(font(ty::BODY))
                         .color(c::TEXT_2),
                 )
@@ -149,14 +148,10 @@ fn controls(app: &mut App, ui: &mut egui::Ui, tab: TabId) {
             theme::segmented(ui, &[Seg::text("모든 프로젝트")], 0, 26.0);
         }
         kind_chips(app, ui);
-        ui.add_space(6.0);
-        summary_switch(app, ui);
     });
 }
 
 fn grid(app: &mut App, ui: &mut egui::Ui, range: &Range, week: NaiveDate, day: NaiveDate, today: NaiveDate) {
-    let auto = app.hub.query::<AutomationList>(HostKey::Local, &()).data;
-    let show_sum = !app.feat.timeline.hide_summaries;
     egui::Frame::new()
         .fill(c::PANEL)
         .corner_radius(CornerRadius::same(12))
@@ -240,11 +235,7 @@ fn grid(app: &mut App, ui: &mut egui::Ui, range: &Range, week: NaiveDate, day: N
                     if nresp.hovered() {
                         ui.painter().rect_filled(nr, CornerRadius::same(6), c::ROW);
                     }
-                    let sub = auto
-                        .as_ref()
-                        .and_then(|l| l.iter().find(|a| a.project_id == p.project_id))
-                        .map(|a| if a.timeline { "AI 요약 켜짐" } else { "AI 요약 꺼짐" })
-                        .or((!p.root_exists).then_some("폴더 없음"));
+                    let sub = (!p.root_exists).then_some("폴더 없음");
                     let name_rect = Rect::from_min_max(
                         Pos2::new(nr.left() + 6.0, nr.top() + if sub.is_some() { 3.0 } else { 0.0 }),
                         Pos2::new(nr.right() - 4.0, if sub.is_some() { nr.center().y + 2.0 } else { nr.bottom() }),
@@ -281,7 +272,7 @@ fn grid(app: &mut App, ui: &mut egui::Ui, range: &Range, week: NaiveDate, day: N
                             Vec2::new(cell_w, 38.0),
                         );
                         let pd = range.days.iter().find(|x| x.project_id == p.project_id && x.day == d);
-                        cell(app, ui, r, &p.name, d, pd, d > today, d == day, show_sum);
+                        cell(app, ui, r, &p.name, d, pd, d > today, d == day);
                     }
                 }
             });
@@ -289,12 +280,6 @@ fn grid(app: &mut App, ui: &mut egui::Ui, range: &Range, week: NaiveDate, day: N
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 ui.label(RichText::new("숫자는 그날 실제로 남은 기록 수예요.").font(font(12.0)).color(c::TEXT_3));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 2.5, c::SKY);
-                    ui.label(RichText::new("AI 요약 있음").font(font(12.0)).color(c::TEXT_3));
-                });
                 ui.label(
                     RichText::new("칸이나 요일을 누르면 아래에 그날 기록을 펼쳐요.").font(font(12.0)).color(c::TEXT_3),
                 );
@@ -312,14 +297,11 @@ fn cell(
     pd: Option<&ProjectDay>,
     future: bool,
     on: bool,
-    show_sum: bool,
 ) {
     let n = pd.map(|p| p.count).unwrap_or(0);
-    let has_sum = show_sum && pd.is_some_and(|p| p.summary.is_some());
     let resp =
         ui.interact(r, ui.scope_id().with(("cell", name, d)), if future { Sense::hover() } else { Sense::click() });
-    let label =
-        format!("{name} {}월 {}일 기록 {n}건{}", d.month(), d.day(), if has_sum { ", AI 요약 있음" } else { "" });
+    let label = format!("{name} {}월 {}일 기록 {n}건", d.month(), d.day());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !future, &label));
     let p = ui.painter();
     if future {
@@ -338,9 +320,6 @@ fn cell(
         (n.to_string(), if n > 30 { c::TEXT_STRONG } else { c::TEXT })
     };
     p.text(r.center(), Align2::CENTER_CENTER, txt, mono(12.0), fg);
-    if has_sum {
-        p.circle_filled(Pos2::new(r.right() - 8.0, r.top() + 8.0), 2.5, c::SKY);
-    }
     theme::focus_ring(ui, &resp, CornerRadius::same(6));
     if resp.clicked() {
         app.feat.timeline.day = Some(d);
@@ -349,7 +328,7 @@ fn cell(
 
 fn day_section(app: &mut App, ui: &mut egui::Ui, range: &Range, day: NaiveDate, today: NaiveDate, tab: TabId) {
     let cards: Vec<&ProjectDay> =
-        range.days.iter().filter(|d| d.day == day && (d.count > 0 || d.summary.is_some())).collect();
+        range.days.iter().filter(|d| d.day == day && d.count > 0).collect();
     let total: u32 = cards.iter().map(|d| d.count).sum();
     ui.horizontal_wrapped(|ui| {
         let title = format!(
@@ -383,15 +362,14 @@ fn day_section(app: &mut App, ui: &mut egui::Ui, range: &Range, day: NaiveDate, 
                     .unwrap_or_default();
                 ui.allocate_ui_with_layout(Vec2::new(card_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_width(card_w);
-                    day_card(app, ui, pd, &name, today, tab);
+                    day_card(app, ui, pd, &name, tab);
                 });
             }
         });
     }
 }
 
-fn day_card(app: &mut App, ui: &mut egui::Ui, pd: &ProjectDay, name: &str, today: NaiveDate, _tab: TabId) {
-    let show_sum = !app.feat.timeline.hide_summaries;
+fn day_card(app: &mut App, ui: &mut egui::Ui, pd: &ProjectDay, name: &str, _tab: TabId) {
     let off = app.feat.timeline.kinds_off.clone();
     egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(14)).show(
         ui,
@@ -408,12 +386,6 @@ fn day_card(app: &mut App, ui: &mut egui::Ui, pd: &ProjectDay, name: &str, today
                     ui.label(RichText::new(count).font(font(12.0)).color(c::TEXT_3));
                 });
             });
-            if show_sum {
-                match &pd.summary {
-                    Some(s) => summary_box(ui, s),
-                    None => super::jobs::no_summary(app, ui, pd.project_id, pd.day, today),
-                }
-            }
             let shown: Vec<_> = pd.events.iter().filter(|e| !off.contains(&e.kind)).take(4).collect();
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -477,7 +449,7 @@ mod tests {
             output.textures_delta.clear();
             let rect = |text| output.shapes.iter().find_map(|shape| text_rect(&shape.shape, text)).unwrap();
             let description =
-                rect("세션, 핀, 커밋, 위키, 협업 기록을 날짜별로 모아요. AI 요약이 없어도 실제 기록은 그대로 보여요.");
+                rect("세션, 대화, 핀, 커밋, 협업 기록을 날짜별로 모아요.");
             let nav =
                 [rect(icons::CHEVRON_LEFT), rect("11월 30일 – 12월 6일"), rect(icons::CHEVRON_RIGHT), rect("오늘")];
             for control in nav {

@@ -1,8 +1,8 @@
 //! Composing Korean (Hangul) text to Unicode NFC.
 //!
 //! macOS file systems and Finder may hand back file names with Hangul decomposed into jamo
-//! (NFD). Names that identify records (wiki slugs) are compared composed, so the same page never
-//! appears twice. Only Hangul is composed; other text is returned unchanged.
+//! (NFD). Paths that identify records are compared composed, so the same file never appears
+//! twice. Only Hangul is composed; other text is returned unchanged.
 
 const S_BASE: u32 = 0xAC00;
 const L_BASE: u32 = 0x1100;

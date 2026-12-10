@@ -1,5 +1,4 @@
-//! Timeline (S09): observed records per day without AI, AI day summaries marked as such, and
-//! the resume card of a project (last work, own memo, remaining items, handover to a new
+//! Timeline (S09): observed records per day without AI, and the resume card of a project (last work, own memo, remaining items, handover to a new
 //! conversation).
 //!
 //! - `home`: all projects — week grid and day cards
@@ -8,7 +7,6 @@
 
 mod handover;
 mod home;
-mod jobs;
 mod project;
 
 use super::history::fmt;
@@ -34,7 +32,6 @@ pub struct State {
     day: Option<NaiveDate>,
     /// Kinds hidden by the filter chips.
     kinds_off: HashSet<EventKind>,
-    hide_summaries: bool,
     /// Days shown in a project timeline (0: 7).
     span: i64,
     note: project::NoteState,
@@ -66,7 +63,6 @@ pub fn kind_icon(k: EventKind) -> &'static str {
         EventKind::Pin => icons::PIN,
         EventKind::Commit => icons::GIT_COMMIT_HORIZONTAL,
         EventKind::File => icons::FILE_TEXT,
-        EventKind::Wiki => icons::BOOK_OPEN,
         EventKind::Collab => icons::USERS,
     }
 }
@@ -121,9 +117,6 @@ fn follow(app: &mut App, ctx: &egui::Context, ev: &Event, project: ProjectId) {
             app.ui.open_tab(ws, TabKind::Doc { ws, path: path.clone() });
         }
         Some(EventLink::File { workspace_id: None, path }) => app.toast_info(&format!("파일: {path}")),
-        Some(EventLink::Wiki { page }) => {
-            crate::shell::actions::open_center_tab(app, TabKind::Wiki { project, page: Some(page.clone()) })
-        }
         Some(EventLink::Collab { request, .. }) => super::collab::open_result(app, host, *request),
         None => {}
     }
@@ -144,49 +137,6 @@ fn kind_chips(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     }
-}
-
-/// "AI 요약 함께 보기" switch.
-fn summary_switch(app: &mut App, ui: &mut egui::Ui) {
-    let on = !app.feat.timeline.hide_summaries;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(30.0 + 8.0 + 92.0, 28.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, on, "AI 요약 함께 보기"));
-    let track = Rect::from_min_size(Pos2::new(rect.left(), rect.center().y - 9.0), Vec2::new(30.0, 18.0));
-    ui.painter().rect_filled(track, CornerRadius::same(9), if on { c::EMBER } else { c::CONTROL_HOVER });
-    let knob_x = if on { track.right() - 9.0 } else { track.left() + 9.0 };
-    ui.painter().circle_filled(Pos2::new(knob_x, track.center().y), 7.0, if on { c::ON_EMBER } else { c::TEXT_2 });
-    ui.painter().text(
-        Pos2::new(track.right() + 8.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        "AI 요약 함께 보기",
-        font(12.0),
-        c::TEXT,
-    );
-    crate::theme::focus_ring(ui, &resp, CornerRadius::same(9));
-    if resp.clicked() {
-        app.feat.timeline.hide_summaries = on;
-    }
-}
-
-/// Blue AI summary box: generation time and basis, then the text.
-fn summary_box(ui: &mut egui::Ui, s: &runwick_core::api::timeline::Summary) {
-    egui::Frame::new()
-        .fill(c::SKY_BG)
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 3.0;
-            let mut head = format!("AI 요약 · {} 생성 · 기록 {}건 기준", fmt::when_full(s.generated_at), s.basis_count);
-            if let Some(p) = &s.provider {
-                head.push_str(&format!(" · {p}"));
-            }
-            ui.label(egui::RichText::new(head).font(crate::theme::medium(11.0)).color(c::SKY));
-            ui.add(
-                egui::Label::new(egui::RichText::new(&s.text).font(font(12.5)).color(c::SKY.gamma_multiply(1.0)))
-                    .wrap(),
-            );
-        });
 }
 
 #[cfg(test)]

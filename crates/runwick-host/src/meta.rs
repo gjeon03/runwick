@@ -55,7 +55,7 @@ pub async fn shutdown(host: &std::sync::Arc<crate::host::Host>, stop_runs: bool)
 /// Keys any client may write through the generic `kv.put`. Everything else (the external editor
 /// command, sync repository, collaboration and preference records, host identity) is changed only
 /// through its own validated method, so a client cannot plant a command or a push target.
-const CLIENT_KEYS: &[&str] = &["ui.layout", "docs.drafts", "wiki.drafts", "menubar.enabled"];
+const CLIENT_KEYS: &[&str] = &["ui.layout", "docs.drafts", "menubar.enabled"];
 
 pub fn client_writable(key: &str) -> bool {
     CLIENT_KEYS.contains(&key)
@@ -85,10 +85,10 @@ mod tests {
 
     #[test]
     fn generic_kv_put_cannot_touch_protected_keys() {
-        for k in ["ui.layout", "docs.drafts", "wiki.drafts", "menubar.enabled"] {
+        for k in ["ui.layout", "docs.drafts", "menubar.enabled"] {
             assert!(client_writable(k), "{k}");
         }
-        for k in ["files.editor", "sync.repo", "sync.auto", "host.id", "prefs", "collab.settings", ""] {
+        for k in ["files.editor", "sync.repo", "sync.auto", "host.id", "prefs", "collab.settings", "wiki.drafts", ""] {
             assert!(!client_writable(k), "{k}");
         }
     }

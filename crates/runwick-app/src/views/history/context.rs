@@ -2,7 +2,7 @@
 //! and resume are separate actions. The focused message (the one opened) shows its actions
 //! below it; another message shows them next to its time while the pointer is over it or it has
 //! keyboard focus (Tab reaches each message, ↑/↓ move between them, Enter selects one): pin the
-//! whole message or a selected part, copy, or start a wiki page that quotes it.
+//! whole message or a selected part, or copy it.
 
 use super::{Opened, fmt, note};
 use crate::App;
@@ -174,7 +174,6 @@ fn messages(app: &mut App, ui: &mut egui::Ui, open: &Opened, cx: &Arc<Context>, 
     let mut pin = None;
     let mut excerpt_done = None;
     let mut copy = None;
-    let mut wiki = None;
     let mut select = None;
     let mut hover = None;
     let mut keyboard = None;
@@ -238,7 +237,6 @@ fn messages(app: &mut App, ui: &mut egui::Ui, open: &Opened, cx: &Arc<Context>, 
                         MsgAct::Pin => pin = Some(m.id),
                         MsgAct::Excerpt(text) => excerpt_done = Some((m.id, text)),
                         MsgAct::Copy => copy = Some(m.text.clone()),
-                        MsgAct::Wiki => wiki = Some(m.clone()),
                         MsgAct::Select => select = Some(m.id),
                     }
                 }
@@ -285,9 +283,6 @@ fn messages(app: &mut App, ui: &mut egui::Ui, open: &Opened, cx: &Arc<Context>, 
         app.feat.history.reader.focus_actions = Some(id);
         ui.ctx().request_repaint();
     }
-    if let Some(m) = wiki {
-        to_wiki(app, open.host, cx, &m);
-    }
     if load != (0, 0)
         && let Some(o) = app.feat.history.reader.open.as_mut()
     {
@@ -313,7 +308,6 @@ enum MsgAct {
     Pin,
     Excerpt(String),
     Copy,
-    Wiki,
     /// Enter on the row: make it the selected message.
     Select,
 }
@@ -349,16 +343,6 @@ fn author(cx: &Context, m: &Message) -> String {
         Role::User => "나".to_string(),
         Role::Assistant => cx.tool.label().to_string(),
         Role::Tool => "도구".to_string(),
-    }
-}
-
-/// "위키 초안으로": a new wiki page in the session's project quoting the message.
-fn to_wiki(app: &mut App, host: HostKey, cx: &Context, m: &Message) {
-    let source = format!("{} · {} · {}", cx.session_title, author(cx, m), fmt::date_time(m.at));
-    let seed = crate::views::wiki::Seed::quote(&m.text, &m.text, &source, Some(cx.session_id), Some(m.id));
-    match session_place(app, host, cx) {
-        Some((project, ws)) => crate::views::wiki::new_page_from(app, project, ws, seed),
-        None => app.toast_error("이 대화의 작업 공간을 찾을 수 없어 위키 문서를 만들 수 없어요"),
     }
 }
 
@@ -401,17 +385,6 @@ fn toolbar(ui: &mut egui::Ui, pinned: bool, h: f32, floating: bool, focus_first:
             if copy.clicked() {
                 out = Some(Tool::Copy);
             }
-            let wiki = widgets::pill_button(ui, None, "위키 초안으로", h, c::CONTROL);
-            focused |= wiki.has_focus();
-            if floating {
-                crate::terminal::verify::target("context:위키 초안으로", wiki.rect);
-            }
-            if wiki
-                .on_hover_text("이 메시지를 인용한 새 위키 문서를 만들어요. 원문으로 돌아가는 링크도 함께 넣어요")
-                .clicked()
-            {
-                out = Some(Tool::Wiki);
-            }
         });
     });
     (out, focused)
@@ -422,7 +395,6 @@ enum Tool {
     Pin,
     Excerpt,
     Copy,
-    Wiki,
 }
 
 struct MsgResp {
@@ -522,7 +494,6 @@ fn message(app: &mut App, ui: &mut egui::Ui, cx: &Context, m: &Message, look: Lo
             Some(Tool::Pin) => act = Some(MsgAct::Pin),
             Some(Tool::Excerpt) => app.feat.history.reader.excerpt = Some(m.id),
             Some(Tool::Copy) => act = Some(MsgAct::Copy),
-            Some(Tool::Wiki) => act = Some(MsgAct::Wiki),
             None => {}
         }
     });

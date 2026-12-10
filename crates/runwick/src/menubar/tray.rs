@@ -4,7 +4,7 @@
 //! is shown changes, so the process sleeps otherwise.
 
 use super::launch;
-use super::model::{self, Exit, MAX_ROWS, Poll, Target, View, Watch};
+use super::model::{self, Exit, MAX_ROWS, Poll, View, Watch};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
@@ -199,10 +199,7 @@ fn menu(view: &View) -> Menu {
     ];
     if let Some(s) = view {
         for row in s.rows.iter().take(MAX_ROWS) {
-            let id = match row.target {
-                Target::Session(session) => format!("{ID_ROW}{session}"),
-                Target::Activity => ID_ACTIVITY.to_string(),
-            };
+            let id = format!("{ID_ROW}{}", row.session);
             let it = item(&id, &model::row_text(row));
             style_row(&it, row);
             items.push(Box::new(it));

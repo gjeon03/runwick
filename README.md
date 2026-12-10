@@ -18,17 +18,13 @@ Runwick은 Claude Code·Codex·셸을 원래 CLI 화면 그대로 쓰면서, 프
 - **터미널·실행 유지** — 프로젝트 → 작업 공간 → 세션으로 이동하고, 폴더를 열면 기본 공간에서 바로 시작합니다. 한글 입력·색·붙여넣기·마우스를 지원하며, 창을 닫아도 CLI 실행은 유지됩니다. 다시 열면 같은 실행에 연결하고 메뉴 막대에서 확인할 일과 실행 수를 봅니다.
 - **기록·검색·핀** — CLI가 남기는 대화 파일을 읽어 기록을 만들고 한국어 부분 검색을 지원합니다. 메시지와 터미널 발췌를 핀으로 고정할 수 있습니다.
 - **파일·문서** — 파일 트리와 이름 검색, Markdown·텍스트 편집과 미리보기, 코드 보기를 제공합니다. CLI가 같은 파일을 바꾸면 덮어쓰지 않고 3열 비교로 확인합니다.
-- **위키·타임라인** — 프로젝트 위키, 링크 그래프, AI 변경 제안 검토, 날짜별 타임라인과 이어하기 카드를 제공합니다. AI 자동 정리는 프로젝트별로 켜야 실행되며, 배터리 사용 중에는 새 자동 분석을 보류합니다.
+- **타임라인·이어하기** — 세션·대화 활동·핀·커밋·파일·협업 기록을 날짜별로 모아 보고, 이어하기 카드로 다음 작업을 시작합니다. 관측한 기록만 보여 주며 AI 요약은 만들지 않습니다.
 - **협업** — CLI 안에서 다른 CLI에 일을 맡기고 결과를 받습니다. 작업자 화면을 잠깐 보거나 입력권을 가져와 직접 대화할 수 있고, Git worktree로 작업을 분리하고 통합 충돌을 처리할 수 있습니다.
 - **환경변수·새로고침** — 환경변수는 전체 공통 설정으로 관리하고 비밀값은 macOS 키체인에 저장합니다. 설정 변경은 같은 대화를 유지하는 세션 새로고침으로 적용합니다.
-- **GitHub 백업·동기화** — 비공개 저장소에 기록·핀·위키·타임라인·역할·설정을 백업하고 다른 컴퓨터에서 이어 씁니다. 비밀값은 동기화에서 제외합니다.
+- **GitHub 백업·동기화** — 비공개 저장소에 기록·핀·타임라인·역할·설정을 백업하고 다른 컴퓨터에서 이어 씁니다. 비밀값은 동기화에서 제외합니다.
 - **여러 기기** — SSH로 다른 Mac의 Runwick에 연결해 같은 사이드바에서 원격 작업 공간을 사용합니다. 각 기기가 자신의 실행을 유지합니다. 실제 두 Mac 사이 연결은 [추가 검증이 필요합니다](#알려진-한계).
 
 창을 닫는 것과 작업을 끝내는 것은 별개입니다. **작업까지 종료**는 관리 중인 실행이 실제로 멈췄는지 확인한 뒤 끝냅니다. 재부팅 후에는 기록과 마지막 화면을 복원하고, 재개할 세션은 사용자가 직접 고릅니다.
-
-![프로젝트 위키 — 문서와 AI 변경 제안 검토](docs/screenshots/wiki.png)
-
-![타임라인 — 날짜별 작업 기록과 이어하기](docs/screenshots/timeline.png)
 
 ## 설치
 
@@ -87,8 +83,8 @@ Codex는 새 실행과 재개 모두 `--no-daemon`으로 시작해, 도구 명�
 
 ## 데이터와 동기화
 
-- **로컬 저장** — 데이터는 `~/.runwick`에 저장하며 폴더 권한은 `0700`입니다. 기록은 SQLite, 위키는 Markdown 파일로 보관합니다. `RUNWICK_HOME`으로 다른 위치를 지정할 수 있습니다.
-- **GitHub 동기화** — 비공개 저장소에 기록·핀·위키·타임라인·역할·설정을 올립니다. 키체인에 저장한 비밀값은 제외하며, 다른 컴퓨터에서 받은 환경변수 값은 검토한 뒤에만 적용합니다.
+- **로컬 저장** — 데이터는 `~/.runwick`에 저장하며 폴더 권한은 `0700`입니다. 기록은 SQLite로 보관합니다. `RUNWICK_HOME`으로 다른 위치를 지정할 수 있습니다.
+- **GitHub 동기화** — 비공개 저장소에 기록·핀·타임라인·역할·설정을 올립니다. 키체인에 저장한 비밀값은 제외하며, 다른 컴퓨터에서 받은 환경변수 값은 검토한 뒤에만 적용합니다.
 - **겹친 변경** — 두 컴퓨터에서 같은 항목을 수정하면 적용되지 않은 쪽의 내용을 **겹친 변경**에 남깁니다.
 - **로컬 백업** — 이 컴퓨터 디스크에 서명된 백업을 만들 수 있습니다.
 
@@ -109,7 +105,7 @@ Codex는 새 실행과 재개 모두 `--no-daemon`으로 시작해, 도구 명�
 | 경로 | 역할 |
 | --- | --- |
 | [crates/runwick-core](crates/runwick-core) | 통신 규격·기능별 API 타입·데이터 경로·터미널 출력 안전장치 |
-| [crates/runwick-host](crates/runwick-host) | 실행 호스트: PTY·터미널 상태·SQLite·기록 수집·위키·타임라인·자동 작업·협업·동기화·백업·기기 |
+| [crates/runwick-host](crates/runwick-host) | 실행 호스트: PTY·터미널 상태·SQLite·기록 수집·타임라인·협업·동기화·백업·기기 |
 | [crates/runwick-app](crates/runwick-app) | egui UI: 제목 막대·사이드바·탭·패널·터미널·기능별 화면 |
 | [crates/runwick](crates/runwick) | 실행 파일: 앱·`host`·`menubar`·에이전트용 하위 명령 |
 | [assets](assets) | 앱 아이콘과 글꼴·아이콘 자산(Geist·JetBrains Mono·Lucide, 각 라이선스 동봉) |
@@ -122,7 +118,7 @@ Codex는 새 실행과 재개 모두 `--no-daemon`으로 시작해, 도구 명�
 | --- | --- |
 | [결정 기록](docs/decisions.md) | 사용자 결정·구현 기술 선택·남은 검증 |
 | [UI 디자인 시안](docs/design/README.md) | 51개 흐름 화면과 공통 부품, Graphite Wick 시각 기준 |
-| [전체 제품 기획](docs/product-spec.md) | 제품 범위와 기록·지식·설정·책임 경계 |
+| [전체 제품 기획](docs/product-spec.md) | 제품 범위와 기록·설정·책임 경계 |
 | [협업·오케스트레이션](docs/orchestration.md) | 위임·입력권·작업 공간·결과·실패·복구 |
 | [화면 명세](docs/ui-spec.md) | 화면과 패널의 정보·행동·상태·반응형 |
 | [사용 흐름·수용 기준](docs/user-flows.md) | 사용 흐름·예외 처리·검증 기준 |
@@ -138,7 +134,8 @@ Codex는 새 실행과 재개 모두 `--no-daemon`으로 시작해, 도구 명�
 - **분리된 프로세스** — 실행 종료 시 세션에서 완전히 떨어져 나간 프로그램은 종료하지 않고 **계속 실행 중**으로 알립니다. 새 Codex 실행은 공유 서버를 사용하지 않아 자식 도구·MCP 서버가 종료 대상 계보에 포함됩니다. 다른 실행의 공유 서버는 건드리지 않습니다. 다만 Apple 기본 프로그램(예: `/usr/bin/perl`)으로 떨어져 나간 경우에는 macOS가 정보를 숨겨 알리지 못합니다.
 - **Git 설정 경쟁** — 호스트가 저장소 설정의 실행 항목을 끄더라도, 같은 순간에 설정 파일을 바꿔 치는 경쟁은 완전히 막지 못합니다. 해당 폴더에 쓸 수 있는 프로그램이 계속 경쟁하는 경우에 해당합니다.
 - **Codex 상태 표시** — 입력창에 번호 목록을 쓰는 동안에는 전송 전까지 **선택 필요**로 보일 수 있습니다.
-- **미구현 범위** — 밝은 테마, 모바일 앱, 의미 검색(임베딩)은 제공하지 않습니다.
+- **미구현 범위** — 밝은 테마와 모바일 앱은 제공하지 않습니다.
+- **범위 밖** — 위키, AI 요약, 임베딩·의미 검색, AI 자동 작업은 넣지 않습니다. 여러 프로젝트에 걸친 지식은 CLI 대화 기록을 모으는 별도 메모리 앱이 맡습니다([결정 기록](docs/decisions.md#2026-12-10-지식-기능-제거)).
 
 ## 라이선스
 
@@ -150,7 +147,7 @@ Runwick is a macOS-native workroom for Claude Code, Codex, and shell sessions, b
 
 - Keep CLI runs alive after closing the window; reconnect when you reopen it.
 - Search conversation history, pin messages, and browse or edit Markdown and text files.
-- Review project wikis, link graphs, and timelines, with opt-in AI organization.
+- Browse a daily timeline of sessions, pins, commits, files, and collaboration, then pick up where you left off. Runwick does not analyze records with AI.
 - Delegate work between CLIs and separate work with Git worktrees.
 - Back up and sync records through a private GitHub repository, excluding stored secrets.
 - Access another Mac's workspaces over SSH; real two-Mac connectivity still needs validation.

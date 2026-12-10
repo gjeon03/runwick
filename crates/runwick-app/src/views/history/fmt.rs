@@ -52,12 +52,6 @@ pub fn when_full(ts: Ts) -> String {
     format!("{} {}", day_label(l.date_naive()), l.format("%H:%M"))
 }
 
-/// "2026년 11월 6일 11:04": a date that still reads right later (for text that is kept).
-pub fn date_time(ts: Ts) -> String {
-    let l = local(ts);
-    format!("{}년 {}월 {}일 {}", l.year(), l.month(), l.day(), l.format("%H:%M"))
-}
-
 pub fn hm(ts: Ts) -> String {
     local(ts).format("%H:%M").to_string()
 }

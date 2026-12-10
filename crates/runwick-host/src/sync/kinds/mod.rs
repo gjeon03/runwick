@@ -4,7 +4,9 @@
 //!   change; the engine merges them three ways and hands the result to `apply`.
 //! - Origin-owned kinds (sessions, messages, finished delegation records) are written only by
 //!   the computer that made them; other computers import them as read-only records.
-//! - Wiki pages are Markdown with their own conflict rule (see `wiki`).
+//!
+//! Folders of removed features (`wiki/`, `timeline/<project>/summaries/`) are left in the data
+//! folder as they are: no kind claims them, so they are neither read nor written.
 
 pub mod collab;
 pub mod conflicts;
@@ -17,7 +19,6 @@ pub mod projects;
 pub mod roles;
 pub mod sessions;
 pub mod timeline;
-pub mod wiki;
 
 use crate::env::EnvService;
 use crate::store::Store;
@@ -41,7 +42,6 @@ pub struct Cx<'a> {
     pub store: &'a Store,
     /// `RUNWICK_HOME` (placeholder folders of projects that are not linked here live under it).
     pub home: &'a Path,
-    pub wiki_root: &'a Path,
     pub env: &'a EnvService,
     pub device: &'a Device,
 }
@@ -155,8 +155,7 @@ pub fn kind_of(path: &str) -> Option<SyncKind> {
         "sessions" => SyncKind::Sessions,
         "messages" => SyncKind::Messages,
         "pins" => SyncKind::Pins,
-        "wiki" => SyncKind::Wiki,
-        "timeline" => SyncKind::Timeline,
+        "timeline" if timeline::memo_project(path).is_some() => SyncKind::Timeline,
         notes::DIR => SyncKind::Notes,
         "roles" => SyncKind::Roles,
         "collab" => SyncKind::Collab,
@@ -176,7 +175,7 @@ pub fn is_shared_json(kind: SyncKind) -> bool {
 
 /// Kinds whose records can be deleted here; their deletions travel as tombstones.
 pub fn deletable(kind: SyncKind) -> bool {
-    matches!(kind, SyncKind::Pins | SyncKind::Roles | SyncKind::Wiki | SyncKind::Notes)
+    matches!(kind, SyncKind::Pins | SyncKind::Roles | SyncKind::Notes)
 }
 
 /// Every shared JSON record of this computer, by path (inside one read).
@@ -210,7 +209,7 @@ pub fn title_of(kind: SyncKind, v: &Value) -> String {
     match kind {
         SyncKind::Projects | SyncKind::Roles => s("name"),
         SyncKind::Pins | SyncKind::Notes => s("title"),
-        SyncKind::Timeline => s("day").map(|d| format!("{d} 요약")).or_else(|| Some("프로젝트 메모".into())),
+        SyncKind::Timeline => Some("프로젝트 메모".into()),
         SyncKind::Prefs => Some("일반 설정".into()),
         _ => None,
     }

@@ -30,15 +30,6 @@ pub enum TabKind {
         ws: WsKey,
         path: String,
     },
-    /// Project wiki: list and a page.
-    Wiki {
-        project: ProjectId,
-        page: Option<String>,
-    },
-    /// Wiki relationship graph.
-    WikiGraph {
-        project: ProjectId,
-    },
     /// Timeline for one project or all projects.
     Timeline {
         project: Option<ProjectId>,
@@ -257,7 +248,6 @@ pub enum SettingsSection {
     Mcp,
     Collab,
     Roles,
-    Automation,
     Devices,
     Backup,
 }

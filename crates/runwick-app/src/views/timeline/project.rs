@@ -1,7 +1,7 @@
-//! One project: the resume card (last work with its three separate actions, own memo, AI
-//! summary, remaining items) and the project's days.
+//! One project: the resume card (last work with its three separate actions, own memo,
+//! remaining items) and the project's days.
 
-use super::{event_row, fmt, handover, kind_chips, retarget, summary_box, summary_switch};
+use super::{event_row, fmt, handover, kind_chips, retarget};
 use crate::App;
 use crate::client::HostKey;
 use crate::shell::actions;
@@ -149,17 +149,16 @@ fn resume_card(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
                 });
             }
             let w = ui.available_width();
-            let cols = if w >= 3.0 * 240.0 + 32.0 { 3 } else { 1 };
-            let col_w = if cols == 3 { (w - 32.0) / 3.0 } else { w };
+            let cols = if w >= 2.0 * 240.0 + 16.0 { 2 } else { 1 };
+            let col_w = if cols == 2 { (w - 16.0) / 2.0 } else { w };
             let draw = |app: &mut App, ui: &mut egui::Ui, i: usize| match i {
                 0 => crate::views::notes::timeline_list(app, ui, r.project_id),
-                1 => summary(app, ui, r),
                 _ => items(app, ui, r),
             };
-            if cols == 3 {
+            if cols == 2 {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
-                    for i in 0..3 {
+                    for i in 0..2 {
                         ui.allocate_ui(Vec2::new(col_w, 0.0), |ui| {
                             ui.set_width(col_w);
                             ui.vertical(|ui| draw(app, ui, i));
@@ -167,7 +166,7 @@ fn resume_card(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
                     }
                 });
             } else {
-                for i in 0..3 {
+                for i in 0..2 {
                     ui.vertical(|ui| draw(app, ui, i));
                 }
             }
@@ -193,21 +192,6 @@ fn save(app: &mut App, project: ProjectId, memo: String, items: Vec<NoteItem>) {
             app.toast_error(&format!("남은 일을 저장하지 못했어요: {}", e.message));
         }
     });
-}
-
-fn summary(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
-    ui.spacing_mut().item_spacing.y = 6.0;
-    fmt::label(ui, "요약");
-    match &r.summary {
-        Some(s) => {
-            ui.label(RichText::new(format!("{} 기록 기준", fmt::day_label(s.day))).font(font(11.5)).color(c::TEXT_3));
-            summary_box(ui, s);
-        }
-        None => {
-            let today = fmt::today();
-            super::jobs::no_summary(app, ui, r.project_id, today, today);
-        }
-    }
 }
 
 fn items(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
@@ -293,7 +277,6 @@ fn days(
             }
         });
         kind_chips(app, ui);
-        summary_switch(app, ui);
     });
     let Some(range) = range else {
         match error {
@@ -319,7 +302,6 @@ fn days(
         return;
     }
     let off = app.feat.timeline.kinds_off.clone();
-    let show_sum = !app.feat.timeline.hide_summaries;
     for d in days {
         let narrow = ui.available_width() < 480.0;
         let layout = if narrow {
@@ -334,16 +316,12 @@ fn days(
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.label(RichText::new(fmt::day_label(d.day)).font(medium(13.0)).color(c::TEXT_STRONG));
-                    let sub = if d.summary.is_none() && show_sum {
-                        "요약 없음".to_string()
-                    } else {
-                        format!(
-                            "{}월 {}일 {}",
-                            chrono::Datelike::month(&d.day),
-                            chrono::Datelike::day(&d.day),
-                            fmt::weekday(d.day)
-                        )
-                    };
+                    let sub = format!(
+                        "{}월 {}일 {}",
+                        chrono::Datelike::month(&d.day),
+                        chrono::Datelike::day(&d.day),
+                        fmt::weekday(d.day)
+                    );
                     ui.label(RichText::new(sub).font(font(11.5)).color(c::TEXT_3));
                     ui.label(RichText::new(format!("기록 {}건", d.count)).font(font(11.5)).color(c::TEXT_3));
                 });
@@ -353,10 +331,6 @@ fn days(
                 ui.set_width(rest);
                 let (top, _) = ui.allocate_exact_size(Vec2::new(rest, 0.0), egui::Sense::hover());
                 ui.spacing_mut().item_spacing.y = 2.0;
-                if show_sum && let Some(s) = &d.summary {
-                    summary_box(ui, s);
-                    ui.add_space(4.0);
-                }
                 let shown: Vec<_> = d.events.iter().filter(|e| !off.contains(&e.kind)).collect();
                 for e in &shown {
                     event_row(app, ui, e, d.project_id, true);

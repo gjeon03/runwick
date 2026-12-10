@@ -1,6 +1,5 @@
 //! S06 전체 활동 (Activity.dc.html, RemoteActivity.dc.html): everything that needs the person or
-//! runs, grouped by action needed, new responses, running work and recent results, with automatic jobs
-//! as their own kind. Grouping is `runwick_core::api::activity`, shared with the collaboration
+//! runs, grouped by action needed, new responses, running work and recent results. Grouping is `runwick_core::api::activity`, shared with the collaboration
 //! panel and `runwick status`, so a run is never counted differently in two places. Devices that
 //! cannot be reached are "상태 확인 불가", never zero.
 
@@ -15,7 +14,6 @@ use egui::{CornerRadius, Margin, RichText, Sense};
 use runwick_core::Ts;
 use runwick_core::api::activity::{Group, RequestIndex, headline_counts, request_group, session_group};
 use runwick_core::api::collab::{Ack, CollabAck, CollabList, ReqStatus, Request, RequestQuery};
-use runwick_core::api::jobs::{JobQuery, JobStatus, JobsList};
 use runwick_core::api::projects::ProjectId;
 use runwick_core::api::sessions::{Attention, Phase, SessionId, SessionInfo, SessionUpdate, SessionsUpdate};
 use std::collections::{HashMap, HashSet};
@@ -33,7 +31,6 @@ pub struct State {
 enum Kind {
     Session,
     Collab,
-    Auto,
 }
 
 impl Kind {
@@ -41,7 +38,6 @@ impl Kind {
         match self {
             Kind::Session => "CLI 세션",
             Kind::Collab => "협업",
-            Kind::Auto => "자동 작업",
         }
     }
 }
@@ -51,7 +47,6 @@ enum Go {
     Result(HostKey, uuid::Uuid),
     Collab(HostKey, SessionId),
     Open(HostKey, SessionId),
-    Automation,
     Resources,
     Resume,
     Devices,
@@ -421,43 +416,6 @@ fn collect(app: &mut App, host: HostKey, device: &str, out: &mut Vec<Item>) -> b
                 .unwrap_or(s.session.created_at),
         });
     }
-    if host == HostKey::Local {
-        let jobs = app.hub.query::<JobsList>(host, &JobQuery { active_only: true, ..Default::default() }).data;
-        for j in jobs.iter().flat_map(|l| l.iter()) {
-            let (group, state) = match j.status {
-                JobStatus::Running => (Group::Running, "자동 · 실행 중".to_string()),
-                JobStatus::Held => (
-                    Group::Waiting,
-                    format!("보류 · {}", j.held_reason.clone().unwrap_or_else(|| "이유 확인 불가".into())),
-                ),
-                JobStatus::Queued => (Group::Waiting, "자동 · 대기".to_string()),
-                _ => continue,
-            };
-            let when = match j.started_at {
-                Some(t) => format!("{} 시작", data::ago(t)),
-                None => format!("{} 접수", data::ago(j.created_at)),
-            };
-            out.push(Item {
-                key: (host, j.id),
-                workspace: None,
-                read_session: None,
-                read_requests: Vec::new(),
-                group,
-                alive: j.status == JobStatus::Running,
-                kind: Kind::Auto,
-                title: j.kind.label().to_string(),
-                state,
-                when,
-                where_: j.project_name.clone().unwrap_or_else(|| "프로젝트 확인 불가".into()),
-                why: format!("자동 작업 · {}", j.reason),
-                act: "설정",
-                go: Go::Automation,
-                project: Some(j.project_id),
-                device: device.to_string(),
-                at: j.created_at,
-            });
-        }
-    }
     false
 }
 
@@ -673,7 +631,7 @@ fn filter_row(app: &mut App, ui: &mut egui::Ui, multi: bool, ch: &mut FilterChan
                 ch.kind = Some(None);
             }
             for (k, g) in
-                [(Kind::Session, icons::TERMINAL), (Kind::Collab, icons::USERS), (Kind::Auto, icons::SPARKLES)]
+                [(Kind::Session, icons::TERMINAL), (Kind::Collab, icons::USERS)]
             {
                 if widgets::menu_item(ui, g, k.label()).clicked() {
                     ch.kind = Some(Some(k));
@@ -756,7 +714,6 @@ fn follow(app: &mut App, g: Go) {
                 }
             }
         }
-        Go::Automation => actions::open_settings(app, Some(SettingsSection::Automation)),
         Go::Resources => actions::open_settings(app, Some(SettingsSection::Collab)),
         Go::Resume => app.ui.modal = Some(Modal::Resume),
         Go::Devices => actions::open_settings(app, Some(SettingsSection::Devices)),

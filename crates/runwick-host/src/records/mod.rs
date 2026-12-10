@@ -6,9 +6,8 @@
 //! - `db`: message/cursor tables and reads; `search`: the index; `pins`: pins
 //!
 //! For other features (call from a blocking context or keep it short — the store is shared):
-//! - [`messages_since`]: a project's messages written after a time (wiki, summaries)
 //! - [`turn_info`]: newest answer and turn end of a session (collaboration)
-//! - [`session_messages`]: the newest messages of one session (wiki drafts)
+//! - [`session_messages`]: the newest messages of one session (handoff)
 
 mod capture;
 mod db;
@@ -21,7 +20,6 @@ use crate::host::{Ctx, Host};
 use crate::router::Router;
 use crate::store::{Migration, Store, db_err};
 use capture::Collector;
-use runwick_core::Ts;
 use runwick_core::api::projects::{ById, ProjectId};
 use runwick_core::api::records::*;
 use runwick_core::api::sessions::SessionId;
@@ -207,12 +205,6 @@ pub fn register(r: &mut Router) {
         }
         Ok(())
     });
-}
-
-/// Messages of a project written after `since` (by the CLI's own timestamps), oldest first,
-/// at most `limit`. To continue, pass the `at` of the last message returned. Blocking.
-pub fn messages_since(store: &Store, project_id: ProjectId, since: Ts, limit: usize) -> Result<Vec<Message>, RpcError> {
-    store.with(|c| db::since(c, project_id, &since, limit)).map_err(db_err)
 }
 
 /// The newest `limit` messages of a session (all roles; tool rows are "도구 사용: …"), oldest

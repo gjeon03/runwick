@@ -8,7 +8,7 @@
 use super::engine::{Blobs, Engine, Failure, at, db, rpc};
 use super::format::{self, Prefer, canonical, lost_sides, merge3};
 use super::kinds::conflicts::{self, Found, Side};
-use super::kinds::{self, Cx, Tally, collab, env, messages, notes, pins, roles, sessions, timeline, wiki};
+use super::kinds::{self, Cx, Tally, collab, env, messages, notes, pins, roles, sessions, timeline};
 use super::tombstones;
 use runwick_core::api::sync::{SyncKind, SyncStep};
 use runwick_core::rpc::topic;
@@ -54,15 +54,13 @@ impl Engine<'_> {
         } else {
             Blobs::new()
         };
-        let mut wiki_paths = Vec::new();
-        let mut wiki_tombs = Vec::new();
         let mut env_changed = false;
         let mut batch: Vec<&str> = Vec::new();
         for p in &order {
             let p = p.as_str();
             match kinds::kind_of(p) {
                 Some(SyncKind::Messages) => {
-                    self.import_batch(&mut batch, inp, &targets, &mut wiki_tombs, tally)?;
+                    self.import_batch(&mut batch, inp, &targets, tally)?;
                     let Some(bytes) = blob(inp.remote, p) else {
                         continue;
                     };
@@ -75,43 +73,21 @@ impl Engine<'_> {
                         Err(e) => tally.skip(p, e),
                     }
                 }
-                Some(SyncKind::Wiki) => wiki_paths.push(p.to_string()),
                 Some(SyncKind::Env) => env_changed = true,
                 _ => {
                     batch.push(p);
                     if batch.len() >= BATCH {
-                        self.import_batch(&mut batch, inp, &targets, &mut wiki_tombs, tally)?;
+                        self.import_batch(&mut batch, inp, &targets, tally)?;
                     }
                 }
             }
         }
-        self.import_batch(&mut batch, inp, &targets, &mut wiki_tombs, tally)?;
+        self.import_batch(&mut batch, inp, &targets, tally)?;
 
-        // Kinds with their own write paths (files, secret store) run after; each record is
-        // applied atomically and a rerun finds finished ones unchanged.
+        // The environment has its own write path (the secret store) and runs after; each value
+        // is applied atomically and a rerun finds finished ones unchanged.
         if env_changed {
             self.import_env(inp, tally)?;
-        }
-        if !wiki_paths.is_empty() || !wiki_tombs.is_empty() {
-            let local = wiki::render(cx).map_err(rpc(SyncStep::Import))?;
-            let text = |m: &Blobs, p: &str| blob(m, p).map(|b| String::from_utf8(b).map_err(|_| ()));
-            for p in &wiki_paths {
-                let Ok(r) = text(inp.remote, p).transpose() else {
-                    tally.skip(p, "UTF-8 텍스트가 아니에요");
-                    continue;
-                };
-                let b = text(inp.based, p).and_then(Result::ok);
-                wiki::apply(cx, p, b.as_deref(), local.get(p).map(String::as_str), r.as_deref(), tally);
-            }
-            for (entity, when) in wiki_tombs {
-                let Some((project, slug)) = wiki::parse_path(&entity) else {
-                    continue;
-                };
-                if wiki::updated_at(cx, project, &slug).is_some_and(|t| t <= when) {
-                    let l = local.get(&entity).map(String::as_str);
-                    wiki::apply(cx, &entity, l, l, None, tally);
-                }
-            }
         }
         Ok(())
     }
@@ -122,7 +98,6 @@ impl Engine<'_> {
         batch: &mut Vec<&str>,
         inp: &Input,
         targets: &Blobs,
-        wiki_tombs: &mut Vec<(String, runwick_core::Ts)>,
         tally: &mut Tally,
     ) -> Result<(), Failure> {
         if batch.is_empty() {
@@ -188,8 +163,7 @@ impl Engine<'_> {
                         match format::parse(&bytes).ok_or("JSON을 읽지 못했어요".to_string()).and_then(|v| conflicts::apply(cx, c, &v, |path| blob(inp.based, path))) {
                             Ok(Some((kind, title, true))) => {
                                 tally.topics.insert(topic::SYNC);
-                                let more = if kind == SyncKind::Wiki { " · 이전 버전은 문서 기록에도 있어요" } else { "" };
-                                tally.conflict(kind, title, format!("다른 컴퓨터의 변경으로 바뀌었어요 · 이 컴퓨터 내용은 '겹친 변경'에 있어요{more}"));
+                                tally.conflict(kind, title, "다른 컴퓨터의 변경으로 바뀌었어요 · 이 컴퓨터 내용은 '겹친 변경'에 있어요");
                             }
                             Ok(new) => {
                                 if new.is_some() {
@@ -217,10 +191,6 @@ impl Engine<'_> {
                         let local_at = match kind {
                             Some(SyncKind::Pins) => kinds::uuid_at(&entity, 1).and_then(|id| pins::updated_at(c, id).ok().flatten()),
                             Some(SyncKind::Roles) => kinds::uuid_at(&entity, 1).and_then(|id| roles::updated_at(c, id).ok().flatten()),
-                            Some(SyncKind::Wiki) => {
-                                wiki_tombs.push((entity, when));
-                                continue;
-                            }
                             _ => None,
                         };
                         let Some(local_at) = local_at.as_deref().and_then(format::parse_ts) else { continue };
@@ -447,7 +417,6 @@ pub fn topics_of(kind: SyncKind) -> &'static [&'static str] {
         SyncKind::Sessions => &[topic::SESSIONS],
         SyncKind::Messages => &[topic::MESSAGES],
         SyncKind::Pins => &[topic::PINS],
-        SyncKind::Wiki => &[topic::WIKI],
         SyncKind::Timeline => &[topic::TIMELINE],
         SyncKind::Notes => crate::notes::TOPICS,
         SyncKind::Roles => &[runwick_core::api::roles::TOPIC],

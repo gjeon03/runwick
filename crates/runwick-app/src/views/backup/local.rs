@@ -83,7 +83,6 @@ fn stores(app: &mut App, ui: &mut egui::Ui, list: &[Target]) {
                                 theme::truncated(ui, &s.home, mono(12.0), c::TEXT);
                                 let parts = [
                                     ("기록", s.db_bytes),
-                                    ("위키", s.wiki_bytes),
                                     ("동기화 사본", s.sync_bytes),
                                     ("백업", s.backups_bytes),
                                     ("터미널 화면", s.screens_bytes),
@@ -115,7 +114,7 @@ fn stores(app: &mut App, ui: &mut egui::Ui, list: &[Target]) {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (text, color) = match &info {
                             Some(s) => (
-                                size(s.db_bytes + s.wiki_bytes + s.sync_bytes + s.backups_bytes + s.screens_bytes),
+                                size(s.db_bytes + s.sync_bytes + s.backups_bytes + s.screens_bytes),
                                 c::TEXT,
                             ),
                             None => ("확인 불가".into(), c::TEXT_3),
@@ -170,7 +169,7 @@ fn make(app: &mut App, ui: &mut egui::Ui, list: &[Target]) {
                             };
                             ui.label(RichText::new(st).font(font(12.0)).color(color));
                         });
-                        ui.label(RichText::new(format!("{}에서 실행한 기록 · 핀 · 위키 · 설정 참조", t.name)).font(font(12.5)).color(c::TEXT_2));
+                        ui.label(RichText::new(format!("{}에서 실행한 기록 · 핀 · 메모 · 설정 참조", t.name)).font(font(12.5)).color(c::TEXT_2));
                         let place = match (t.key, &info) {
                             (HostKey::Local, _) => app.feat.backup.local.dir.clone().map(|d| crate::shell::data::tilde(&d)).or(info.as_ref().map(|i| i.backups_dir.clone())),
                             (_, Some(i)) => Some(format!("{} (이 컴퓨터 디스크가 아니에요)", i.backups_dir)),
@@ -195,7 +194,7 @@ fn make(app: &mut App, ui: &mut egui::Ui, list: &[Target]) {
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                        let est = info.as_ref().map(|i| size(i.db_bytes + i.wiki_bytes)).unwrap_or_else(|| "—".into());
+                        let est = info.as_ref().map(|i| size(i.db_bytes)).unwrap_or_else(|| "—".into());
                         ui.label(RichText::new(est).font(mono(12.5)).color(c::TEXT)).on_hover_text("예상 용량(압축 전)");
                     });
                 });

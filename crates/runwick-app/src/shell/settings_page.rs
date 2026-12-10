@@ -8,14 +8,13 @@ use crate::state::{Page, SettingsSection};
 use crate::theme::{c, font, icon_font};
 use egui::{Align2, CornerRadius, Pos2, Sense, Vec2};
 
-pub const SECTIONS: [(SettingsSection, &str); 9] = [
+pub const SECTIONS: [(SettingsSection, &str); 8] = [
     (SettingsSection::General, "일반"),
     (SettingsSection::Tools, "CLI 도구"),
     (SettingsSection::Env, "공통 환경변수"),
     (SettingsSection::Mcp, "MCP"),
     (SettingsSection::Collab, "협업"),
     (SettingsSection::Roles, "역할·작업 방식"),
-    (SettingsSection::Automation, "자동 작업"),
     (SettingsSection::Devices, "기기"),
     (SettingsSection::Backup, "백업·동기화"),
 ];

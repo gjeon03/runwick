@@ -43,7 +43,7 @@ pub fn on_connected(app: &mut App) {
     app.hub.call::<KvGet>(HostKey::Local, KvKey { key: KEY.into() }, |app, res| {
         app.shell.layout.restored = true;
         match res {
-            Ok(Some(v)) => match serde_json::from_value::<UiState>(v) {
+            Ok(Some(v)) => match serde_json::from_value::<UiState>(without_retired(v)) {
                 Ok(saved) => apply(app, saved),
                 Err(e) => tracing::warn!("saved layout ignored: {e}"),
             },
@@ -52,6 +52,28 @@ pub fn on_connected(app: &mut App) {
         }
         app.shell.layout.last_saved = serde_json::to_string(&app.ui).ok();
     });
+}
+
+/// Tab kinds of removed features (the project wiki) that layouts saved by older versions hold.
+const RETIRED_TABS: [&str; 2] = ["Wiki", "WikiGraph"];
+
+/// A saved layout without the parts of removed features (wiki tabs, the 자동 작업 settings
+/// section), so the rest of it still loads; `repair` then closes the panes those tabs were in.
+fn without_retired(mut v: serde_json::Value) -> serde_json::Value {
+    if v.get("settings_section").and_then(serde_json::Value::as_str) == Some("Automation") {
+        v["settings_section"] = "General".into();
+    }
+    let sets = v.get_mut("tabsets").and_then(serde_json::Value::as_object_mut);
+    for set in sets.into_iter().flat_map(|s| s.values_mut()) {
+        if let Some(tabs) = set.get_mut("tabs").and_then(serde_json::Value::as_array_mut) {
+            tabs.retain(|t| {
+                !t.get("kind")
+                    .and_then(serde_json::Value::as_object)
+                    .is_some_and(|k| RETIRED_TABS.iter().any(|r| k.contains_key(*r)))
+            });
+        }
+    }
+    v
 }
 
 fn apply(app: &mut App, saved: UiState) {
@@ -140,7 +162,6 @@ pub fn validate(app: &mut App) {
     for set in ui.tabsets.values_mut() {
         let before = set.tabs.len();
         set.tabs.retain(|t| match &t.kind {
-            TabKind::Wiki { project, .. } | TabKind::WikiGraph { project } => live_projects.contains(project),
             TabKind::Timeline { project: Some(p) } => live_projects.contains(p),
             _ => true,
         });
@@ -212,5 +233,37 @@ mod tests {
         let back: UiState = serde_json::from_value(json).unwrap();
         assert_eq!(back.sidebar_width, 300.0);
         assert_eq!(back.tabset(&ws).unwrap().tabs.len(), 1);
+    }
+
+    #[test]
+    fn a_layout_with_wiki_tabs_from_an_older_version_still_loads() {
+        let ws = uuid::Uuid::new_v4();
+        let project = uuid::Uuid::new_v4();
+        let mut saved = serde_json::to_value(UiState::default()).unwrap();
+        saved["tabsets"] = serde_json::json!({
+            (format!("local:{ws}")): {
+                "tabs": [
+                    { "id": 1, "kind": "History" },
+                    { "id": 2, "kind": { "Wiki": { "project": project, "page": null } } },
+                    { "id": 3, "kind": { "WikiGraph": { "project": project } } }
+                ],
+                "layout": { "Split": { "axis": "Horizontal", "children": [
+                    { "Pane": { "id": 1, "tab": 1 } }, { "Pane": { "id": 2, "tab": 2 } }
+                ], "shares": [0.5, 0.5] } },
+                "focused_pane": 2,
+                "next_pane_id": 3
+            }
+        });
+        saved["sidebar_width"] = 300.0.into();
+        saved["settings_section"] = "Automation".into();
+        assert!(serde_json::from_value::<UiState>(saved.clone()).is_err(), "the old layout no longer parses as is");
+        let mut ui: UiState = serde_json::from_value(without_retired(saved)).unwrap();
+        assert_eq!(ui.sidebar_width, 300.0);
+        assert_eq!(ui.settings_section, crate::state::SettingsSection::General);
+        let set = ui.tabsets.values_mut().next().unwrap();
+        set.repair();
+        assert_eq!(set.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [1]);
+        assert_eq!(set.panes(), [(1, 1)]);
+        assert_eq!(set.focused_tab(), Some(1));
     }
 }

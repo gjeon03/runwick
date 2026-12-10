@@ -1,7 +1,7 @@
 //! Local backups of one host's data (S14 기기별 백업).
 //!
 //! A backup is one archive in a folder of this computer: a consistent snapshot of the record
-//! store, the wiki pages and a manifest with a SHA-256 of every file. It is made while CLIs keep
+//! store and a manifest with a SHA-256 of every file. It is made while CLIs keep
 //! running and verified after writing. Each host backs up its own disk; an archive made by
 //! another computer is labelled a copy and is restored on the computer that made it.
 //!
@@ -23,7 +23,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// What a backup holds and leaves out, for the include/exclude boxes.
 pub const INCLUDED: &[&str] =
-    &["대화 원문", "핀", "위키 문서", "기록 사이 연결", "메모", "타임라인 남은 일·요약", "설정 참조"];
+    &["대화 원문", "핀", "기록 사이 연결", "메모", "타임라인 남은 일", "설정 참조"];
 pub const EXCLUDED: &[&str] = &[
     "비밀값",
     "실행 중인 프로세스",
@@ -42,7 +42,6 @@ pub struct StorageInfo {
     pub home: String,
     /// Record store (SQLite, including its search index).
     pub db_bytes: u64,
-    pub wiki_bytes: u64,
     /// Saved terminal screens (never backed up or synced).
     pub screens_bytes: u64,
     /// GitHub sync working copy.

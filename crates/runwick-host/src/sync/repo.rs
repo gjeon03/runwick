@@ -3,7 +3,7 @@
 
 use super::format::{self, content_of};
 use super::git::{CLONE, Git, GitError, LOCAL, check_url};
-use super::kinds::{self, Device, messages, projects, wiki};
+use super::kinds::{self, Device, messages, projects};
 use crate::store::Store;
 use runwick_core::api::sync::{
     ConnectPreview, DEFAULT_BRANCH, FailKind, KindCount, RepoContent, RepoDevice, RepoRef, SyncCommit, SyncKind,
@@ -219,31 +219,8 @@ fn known(c: &Connection, kind: SyncKind, f: &str) -> rusqlite::Result<bool> {
         SyncKind::Notes => id2.map_or(Ok(false), |id| exists("SELECT 1 FROM notes WHERE id = ?1", id)),
         SyncKind::Roles => id1.map_or(Ok(false), |id| exists("SELECT 1 FROM roles WHERE id = ?1", id)),
         SyncKind::Collab => id2.map_or(Ok(false), |id| exists("SELECT 1 FROM collab_requests WHERE id = ?1", id)),
-        SyncKind::Wiki => match wiki::parse_path(f) {
-            Some((p, slug)) => c
-                .query_row(
-                    "SELECT 1 FROM wiki_pages WHERE project_id = ?1 AND slug = ?2 AND deleted = 0",
-                    rusqlite::params![p, slug],
-                    |_| Ok(()),
-                )
-                .optional()
-                .map(|o| o.is_some()),
-            None => Ok(false),
-        },
         SyncKind::Timeline => {
-            let Some(p) = id1 else { return Ok(false) };
-            match f.rsplit('/').next() {
-                Some("memo.json") => exists("SELECT 1 FROM project_notes WHERE project_id = ?1", p),
-                Some(day) => c
-                    .query_row(
-                        "SELECT 1 FROM timeline_summaries WHERE project_id = ?1 AND day = ?2",
-                        rusqlite::params![p, day.trim_end_matches(".json")],
-                        |_| Ok(()),
-                    )
-                    .optional()
-                    .map(|o| o.is_some()),
-                None => Ok(false),
-            }
+            id1.map_or(Ok(false), |p| exists("SELECT 1 FROM project_notes WHERE project_id = ?1", p))
         }
         SyncKind::Env | SyncKind::Prefs | SyncKind::Messages => Ok(true),
     }

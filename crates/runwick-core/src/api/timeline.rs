@@ -1,12 +1,9 @@
 //! Timeline: what was observed per project and day, without AI — sessions started/ended,
-//! conversation activity, pins, git commits, and events other features record (wiki changes,
-//! collaboration results, file changes). AI day summaries are stored next to the observed records
-//! and always marked as such; a day with records is never shown empty because a summary is
-//! missing.
+//! conversation activity, pins, git commits, and events other features record (collaboration
+//! results, file changes).
 //!
-//! Host-side entry points for other features (in `runwick_host::timeline`):
-//! `record_event(store, &NewEvent)` and `store_summary(store, &Summary)`; emit
-//! `topic::TIMELINE` afterwards.
+//! Host-side entry point for other features (in `runwick_host::timeline`):
+//! `record_event(store, &NewEvent)`; emit `topic::TIMELINE` afterwards.
 
 use crate::Ts;
 use crate::api::projects::{ById, ProjectId, WorkspaceId};
@@ -29,18 +26,16 @@ pub enum EventKind {
     Commit,
     /// A file changed (recorded by the feature that changed it).
     File,
-    Wiki,
     Collab,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 7] = [
+    pub const ALL: [EventKind; 6] = [
         EventKind::Session,
         EventKind::Messages,
         EventKind::Pin,
         EventKind::Commit,
         EventKind::File,
-        EventKind::Wiki,
         EventKind::Collab,
     ];
 
@@ -51,7 +46,6 @@ impl EventKind {
             EventKind::Pin => "핀",
             EventKind::Commit => "커밋",
             EventKind::File => "파일 변경",
-            EventKind::Wiki => "위키",
             EventKind::Collab => "협업",
         }
     }
@@ -78,9 +72,6 @@ pub enum EventLink {
         workspace_id: Option<WorkspaceId>,
         path: String,
     },
-    Wiki {
-        page: String,
-    },
     Collab {
         request: Uuid,
         #[serde(default)]
@@ -104,12 +95,12 @@ pub struct Event {
     pub count: u32,
 }
 
-/// An event observed by another feature (wiki, collaboration, documents).
+/// An event observed by another feature (collaboration, documents).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct NewEvent {
     pub project_id: ProjectId,
     pub kind: EventKind,
-    /// Short Korean line, e.g. `위키 "로그인과 세션" 제안 적용`.
+    /// Short Korean line, e.g. `로그인 점검 · 응답 완료`.
     pub title: String,
     pub at: Ts,
     #[serde(default)]
@@ -119,21 +110,6 @@ pub struct NewEvent {
     /// Recording the same key again replaces the earlier row instead of adding one.
     #[serde(default)]
     pub dedupe_key: Option<String>,
-}
-
-/// AI summary of one project day. Shown with its generation time and basis.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Summary {
-    pub project_id: ProjectId,
-    /// Local calendar day (`YYYY-MM-DD`).
-    pub day: NaiveDate,
-    pub text: String,
-    pub generated_at: Ts,
-    /// Number of records the summary was made from ("기록 N건 기준").
-    pub basis_count: u32,
-    /// CLI that wrote it ("Claude Code"), when known.
-    #[serde(default)]
-    pub provider: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -155,8 +131,6 @@ pub struct ProjectDay {
     pub day: NaiveDate,
     /// Observed records of the day (messages count one each).
     pub count: u32,
-    #[serde(default)]
-    pub summary: Option<Summary>,
     /// Newest first.
     pub events: Vec<Event>,
 }
@@ -212,8 +186,6 @@ pub struct Resume {
     pub root_exists: bool,
     pub last: Option<LastWork>,
     pub note: Note,
-    /// Newest AI day summary of the project.
-    pub summary: Option<Summary>,
     /// Recent pins of the project, newest first (to choose handover material).
     pub pins: Vec<Pin>,
 }

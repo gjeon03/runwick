@@ -38,10 +38,6 @@ pub fn bin_dir() -> PathBuf {
     home().join("bin")
 }
 
-pub fn wiki_dir() -> PathBuf {
-    home().join("wiki")
-}
-
 pub fn sync_dir() -> PathBuf {
     home().join("sync")
 }
@@ -143,7 +139,7 @@ pub fn display_path(p: &Path) -> String {
 }
 
 pub fn ensure_dirs() -> std::io::Result<()> {
-    for d in [home(), logs_dir(), bin_dir(), wiki_dir(), backups_dir()] {
+    for d in [home(), logs_dir(), bin_dir(), backups_dir()] {
         std::fs::create_dir_all(&d)?;
     }
     // Records, screens and drafts are private: only this user may enter the data folder.

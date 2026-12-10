@@ -2,17 +2,15 @@
 //!
 //! The archive is unpacked into a separate folder first (preview). Activation then, in one
 //! transaction on the live store, replaces every table's rows with the backup's (after bringing
-//! the backup's schema up to this version), rebuilds the search index and swaps the wiki
-//! folder. If anything fails, the transaction rolls back and the wiki folder is put back: the
-//! current data stays in use. This computer's identity and sync connection are kept, and the
+//! the backup's schema up to this version) and rebuilds the search index. If anything fails,
+//! the transaction rolls back: the current data stays in use. This computer's identity and sync connection are kept, and the
 //! next sync starts as a union so nothing newer elsewhere is lost.
 
-use super::archive::{DB_FILE, WIKI_DIR};
+use super::archive::DB_FILE;
 use crate::store::Store;
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::HashSet;
 use std::path::Path;
-use uuid::Uuid;
 
 /// Tables never copied: SQLite internals, the migration log, and the search index (rebuilt).
 fn skipped(name: &str) -> bool {
@@ -52,48 +50,15 @@ pub fn unknown_migrations(backup_db: &Path) -> Result<Vec<String>, String> {
 }
 
 /// Replace the live data with the unpacked backup in `dir`.
-pub fn activate(store: &Store, wiki_root: &Path, dir: &Path) -> Result<(), String> {
+pub fn activate(store: &Store, dir: &Path) -> Result<(), String> {
     let backup_db = dir.join(DB_FILE);
     let newer = unknown_migrations(&backup_db)?;
     if !newer.is_empty() {
         return Err("더 새로운 Runwick에서 만든 백업이라 이 버전으로는 복구할 수 없어요".into());
     }
-    // Bring the backup's schema to this version (same tables, same column order as live), and
-    // write its pages from its own index: file names exactly as the wiki makes them.
-    let new_wiki = dir.join(format!("{WIKI_DIR}-restored"));
-    {
-        let restored = Store::open(&backup_db).map_err(|e| format!("백업 기록 저장소를 열지 못했어요: {e}"))?;
-        restored.with(|c| Ok(super::archive::write_wiki(c, &new_wiki))).map_err(|e| e.to_string())??;
-    }
-
-    let old_wiki = wiki_root.with_file_name(format!(".wiki-before-restore-{}", Uuid::new_v4()));
-    let had_wiki = wiki_root.exists();
-    if had_wiki {
-        std::fs::rename(wiki_root, &old_wiki).map_err(|e| format!("위키 폴더를 옮기지 못했어요: {e}"))?;
-    }
-    let moved =
-        if new_wiki.exists() { std::fs::rename(&new_wiki, wiki_root) } else { std::fs::create_dir_all(wiki_root) };
-    let undo_wiki = |old_wiki: &Path| {
-        let _ = std::fs::remove_dir_all(wiki_root);
-        if had_wiki {
-            let _ = std::fs::rename(old_wiki, wiki_root);
-        }
-    };
-    if let Err(e) = moved {
-        undo_wiki(&old_wiki);
-        return Err(format!("백업의 위키 폴더를 옮기지 못했어요: {e}"));
-    }
-    match store.with(|c| copy_all(c, &backup_db)) {
-        Ok(()) => {
-            // The previous pages are in the dated backup made before activation.
-            let _ = std::fs::remove_dir_all(&old_wiki);
-            Ok(())
-        }
-        Err(e) => {
-            undo_wiki(&old_wiki);
-            Err(format!("복구하지 못해서 지금 데이터를 그대로 써요: {e}"))
-        }
-    }
+    // Bring the backup's schema to this version (same tables, same column order as live).
+    Store::open(&backup_db).map_err(|e| format!("백업 기록 저장소를 열지 못했어요: {e}"))?;
+    store.with(|c| copy_all(c, &backup_db)).map_err(|e| format!("복구하지 못해서 지금 데이터를 그대로 써요: {e}"))
 }
 
 fn copy_all(c: &Connection, backup_db: &Path) -> rusqlite::Result<()> {

@@ -268,31 +268,6 @@ pub fn tab_title(_app: &App) -> String {
     "대화 검색".into()
 }
 
-/// "위키 초안으로" from a pin or message of `session`: the wiki of the session's project opens
-/// with a new page that quotes `seed`. Without a session (or when it is gone) the selected
-/// project is used.
-pub(crate) fn draft_to_wiki(app: &mut App, host: HostKey, session: Option<SessionId>, seed: crate::views::wiki::Seed) {
-    let fallback = move |app: &mut App, seed| match (app.ui.selected_project, app.ui.selected_ws) {
-        (Some(p), Some(ws)) if ws.host == host => crate::views::wiki::new_page_from(app, p, ws, seed),
-        _ => app.toast_error("이 기록의 프로젝트를 찾을 수 없어요. 프로젝트를 고른 뒤 다시 해 보세요"),
-    };
-    let Some(id) = session else {
-        fallback(app, seed);
-        return;
-    };
-    app.hub.call::<SessionsGet>(host, ById { id }, move |app, res| {
-        let key = res.ok().map(|info| crate::state::WsKey { host, id: info.session.workspace_id });
-        let place = key.and_then(|k| {
-            let list = data::workspaces(app).data?;
-            data::find_ws(&list, &k).map(|w| (w.project_id, k))
-        });
-        match place {
-            Some((project, ws)) => crate::views::wiki::new_page_from(app, project, ws, seed),
-            None => fallback(app, seed),
-        }
-    });
-}
-
 /// Open a message with its context in the record panel.
 pub fn open_message(app: &mut App, host: HostKey, id: MessageId, terms: Vec<String>) {
     open(app, Opened { host, anchor: Anchor::Message { id }, before: 6, after: 6, terms });

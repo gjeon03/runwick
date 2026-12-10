@@ -471,15 +471,6 @@ pub fn turn_info(c: &Connection, session: SessionId) -> rusqlite::Result<TurnInf
     Ok(TurnInfo { session_id: session, last_answer: latest_answer(c, session)?, turn_ended_at: opt_ts(ended) })
 }
 
-/// Messages of a project written after `since`, oldest first, at most `limit`.
-pub fn since(c: &Connection, project: ProjectId, since: &Ts, limit: usize) -> rusqlite::Result<Vec<Message>> {
-    messages_where(
-        c,
-        "WHERE m.project_id = ?1 AND m.at > ?2 ORDER BY m.at, m.rid LIMIT ?3",
-        params![project, ts_to_sql(since), limit as i64],
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

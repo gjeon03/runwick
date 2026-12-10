@@ -15,7 +15,6 @@ pub mod refresh;
 pub mod settings;
 pub mod split;
 pub mod timeline;
-pub mod wiki;
 pub mod window_refusal;
 
 use crate::App;
@@ -27,7 +26,6 @@ use serde_json::Value;
 pub fn on_event(app: &mut App, host: HostKey, topic: &str, data: &Value) {
     devices::on_event(app, host, topic, data);
     docs::on_event(app, host, topic, data);
-    wiki::on_event(app, host, topic, data);
     lifecycle::on_event(app, host, topic, data);
 }
 
@@ -36,8 +34,6 @@ pub fn show_tab(app: &mut App, ui: &mut egui::Ui, ws: WsKey, tab: &Tab) {
     match &tab.kind {
         TabKind::Terminal { host, session } => devices::show_terminal_tab(app, ui, *host, *session, tab.id),
         TabKind::Doc { ws, path } => docs::show_tab(app, ui, *ws, path, tab.id),
-        TabKind::Wiki { project, page } => wiki::show_tab(app, ui, *project, page.as_deref(), tab.id),
-        TabKind::WikiGraph { project } => wiki::show_graph_tab(app, ui, *project, tab.id),
         TabKind::Timeline { project } => timeline::show_tab(app, ui, *project, tab.id),
         TabKind::History => history::show_tab(app, ui, tab.id),
         TabKind::Record { host, anchor } => history::show_record_tab(app, ui, *host, *anchor, tab.id),

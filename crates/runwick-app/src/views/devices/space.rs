@@ -151,13 +151,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
         if fact(ui, "공통 환경변수", &env, env_color, Some("기기 설정에서 적용")) {
             acts.push(Act::EnvSettings);
         }
-        fact(
-            ui,
-            "자동 작업",
-            &format!("{name} 전원 기준이에요. 이 컴퓨터가 배터리여도 계속돼요."),
-            c::TEXT_STRONG,
-            None,
-        );
 
         // Ways out.
         egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 14, bottom: 18 }).show(ui, |ui| {

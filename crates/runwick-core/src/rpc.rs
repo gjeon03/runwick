@@ -95,13 +95,11 @@ pub mod topic {
     pub const MESSAGES: &str = "messages";
     pub const PINS: &str = "pins";
     pub const FILES: &str = "files";
-    pub const WIKI: &str = "wiki";
     pub const TIMELINE: &str = "timeline";
     pub const NOTES: &str = "notes";
     pub const SETTINGS: &str = "settings";
     pub const ENV: &str = "env";
     pub const TOOLS: &str = "tools";
-    pub const JOBS: &str = "jobs";
     pub const COLLAB: &str = "collab";
     pub const DEVICES: &str = "devices";
     pub const SYNC: &str = "sync";

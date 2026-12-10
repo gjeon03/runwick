@@ -46,7 +46,6 @@ enum Action {
     OpenFolder,
     Settings,
     History,
-    Wiki,
     Timeline,
     SplitWork,
     Quit,
@@ -122,7 +121,6 @@ fn commands(app: &App) -> Vec<Entry> {
         cmd("폴더 열기", "폴더를 프로젝트로 열기", icons::FOLDER_PLUS, "⌘O", Action::OpenFolder),
         cmd("대화 검색", "기록과 핀", icons::HISTORY, "⌘⇧F", Action::History),
         cmd("전체 활동", "확인할 일과 실행 중인 작업", icons::ACTIVITY, "", Action::Activity),
-        cmd("위키", "선택한 프로젝트의 위키", icons::BOOK_OPEN, "", Action::Wiki),
         cmd("타임라인", "선택한 프로젝트의 타임라인", icons::CHART_GANTT, "", Action::Timeline),
         cmd("분리해서 작업", "worktree 공간을 만들어 따로 작업", icons::GIT_BRANCH, "", Action::SplitWork),
         cmd("파일 보기", "사이드바를 파일 목록으로", icons::FOLDER_OPEN, "", Action::Files),
@@ -444,10 +442,6 @@ fn perform(app: &mut App, a: Action) {
             app.ui.page = crate::state::Page::Work;
             app.ui.show_panel_root(RightPanel::Activity, None);
         }
-        Action::Wiki => match app.ui.selected_project {
-            Some(project) => actions::open_center_tab(app, TabKind::Wiki { project, page: None }),
-            None => app.toast_info("먼저 프로젝트를 고르세요"),
-        },
         Action::Timeline => actions::open_center_tab(app, TabKind::Timeline { project: app.ui.selected_project }),
         Action::SplitWork => match app.ui.selected_ws {
             Some(ws) => app.ui.modal = Some(Modal::SplitWork { ws }),

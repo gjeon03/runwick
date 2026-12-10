@@ -4,7 +4,7 @@
 use super::engine::{Engine, Failure, db, io_err, rpc};
 use super::format::{self, canonical};
 use super::kinds::conflicts;
-use super::kinds::{self, Tally, collab, env, messages, notes, sessions, wiki};
+use super::kinds::{self, Tally, collab, env, messages, notes, sessions};
 use super::{state, tombstones};
 use runwick_core::api::sync::{SyncKind, SyncStep};
 use serde_json::Value;
@@ -55,12 +55,6 @@ impl Engine<'_> {
             })
             .unwrap_or_default();
         state::expose(cx.store, &plain).map_err(db(step))?;
-        for (p, text) in wiki::render(cx).map_err(rpc(step))? {
-            if self.put(&p, &text)? {
-                tally.exported(SyncKind::Wiki);
-            }
-            live.insert(p);
-        }
         for (p, v) in cx.store.with(|c| sessions::render_own(cx, c)).map_err(db(step))? {
             if self.put(&p, &canonical(&v))? {
                 tally.exported(SyncKind::Sessions);

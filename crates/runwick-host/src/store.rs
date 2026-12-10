@@ -17,8 +17,8 @@ pub fn all_migrations() -> Vec<Migration> {
     v.extend_from_slice(crate::sessions::MIGRATIONS);
     v.extend_from_slice(crate::records::MIGRATIONS);
     v.extend_from_slice(crate::timeline::MIGRATIONS);
-    v.extend_from_slice(crate::wiki::MIGRATIONS);
-    v.extend_from_slice(crate::jobs::MIGRATIONS);
+    v.extend_from_slice(crate::retired::WIKI);
+    v.extend_from_slice(crate::retired::JOBS);
     v.extend_from_slice(crate::collab::MIGRATIONS);
     v.extend_from_slice(crate::env::MIGRATIONS);
     v.extend_from_slice(crate::refresh::MIGRATIONS);
