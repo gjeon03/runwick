@@ -171,6 +171,12 @@ fn menu_item_colored(ui: &mut Ui, glyph: &str, text: &str, color: Color32) -> Re
     resp
 }
 
+/// Where a dragged row will land: a line above or below `r` while reordering a list.
+pub fn drop_line(ui: &Ui, r: Rect, below: bool) {
+    ui.painter().hline(r.shrink(2.0).x_range(), if below { r.bottom() } else { r.top() }, Stroke::new(2.0, c::EMBER));
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+}
+
 /// Thin separator for menus.
 pub fn menu_sep(ui: &mut Ui) {
     let w = ui.available_width();

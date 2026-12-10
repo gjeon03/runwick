@@ -139,7 +139,7 @@ pub fn project_drop(ui: &mut egui::Ui, resp: &egui::Response, p: &Project, all: 
     {
         let below = pos.y >= resp.rect.center().y;
         let before = if below { after(all, p.id, p.group_id) } else { Some(p.id) };
-        drop_line(ui, resp.rect, below);
+        widgets::drop_line(ui, resp.rect, below);
         if released(ui) {
             acts.push(Action::Move(ProjectMove { id, group_id: p.group_id, before }));
         }
@@ -148,15 +148,6 @@ pub fn project_drop(ui: &mut egui::Ui, resp: &egui::Response, p: &Project, all: 
 
 fn pointer_over(ui: &egui::Ui, rect: Rect) -> Option<Pos2> {
     ui.input(|i| i.pointer.interact_pos()).filter(|pos| rect.intersect(ui.clip_rect()).contains(*pos))
-}
-
-fn drop_line(ui: &egui::Ui, r: Rect, below: bool) {
-    ui.painter().hline(
-        r.shrink(2.0).x_range(),
-        if below { r.bottom() } else { r.top() },
-        egui::Stroke::new(2.0, c::EMBER),
-    );
-    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
 }
 
 fn released(ui: &egui::Ui) -> bool {
@@ -258,7 +249,7 @@ pub fn group_row(ui: &mut egui::Ui, group: &ProjectGroup, groups: &[ProjectGroup
         } else {
             Some(group.id)
         };
-        drop_line(ui, r, below);
+        widgets::drop_line(ui, r, below);
         if released(ui) {
             acts.push(Action::MoveGroup(ProjectGroupMove { id, before }));
         }

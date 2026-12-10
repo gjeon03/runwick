@@ -169,81 +169,154 @@ struct Drag {
 }
 
 pub fn show_sidebar(app: &mut App, ui: &mut egui::Ui) {
+    use crate::shell::widgets;
     let Some(project) = app.ui.selected_project else {
-        ui.label("프로젝트를 고르면 노트를 볼 수 있어요");
+        widgets::empty_note(ui, "프로젝트를 고르면 노트를 볼 수 있어요.");
         return;
     };
-    if ui.button("+ 새 노트").clicked() {
-        create(app);
-    }
     let q = project_list(app, project);
-    let Some(notes) = q.data else {
-        ui.label(q.error.map(|e| e.message).unwrap_or_else(|| "노트를 불러오고 있어요…".into()));
-        return;
-    };
-    let notes = super::model::ordered(&notes);
-    if notes.is_empty() {
-        ui.label("아직 노트가 없어요. 다음 작업에 필요한 내용을 적어 보세요.");
-    }
     let mut reorder = None;
-    for note in &notes {
-        let selected = app.ui.focused_tab().is_some_and(|t| t.kind == TabKind::Note { id: note.id });
-        let response = ui
-            .add(egui::Button::selectable(selected, &note.title).sense(egui::Sense::click_and_drag()))
-            .on_hover_text("눌러서 열고, 끌어서 순서를 바꿔요");
-        response.dnd_set_drag_payload(Drag { project, id: note.id });
-        if response.clicked() {
-            open_known(app, (*note).clone(), false);
-        }
-        if response.double_clicked() {
-            open_known(app, (*note).clone(), true);
-        }
-        response.context_menu(|ui| {
-            if ui.button("이름 바꾸기").clicked() {
-                open_known(app, (*note).clone(), true);
-                ui.close();
+    match &q.data {
+        Some(notes) => {
+            let notes = super::model::ordered(notes);
+            if notes.is_empty() {
+                widgets::empty_note(ui, "아직 노트가 없어요. 다음 작업에 필요한 내용을 적어 보세요.");
             }
-            if ui.button("삭제").clicked() {
-                if !app.feat.notes.entries.contains_key(&note.id) {
-                    super::observe_ref(app, note);
+            for note in &notes {
+                if let Some(drop) = note_row(app, ui, project, note) {
+                    reorder = Some(drop);
                 }
-                app.feat.notes.delete = Some(note.id);
-                ui.close();
             }
-        });
-        if let Some(drag) = response.dnd_release_payload::<Drag>()
-            && drag.project == project
-            && drag.id != note.id
-        {
-            let after = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.y >= response.rect.center().y);
-            reorder = Some((drag.id, note.id, after));
+        }
+        None => {
+            let text = q.error.as_ref().map(|e| e.message.clone()).unwrap_or_else(|| "노트를 불러오고 있어요…".into());
+            widgets::empty_note(ui, &text);
         }
     }
-    if reorder.is_some() && (q.loading || q.error.is_some()) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(2.0);
+        let w = ui.available_width() - 2.0;
+        if widgets::wide_pill(ui, Some(crate::icons::PLUS), "새 노트", w, 28.0).clicked() {
+            create(app);
+        }
+    });
+    let (Some((id, before, after)), Some(notes)) = (reorder, q.data) else { return };
+    if q.loading || q.error.is_some() {
         app.toast_info("노트 목록을 불러온 뒤 순서를 바꿔 주세요");
         return;
     }
-    if let Some((id, before, after)) = reorder {
-        let mut order: Vec<_> = notes.iter().map(|n| n.id).filter(|n| *n != id).collect();
-        let at = order.iter().position(|n| *n == before).unwrap_or(order.len());
-        order.insert((at + usize::from(after)).min(order.len()), id);
-        for (position, id) in order.into_iter().enumerate() {
-            if let Some(note) = notes.iter().find(|n| n.id == id) {
-                let old_position = app.feat.notes.entries.get(&id).map_or(note.position, |d| d.position);
-                if old_position == position as i64 {
-                    continue;
-                }
-                super::observe_ref(app, note);
-                let d = app.feat.notes.entries.get_mut(&id).unwrap();
-                if d.position == position as i64 {
-                    continue;
-                }
-                d.position = position as i64;
-                d.edit(std::time::Instant::now());
-                d.flush = true;
+    let notes = super::model::ordered(&notes);
+    let mut order: Vec<_> = notes.iter().map(|n| n.id).filter(|n| *n != id).collect();
+    let at = order.iter().position(|n| *n == before).unwrap_or(order.len());
+    order.insert((at + usize::from(after)).min(order.len()), id);
+    for (position, id) in order.into_iter().enumerate() {
+        if let Some(note) = notes.iter().find(|n| n.id == id) {
+            let old_position = app.feat.notes.entries.get(&id).map_or(note.position, |d| d.position);
+            if old_position == position as i64 {
+                continue;
             }
+            super::observe_ref(app, note);
+            let d = app.feat.notes.entries.get_mut(&id).unwrap();
+            if d.position == position as i64 {
+                continue;
+            }
+            d.position = position as i64;
+            d.edit(std::time::Instant::now());
+            d.flush = true;
         }
     }
+}
+
+const ROW_HEIGHT: f32 = 44.0;
+const PREVIEW_CHARS: usize = 120;
+
+/// Title shown for a note; an emptied title still leaves something to click.
+fn display_title(title: &str) -> &str {
+    if title.trim().is_empty() { "제목 없음" } else { title }
+}
+
+/// First line with text, without Markdown heading, quote and list marks; bounded so a long
+/// line is not laid out every frame.
+fn preview(body: &str) -> String {
+    let marks = |c: char| matches!(c, '#' | '>' | '-' | '*' | '+') || c.is_whitespace();
+    match body.lines().map(|l| l.trim_start_matches(marks).trim_end()).find(|l| !l.is_empty()) {
+        Some(line) => line.chars().take(PREVIEW_CHARS).collect(),
+        None => "비어 있음".into(),
+    }
+}
+
+/// One note in the session-row shape: icon, title, then the first body line and when it was
+/// edited. Returns a reorder (dragged note, this note, drop below) when a note is dropped on it.
+fn note_row(app: &mut App, ui: &mut egui::Ui, project: ProjectId, note: &Note) -> Option<(Uuid, Uuid, bool)> {
+    use crate::shell::{data, widgets};
+    use crate::theme::{c, font, icon_font};
+    use egui::{Align2, Pos2, Rect, Vec2};
+    let selected = app.ui.focused_tab().is_some_and(|t| t.kind == TabKind::Note { id: note.id });
+    // Unsaved edits show right away; the saved list catches up after the autosave.
+    let draft = app.feat.notes.entries.get(&note.id);
+    let title = display_title(draft.map_or(&note.title, |d| &d.title)).to_owned();
+    let first_line = preview(draft.map_or(&note.body, |d| &d.body));
+    let edited = format!(" · {}", data::ago(note.updated_at));
+
+    let resp = widgets::row(ui, ROW_HEIGHT, selected, &title).interact(egui::Sense::click_and_drag());
+    let r = resp.rect;
+    let icon = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.top() + 7.0), Vec2::splat(20.0));
+    let icon_color = if selected { c::TEXT_STRONG } else { c::TEXT_2 };
+    ui.painter().text(icon.center(), Align2::CENTER_CENTER, crate::icons::FILE_TEXT, icon_font(14.0), icon_color);
+    let text_x = icon.right() + 8.0;
+    let title_rect = Rect::from_min_max(Pos2::new(text_x, r.top() + 5.0), Pos2::new(r.right() - 8.0, r.top() + 24.0));
+    let cut = widgets::paint_clipped(ui, title_rect, &title, font(13.0), c::TEXT_STRONG, true);
+    let meta_rect = Rect::from_min_max(Pos2::new(text_x, r.top() + 23.0), Pos2::new(r.right() - 8.0, r.top() + 40.0));
+    // The edit time stays whole; only the body line gives way.
+    let edited_w = widgets::text_width(ui, &edited, font(11.5));
+    let line_rect = meta_rect.with_max_x((meta_rect.right() - edited_w).max(meta_rect.left()));
+    let mut job = egui::text::LayoutJob::simple_singleline(first_line, font(11.5), c::TEXT_3);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(line_rect.width());
+    let line = ui.painter().layout_job(job);
+    let line_w = line.size().x;
+    let y = line_rect.center().y - line.size().y / 2.0;
+    ui.painter().with_clip_rect(line_rect.expand2(Vec2::new(0.0, 4.0))).galley(Pos2::new(text_x, y), line, c::TEXT_3);
+    let edited_rect = meta_rect.with_min_x(meta_rect.left() + line_w);
+    widgets::paint_clipped(ui, edited_rect, &edited, font(11.5), c::TEXT_3, true);
+
+    resp.dnd_set_drag_payload(Drag { project, id: note.id });
+    let mut drop = None;
+    if let Some(drag) = resp.dnd_hover_payload::<Drag>()
+        && drag.project == project
+        && drag.id != note.id
+    {
+        let below = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.y >= r.center().y);
+        widgets::drop_line(ui, r, below);
+        if resp.dnd_release_payload::<Drag>().is_some() {
+            drop = Some((drag.id, note.id, below));
+        }
+    }
+    if resp.clicked() {
+        open_known(app, note.clone(), false);
+    }
+    if resp.double_clicked() {
+        open_known(app, note.clone(), true);
+    }
+    resp.context_menu(|ui| {
+        if widgets::menu_item(ui, crate::icons::PENCIL, "이름 바꾸기").clicked() {
+            open_known(app, note.clone(), true);
+        }
+        widgets::menu_sep(ui);
+        if widgets::menu_item_danger(ui, crate::icons::TRASH_2, "삭제…").clicked() {
+            if !app.feat.notes.entries.contains_key(&note.id) {
+                super::observe_ref(app, note);
+            }
+            app.feat.notes.delete = Some(note.id);
+        }
+    });
+    let tip = format!("{title}\n눌러서 열고, 끌어서 순서를 바꿔요");
+    if cut {
+        resp.on_hover_text(tip)
+    } else {
+        resp.on_hover_text_at_pointer(tip)
+    };
+    drop
 }
 
 pub fn timeline_list(app: &mut App, ui: &mut egui::Ui, project: ProjectId) {
@@ -286,37 +359,49 @@ pub fn timeline_list(app: &mut App, ui: &mut egui::Ui, project: ProjectId) {
 }
 
 pub(super) fn delete_dialog(app: &mut App, ctx: &egui::Context) {
+    use crate::shell::modal::{dialog, dialog_title};
+    use crate::theme::{self, c, font};
     let Some(id) = app.feat.notes.delete else { return };
     let title = super::title(app, id);
-    egui::Window::new("노트 삭제").id(egui::Id::unique("delete-note")).collapsible(false).resizable(false).show(
-        ctx,
-        |ui| {
-            ui.label(format!("‘{title}’ 노트를 삭제할까요? 열린 노트 탭도 닫혀요."));
-            if app.feat.notes.entries.get(&id).is_some_and(Draft::dirty) {
-                ui.label("아직 저장하지 않은 내용도 함께 삭제해요.");
+    let unsaved = app.feat.notes.entries.get(&id).is_some_and(Draft::dirty);
+    let deleting = app.feat.notes.deleting;
+    let (mut confirm, mut cancel) = (false, false);
+    let ((), close) = dialog(ctx, "delete-note", 400.0, |ui| {
+        dialog_title(ui, "노트를 삭제할까요?", Some(&format!("‘{title}’ 노트를 삭제해요. 열린 노트 탭도 닫혀요.")));
+        if unsaved {
+            ui.label(egui::RichText::new("아직 저장하지 않은 내용도 함께 삭제해요.").font(font(12.0)).color(c::YELLOW));
+        }
+        ui.add_space(8.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let label = if deleting { "삭제하는 중…" } else { "삭제" };
+            if ui.add_enabled_ui(!deleting, |ui| theme::danger_button(ui, label)).inner.clicked() {
+                confirm = true;
             }
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!app.feat.notes.deleting, egui::Button::new("삭제")).clicked() {
-                    app.feat.notes.deleting = true;
-                    app.hub.call::<NotesDelete>(HostKey::Local, ById { id }, move |app, res| {
-                        app.feat.notes.deleting = false;
-                        match res {
-                            Ok(()) => {
-                                app.feat.notes.delete = None;
-                                app.feat.notes.entries.remove(&id);
-                                remove_tabs(&mut app.ui, id);
-                                app.hub.invalidate(HostKey::Local, &[topic::NOTES]);
-                            }
-                            Err(e) => app.toast_error(&e.message),
-                        }
-                    });
-                }
-                if ui.button("취소").clicked() {
+            if ui.add_enabled_ui(!deleting, |ui| theme::secondary_button(ui, "취소")).inner.clicked() {
+                cancel = true;
+            }
+        });
+    });
+    if deleting {
+        return;
+    }
+    if confirm {
+        app.feat.notes.deleting = true;
+        app.hub.call::<NotesDelete>(HostKey::Local, ById { id }, move |app, res| {
+            app.feat.notes.deleting = false;
+            match res {
+                Ok(()) => {
                     app.feat.notes.delete = None;
+                    app.feat.notes.entries.remove(&id);
+                    remove_tabs(&mut app.ui, id);
+                    app.hub.invalidate(HostKey::Local, &[topic::NOTES]);
                 }
-            });
-        },
-    );
+                Err(e) => app.toast_error(&e.message),
+            }
+        });
+    } else if close || cancel {
+        app.feat.notes.delete = None;
+    }
 }
 
 fn recovery_project(original: Option<ProjectId>, selected: Option<ProjectId>) -> Option<ProjectId> {
@@ -326,6 +411,18 @@ fn recovery_project(original: Option<ProjectId>, selected: Option<ProjectId>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rows_preview_the_first_line_with_text_and_name_empty_parts() {
+        assert_eq!(preview(""), "비어 있음");
+        assert_eq!(preview("  \n\t\n"), "비어 있음");
+        assert_eq!(preview("\n\n  ## 회의 메모  \n내용"), "회의 메모");
+        assert_eq!(preview("- 배포 전 확인\n"), "배포 전 확인");
+        assert_eq!(preview("> 인용\n"), "인용");
+        assert_eq!(preview(&"가".repeat(500)).chars().count(), PREVIEW_CHARS);
+        assert_eq!(display_title("  "), "제목 없음");
+        assert_eq!(display_title("새 노트"), "새 노트");
+    }
+
     #[test]
     fn recovered_global_copies_require_a_project_instead_of_reusing_the_singleton() {
         let project = Uuid::new_v4();

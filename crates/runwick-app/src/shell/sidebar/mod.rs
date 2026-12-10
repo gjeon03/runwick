@@ -111,7 +111,8 @@ pub fn contents(app: &mut App, ui: &mut egui::Ui) {
         );
         sessions::space_header(app, ui);
         egui::ScrollArea::vertical().id_salt("sb-list").auto_shrink([false, false]).show(ui, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin { left: 6, right: 6, top: 0, bottom: 8 }).show(ui, |ui| {
+            // Top margin: the first row keeps about the space the mode switch has above it.
+            egui::Frame::new().inner_margin(egui::Margin { left: 6, right: 6, top: 8, bottom: 8 }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(0.0, 1.0);
                 match (app.ui.sidebar_mode, app.ui.selected_ws) {
                     (SidebarMode::Notes, _) => crate::views::notes::show_sidebar(app, ui),
