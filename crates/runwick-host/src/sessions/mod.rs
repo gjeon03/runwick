@@ -25,7 +25,6 @@ mod snapshot;
 mod stop;
 pub mod term;
 
-pub(crate) use live::is_invisible;
 pub use live::visible;
 
 use crate::host::{Client, ClientId, Ctx, Host};

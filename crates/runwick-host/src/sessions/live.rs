@@ -200,15 +200,14 @@ pub fn clean_title(raw: &str) -> Option<String> {
 
 /// `text` without characters that are invisible yet change how the text around them reads:
 /// controls, bidi embeddings, overrides, isolates and marks (which can make a title read
-/// backwards), zero-width spaces and joiners, soft hyphens, byte order marks, and tag characters
-/// (which can spell a hidden text).
+/// backwards), zero-width spaces and joiners, and byte order marks.
 pub fn visible(text: &str) -> String {
     text.chars().filter(|c| !is_invisible(*c)).collect()
 }
 
-pub(crate) fn is_invisible(c: char) -> bool {
+fn is_invisible(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+        || matches!(c, '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
 }
 
 #[cfg(test)]

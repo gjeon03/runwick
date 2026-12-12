@@ -32,6 +32,7 @@ pub const MIGRATIONS: &[Migration] = &[
     ("collab_1", db::MIGRATION),
     ("collab_2_start_tree", db::TREE_MIGRATION),
     ("collab_3_activity", db::ACTIVITY_MIGRATION),
+    ("collab_4_split", db::SPLIT_MIGRATION),
 ];
 
 /// Longest instruction accepted (a task description, not a file transfer).
@@ -455,7 +456,8 @@ async fn delegate_attempt(host: &Arc<Host>, p: Delegate, previous: Option<&Reque
         .workspace_id
         .or(parent.as_ref().map(|s| s.workspace_id))
         .ok_or_else(|| RpcError::invalid("어느 작업 공간에서 일할지 알 수 없어요"))?;
-    if let Some(branch) = p.split.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+    let split = p.split.as_deref().map(str::trim).filter(|b| !b.is_empty());
+    if let Some(branch) = split {
         workspace_id = crate::worktree::split_for(host, workspace_id, branch).await?.id;
     }
     let ws = crate::projects::get_workspace(&host.store, workspace_id)?;
@@ -505,7 +507,7 @@ async fn delegate_attempt(host: &Arc<Host>, p: Delegate, previous: Option<&Reque
             "작업자 CLI가 시작되는 중이에요".into()
         });
     }
-    db::insert(&host.store, &req, key)?;
+    db::insert_first(&host.store, &req, key, split.is_some())?;
     drop(_slot);
     let who = req.role.clone().unwrap_or_else(|| p.tool.label().to_string());
     engine::note_timeline(host, &req, &format!("{who}에게 맡김: {}", req.title), "start");
@@ -759,6 +761,11 @@ pub(crate) async fn cancel_queued(host: &Arc<Host>, worker: SessionId) -> Result
         Ok(())
     })
     .await
+}
+
+/// Whether delegating to `worker` made the worktree it works in (`--split`).
+pub(crate) fn made_its_worktree(host: &Host, worker: SessionId) -> Result<bool, RpcError> {
+    db::split(&host.store, worker)
 }
 
 /// Workers a person is talking to directly whose run is still alive. A run that ended ends the

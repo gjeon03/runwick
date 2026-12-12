@@ -11,7 +11,7 @@ async fn until_it_waits<T>(command: &mut Pin<&mut impl Future<Output = T>>) {
     assert!(first.is_pending(), "the command did not wait");
 }
 
-/// A command about session `target` whose action counts how often it ran.
+/// A command whose action counts how often it ran.
 fn counted(
     host: &Arc<Host>,
     me: SessionId,
@@ -405,7 +405,7 @@ async fn a_failed_undo_can_be_tried_again() {
 #[tokio::test]
 async fn a_card_shows_its_whole_text_and_nothing_disguised() {
     let (host, me) = (test_host(), Uuid::now_v7());
-    let long = format!("{}\n\t끝에 숨긴 지시", "긴 글 ".repeat(20_000));
+    let long = format!("{}\n\t끝에 숨긴 지시", "긴 글 ".repeat(4_000));
     let card = record(
         &host,
         me,
@@ -474,4 +474,123 @@ async fn windows_hear_of_every_change() {
     heard("no answer");
     done(&host, me, CardKind::NoteAdd, CardTarget::default());
     heard("a recorded card");
+}
+
+/// Ask for `run` and allow it. The command goes on in a task of its own.
+async fn allowed<T: Send + 'static>(
+    host: &Arc<Host>,
+    me: SessionId,
+    target: CardTarget,
+    run: impl Future<Output = Result<T, RpcError>> + Send + 'static,
+) -> tokio::task::JoinHandle<Result<T, RpcError>> {
+    let h = host.clone();
+    let mut command =
+        Box::pin(async move { confirmed(&h, me, CardKind::SessionStart, "시작".into(), None, target, run).await });
+    until_it_waits(&mut command.as_mut()).await;
+    answer(host, &only_card(host, me), true).unwrap();
+    tokio::spawn(command)
+}
+
+/// The only card, once nothing is open about it.
+async fn ended(host: &Host, me: SessionId) -> Card {
+    for _ in 0..500 {
+        let card = only_card(host, me);
+        if !matches!(card.status, CardStatus::Waiting | CardStatus::Running) {
+            return card;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("still open: {:?}", only_card(host, me));
+}
+
+#[tokio::test]
+async fn a_text_too_long_to_show_is_refused_before_anyone_is_asked() {
+    let (host, me, ran) = (test_host(), Uuid::now_v7(), Arc::new(AtomicUsize::new(0)));
+    host.assistant.cards.set_wait(Duration::ZERO);
+    let ask = |summary: String, detail: String| {
+        let ran = ran.clone();
+        let run = async move {
+            ran.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        };
+        confirmed(&host, me, CardKind::Send, summary, Some(detail), CardTarget::default(), run)
+    };
+    let (line, text) = ("가".repeat(1_000), "x".repeat(32 * 1024));
+    for (summary, detail) in [(format!("{line}가"), "x".into()), ("보내기".into(), format!("{text}x"))] {
+        let e = ask(summary, detail).await.unwrap_err();
+        assert_eq!(e.code, codes::INVALID);
+        assert!(e.message.contains(" / ") && e.message.contains("too long to show for confirmation"), "{e}");
+    }
+    assert!(list(&host.store, me).unwrap().is_empty());
+    assert!(host.assistant.cards.waiting().is_empty());
+    // What counts is what the card shows, and that is shown whole.
+    let e = ask(format!("{line}\u{200b}"), format!("{text}\u{e0041}")).await.unwrap_err();
+    assert_eq!(e.code, codes::DECLINED, "asked, and nobody answered");
+    let card = only_card(&host, me);
+    assert_eq!((card.summary, card.detail), (line, Some(text)));
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_long_text_that_asks_nothing_says_how_much_is_missing() {
+    /// Checks the mark at the end and returns how long the rest is.
+    fn kept(text: &str, whole: usize) -> usize {
+        let (head, mark) = text.rsplit_once(" … (").unwrap_or_else(|| panic!("no mark: {text:.80}"));
+        let missing: usize = mark.strip_suffix("자 줄임)").unwrap().parse().unwrap();
+        assert_eq!(head.chars().count() + missing, whole);
+        head.chars().count()
+    }
+    let (host, me) = (test_host(), Uuid::now_v7());
+    let long = |n: usize| "가".repeat(n);
+    let card = record(&host, me, CardKind::Send, long(1_001), Some(long(50_000)), CardTarget::default()).unwrap();
+    assert!(card.summary.chars().count() <= 1_000 && kept(&card.summary, 1_001) > 900);
+    let detail = card.detail.unwrap();
+    assert!(detail.len() <= 32 * 1024 && kept(&detail, 50_000) > 10_000);
+    let item = |n| CardItem { label: long(n), target: CardTarget::default() };
+    let card = record_results(&host, me, long(1_000), vec![item(200), item(201)]).unwrap();
+    assert_eq!((&card.summary, &card.items[0].label), (&long(1_000), &long(200)), "what fits stays whole");
+    assert!(card.items[1].label.chars().count() <= 200 && kept(&card.items[1].label, 201) > 100);
+
+    let me = Uuid::now_v7();
+    let failing = async { Err::<(), _>(RpcError::new(codes::BUSY, "가".repeat(5_000))) };
+    let e = allowed(&host, me, CardTarget::default(), failing).await.await.unwrap().unwrap_err();
+    assert_eq!(e.message.chars().count(), 5_000, "the command gets all of it");
+    let error = ended(&host, me).await.error.unwrap();
+    assert!(error.chars().count() <= 1_000 && kept(&error, 5_000) > 900);
+}
+
+/// Otherwise the window would show no card at all, not even one that waits.
+#[tokio::test]
+async fn a_hundred_of_the_largest_cards_fit_in_one_answer() {
+    use runwick_core::rpc::{Message, ResBody};
+    use runwick_core::wire::Frame;
+    let host = test_host();
+    let quotes = |n: usize| "\"\\".repeat(n / 2);
+    let target = || CardTarget {
+        project_id: Some(Uuid::now_v7()),
+        workspace_id: Some(Uuid::now_v7()),
+        session_id: Some(Uuid::now_v7()),
+        note_id: Some(Uuid::now_v7()),
+    };
+    let fits = |what: &str, me: SessionId| {
+        let cards = list(&host.store, me).unwrap();
+        assert_eq!(cards.len(), 100);
+        let body = ResBody::Ok(serde_json::to_value(&cards).unwrap());
+        assert!(Frame::Message(Message::Res { id: 1, body }).encode().is_ok(), "{what}");
+    };
+    let (asked, done, found) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    for _ in 0..100 {
+        let failing = async { Err::<(), _>(RpcError::internal(quotes(90_000))) };
+        let (summary, detail) = (quotes(1_000), Some(quotes(32 * 1024)));
+        let mut command = pin!(confirmed(&host, asked, CardKind::Send, summary, detail, target(), failing));
+        until_it_waits(&mut command).await;
+        answer(&host, &list(&host.store, asked).unwrap()[0], true).unwrap();
+        command.await.unwrap_err();
+        record(&host, done, CardKind::Send, quotes(90_000), Some(quotes(90_000)), target()).unwrap();
+        let items = (0..20).map(|_| CardItem { label: quotes(10_000), target: target() }).collect();
+        record_results(&host, found, quotes(90_000), items).unwrap();
+    }
+    fits("asked and failed", asked);
+    fits("done", done);
+    fits("found", found);
 }

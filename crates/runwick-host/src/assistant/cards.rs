@@ -8,17 +8,17 @@
 //! - only a window answers or undoes a card (`super::person`);
 //! - the stored status decides. An answer counts only while the card is stored as waiting, and
 //!   an action runs only after the stored status went from waiting to running;
-//! - a card shows the whole text it asks about, without characters that could disguise it.
+//! - a card shows the whole text it asks about, without characters that could disguise it
+//!   (`text`). What is too long to show is not asked.
 
-use super::refs;
-use crate::collab::{self, plain};
+use crate::collab;
 use crate::host::Host;
 use crate::projects::{get_workspace, update_project};
-use crate::sessions::{self, is_invisible};
+use crate::sessions;
 use crate::store::{Store, db_err, opt_ts, ts_from_sql, ts_to_sql};
 use crate::worktree;
 use runwick_core::api::assistant::{Card, CardItem, CardKind, CardStatus, CardTarget, Decide};
-use runwick_core::api::projects::{ProjectId, ProjectUpdate, WorkspaceId, WorkspaceKind};
+use runwick_core::api::projects::{ProjectId, ProjectUpdate, WorkspaceId};
 use runwick_core::api::sessions::{SessionId, SessionUpdate};
 use runwick_core::api::worktree::Remove;
 use runwick_core::rpc::{RpcError, codes, topic};
@@ -32,6 +32,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use uuid::Uuid;
+
+mod text;
+pub(super) use text::shown;
+use text::{MAX_DETAIL, MAX_LABEL, MAX_LINE, one, one_line, shorten};
 
 /// How long a card waits for the person.
 pub const CONFIRM_WAIT: Duration = Duration::from_secs(300);
@@ -112,7 +116,8 @@ impl Drop for Waiter<'_> {
     }
 }
 
-/// Leave a card for something the assistant just did.
+/// Leave a card for something the assistant just did. A text too long for a card is shortened
+/// there, and says so.
 pub fn record(
     host: &Host,
     me: SessionId,
@@ -121,18 +126,20 @@ pub fn record(
     detail: Option<String>,
     target: CardTarget,
 ) -> Result<Card, RpcError> {
-    add(host, new_card(me, kind, CardStatus::Done, summary, detail, target, Vec::new()))
+    add(host, shortened(new_card(me, kind, CardStatus::Done, summary, detail, target, Vec::new())))
 }
 
 /// Leave a card with the first places the assistant found.
 pub fn record_results(host: &Host, me: SessionId, summary: String, mut items: Vec<CardItem>) -> Result<Card, RpcError> {
     items.truncate(MAX_ITEMS);
-    add(host, new_card(me, CardKind::Results, CardStatus::Done, summary, None, CardTarget::default(), items))
+    let card = new_card(me, CardKind::Results, CardStatus::Done, summary, None, CardTarget::default(), items);
+    add(host, shortened(card))
 }
 
 /// Ask the person with a card and, once they allow it, do `run` (which is dropped unpolled
-/// otherwise). `detail` is the whole text they are asked about. The card outlives the caller's
-/// connection: the answer counts even when nobody hears the result any more.
+/// otherwise). `detail` is the whole text they are asked about; `INVALID` when a card cannot show
+/// all of it. The card outlives the caller's connection: the answer counts even when nobody hears
+/// the result any more.
 pub async fn confirmed<T>(
     host: &Arc<Host>,
     me: SessionId,
@@ -144,6 +151,11 @@ pub async fn confirmed<T>(
 ) -> Result<T, RpcError> {
     let pending = &host.assistant.cards;
     let card = new_card(me, kind, CardStatus::Waiting, summary, detail, target, Vec::new());
+    if card.summary.chars().count() > MAX_LINE || card.detail.as_ref().is_some_and(|d| d.len() > MAX_DETAIL) {
+        return Err(RpcError::invalid(
+            "글이 너무 길어 확인 카드에 다 보여 줄 수 없어요 / the text is too long to show for confirmation",
+        ));
+    }
     // Before the card can be seen, so that no answer comes too early to be told.
     let mut waiter = Waiter::new(pending, card.id);
     let id = add(host, card)?.id;
@@ -216,11 +228,10 @@ pub async fn undo(host: &Arc<Host>, id: Uuid) -> Result<Card, RpcError> {
             collab::cancel_queued(host, id).await?;
             sessions::stop_session(host, id, false).await?;
             let s = sessions::update_session(host, SessionUpdate { id, archived: Some(true), ..Default::default() })?;
-            if card.kind == CardKind::Delegate
-                && let Ok(home) = get_workspace(&host.store, s.workspace_id)
-                && home.kind == WorkspaceKind::Worktree
-            {
-                note = format!(" · 분리한 공간은 남겨 뒀어요 ({})", one_line(&home.name));
+            if card.kind == CardKind::Delegate && collab::made_its_worktree(host, id)? {
+                let home = get_workspace(&host.store, s.workspace_id)?;
+                let name = shorten(one_line(&home.name), MAX_LABEL, one);
+                note = format!(" · 분리한 공간은 남겨 뒀어요 ({name})");
             }
         }
     }
@@ -297,17 +308,6 @@ fn changed(host: &Host) {
     host.bus.changed(&[topic::ASSISTANT]);
 }
 
-/// Text as a card shows it: without control characters and those that are invisible or turn the
-/// text around them. Line breaks and tabs stay. An action that passes on the text of its card has
-/// to pass on this, or a part the person never saw would go along.
-pub(super) fn shown(text: &str) -> String {
-    plain(text).chars().filter(|c| matches!(c, '\n' | '\t') || !is_invisible(*c)).collect()
-}
-
-fn one_line(text: &str) -> String {
-    refs::line(&shown(text))
-}
-
 fn new_card(
     assistant_id: SessionId,
     kind: CardKind,
@@ -331,6 +331,16 @@ fn new_card(
         can_undo: false,
         items: items.into_iter().map(|i| CardItem { label: one_line(&i.label), target: i.target }).collect(),
     }
+}
+
+/// A card that asks nothing may leave out the end of a long text.
+fn shortened(mut card: Card) -> Card {
+    card.summary = shorten(card.summary, MAX_LINE, one);
+    card.detail = card.detail.map(|d| shorten(d, MAX_DETAIL, char::len_utf8));
+    for item in &mut card.items {
+        item.label = shorten(std::mem::take(&mut item.label), MAX_LABEL, one);
+    }
+    card
 }
 
 fn add(host: &Host, card: Card) -> Result<Card, RpcError> {
@@ -370,13 +380,14 @@ fn advance(
     to: CardStatus,
     error: Option<&str>,
 ) -> Result<Option<Card>, RpcError> {
+    let error = error.map(|e| shorten(one_line(e), MAX_LINE, one));
     let answered = matches!(to, CardStatus::Running | CardStatus::Denied).then(|| ts_to_sql(&runwick_core::now()));
     store
         .tx(|tx| {
             let moved = tx.execute(
                 "UPDATE assistant_cards SET status = ?3, error = ?4, decided_at = COALESCE(?5, decided_at)
                  WHERE id = ?1 AND status = ?2",
-                params![id, name(from), name(to), error.map(one_line), answered],
+                params![id, name(from), name(to), error, answered],
             )?;
             if moved == 1 { find(tx, id) } else { Ok(None) }
         })

@@ -937,6 +937,28 @@ async fn undoing_a_delegation_cancels_its_queued_work_and_keeps_the_worktree() {
     assert_eq!(request(&t, d.request.id).await.status, ReqStatus::Cancelled);
 }
 
+/// Only a worktree the delegation made is news to the person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undoing_a_delegation_into_an_existing_worktree_says_nothing_of_it() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    t.call::<CollabHold>(Hold { parent_id: me, held: true }).await.unwrap();
+    let split = Delegate {
+        workspace_id: Some(ws),
+        split: Some("feat/shared".into()),
+        ..delegate(me, Tool::Claude, "first", "first")
+    };
+    let first = t.call::<CollabDelegate>(split).await.unwrap().worker.session;
+    let into = Delegate { workspace_id: Some(first.workspace_id), ..delegate(me, Tool::Claude, "second", "second") };
+    let second = t.call::<CollabDelegate>(into).await.unwrap().worker.session;
+    assert_eq!(second.workspace_id, first.workspace_id);
+    let made = session_card(&t, me, CardKind::Delegate, &second);
+    let undone = t.call::<AssistantUndo>(ById { id: made.id }).await.unwrap();
+    assert_eq!((undone.status, undone.summary), (CardStatus::Undone, made.summary));
+    assert!(running(&t, first.id), "the other worker goes on");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn undoing_a_delivered_delegation_stops_the_worker() {
     let t = T::new();

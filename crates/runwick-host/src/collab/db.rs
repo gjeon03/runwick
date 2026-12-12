@@ -14,6 +14,9 @@ pub const ACTIVITY_MIGRATION: &str = "CREATE INDEX collab_requests_recent ON col
 
 pub const TREE_MIGRATION: &str = "ALTER TABLE collab_requests ADD COLUMN start_tree TEXT;";
 
+/// Set on the request whose delegation made the worker's worktree.
+pub const SPLIT_MIGRATION: &str = "ALTER TABLE collab_requests ADD COLUMN split INTEGER NOT NULL DEFAULT 0;";
+
 /// Persist revision and working-tree state together before the task can reach the worker.
 pub fn save_start(store: &Store, r: &Request, tree: Option<&super::changes::TreeState>) -> Result<(), RpcError> {
     let tree = tree.map(serde_json::to_string).transpose().map_err(RpcError::internal)?;
@@ -180,6 +183,28 @@ fn insert_on(c: &rusqlite::Connection, r: &Request, key: Option<&str>) -> rusqli
 pub fn insert(store: &Store, r: &Request, key: Option<&str>) -> Result<(), RpcError> {
     store.with(|c| insert_on(c, r, key)).map_err(db_err)?;
     Ok(())
+}
+
+/// [`insert`] for the request that starts a worker; `split`: in a worktree made for it.
+pub fn insert_first(store: &Store, r: &Request, key: Option<&str>, split: bool) -> Result<(), RpcError> {
+    store
+        .tx(|tx| {
+            insert_on(tx, r, key)?;
+            tx.execute("UPDATE collab_requests SET split = ?2 WHERE id = ?1", params![r.id, split])
+        })
+        .map_err(db_err)?;
+    Ok(())
+}
+
+/// Whether a worktree was made for `worker`.
+pub fn split(store: &Store, worker: SessionId) -> Result<bool, RpcError> {
+    store
+        .with(|c| {
+            c.query_row("SELECT EXISTS (SELECT 1 FROM collab_requests WHERE worker_id = ?1 AND split)", [worker], |r| {
+                r.get(0)
+            })
+        })
+        .map_err(db_err)
 }
 
 /// Store a follow-up for an existing worker only while the worker still belongs to `owner`, in
