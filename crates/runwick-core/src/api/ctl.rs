@@ -3,7 +3,10 @@
 //! session. Places are named by references: `p:<project>`, `w:<project>/<workspace>`, `s:<id>`,
 //! `n:<id>`.
 
+use crate::Ts;
+use crate::api::collab::ReqStatus;
 use crate::api::projects::{Project, Workspace};
+use crate::api::sessions::Tool;
 use crate::method;
 use serde::{Deserialize, Serialize};
 
@@ -94,3 +97,106 @@ method!(CtlProjectUpdate, "ctl.project_update", ProjectEdit => ProjectRow);
 method!(CtlWorkspaces, "ctl.workspaces", Target => Vec<WorkspaceRow>);
 method!(CtlWorktreeNew, "ctl.worktree_new", WorktreeNew => WorkspaceRow);
 method!(CtlWorktreeRemove, "ctl.worktree_remove", Target => ());
+
+/// Which sessions `ctl.sessions` lists; every one in reach without it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionFilter {
+    /// Every state but [`SessionState::Stopped`].
+    Running,
+    /// Only [`SessionState::Waiting`].
+    Waiting,
+}
+
+/// What a session does right now, in one word: never what its program printed.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionState {
+    /// The CLI comes up.
+    Starting,
+    /// It answers (a shell: it prints, or runs a program).
+    Working,
+    /// It asks the person: an approval, a choice, a sign-in.
+    Waiting,
+    /// It runs and has nothing to do.
+    Idle,
+    /// No run.
+    Stopped,
+}
+
+/// A session as the commands print it. Nothing in it is text a program printed on a screen:
+/// such text could pose as an instruction to the assistant.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SessionRow {
+    pub place: Place,
+    pub workspace: Place,
+    pub tool: Tool,
+    pub state: SessionState,
+    /// The assistant that asks started it, or gave it its work.
+    pub mine: bool,
+    pub last_active: Option<Ts>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionsIn {
+    /// Only the sessions of this project.
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub filter: Option<SessionFilter>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StartIn {
+    /// A workspace, or a project for its default workspace.
+    pub place: String,
+    pub tool: Tool,
+    #[serde(default)]
+    pub title: Option<String>,
+    /// The first message to an agent CLI. A shell takes none.
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Rename {
+    pub target: String,
+    pub title: String,
+}
+
+/// Work for a new session that reports back to the assistant.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DelegateIn {
+    /// A workspace, or a project for its default workspace.
+    pub place: String,
+    pub tool: Tool,
+    /// Work in a new worktree on this new branch.
+    #[serde(default)]
+    pub split: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    pub task: String,
+    /// The same key again returns the work it was first used for.
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DelegatedRow {
+    /// What `runwick wait` and `runwick result` take.
+    pub receipt: String,
+    /// The key was used before: this is that work, and nothing new was started.
+    pub reused: bool,
+    pub status: ReqStatus,
+    /// The session that does the work.
+    pub session: SessionRow,
+}
+
+method!(CtlSessions, "ctl.sessions", SessionsIn => Vec<SessionRow>);
+method!(CtlSessionStart, "ctl.session_start", StartIn => SessionRow);
+method!(CtlSessionRename, "ctl.session_rename", Rename => SessionRow);
+method!(CtlSessionStop, "ctl.session_stop", Target => ());
+method!(CtlSessionArchive, "ctl.session_archive", Target => ());
+method!(CtlDelegate, "ctl.delegate", DelegateIn => DelegatedRow);

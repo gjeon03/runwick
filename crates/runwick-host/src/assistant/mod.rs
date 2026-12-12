@@ -57,6 +57,11 @@ pub struct Runtime {
     /// Where the person looks, as the last window to say so reported it.
     focus: Mutex<Focus>,
     pub cards: cards::Pending,
+    /// Held while a command counts the assistant's running sessions and starts one more, so that
+    /// two commands never both find the last free place. Taken before the assignment lock of
+    /// `collab`, which a delegation takes itself; nothing that holds that one takes this. Neither
+    /// is held while a card waits for the person.
+    starting: tokio::sync::Mutex<()>,
 }
 
 impl Runtime {
@@ -126,6 +131,13 @@ pub fn is_assistant(store: &Store, session: &Session) -> bool {
 /// conversation that is the assistant itself.
 pub(crate) fn mark(tx: &Connection, session: SessionId) -> rusqlite::Result<()> {
     tx.execute("INSERT INTO assistant_sessions (session_id) VALUES (?1)", [session])?;
+    Ok(())
+}
+
+/// Note that `assistant` started a new session for the person, inside the transaction that records
+/// it. Only `sessions::record::insert` calls this.
+pub(crate) fn own(tx: &Connection, session: SessionId, assistant: SessionId) -> rusqlite::Result<()> {
+    tx.execute("INSERT INTO assistant_owned (session_id, assistant_id) VALUES (?1, ?2)", params![session, assistant])?;
     Ok(())
 }
 

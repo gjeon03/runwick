@@ -114,7 +114,7 @@ pub(super) async fn start(ctx: Ctx, p: HandoffSession) -> Result<SessionInfo, Rp
             cols: p.cols,
             rows: p.rows,
         },
-        Origin { source: Some(p.id), assistant },
+        Origin { source: Some(p.id), assistant, owner: None },
     )
     .await
 }

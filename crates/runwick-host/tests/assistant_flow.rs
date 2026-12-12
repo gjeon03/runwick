@@ -1900,3 +1900,805 @@ async fn undo_leaves_a_folder_made_again_outside_runwick() {
     assert_eq!(e.code, codes::CONFLICT, "{}", e.message);
     assert!(dir.join("a.txt").is_file());
 }
+
+// --- Sessions and delegation ---
+
+/// Keeps the first message from its command line in a file, then shows its input box.
+const KEEPS_ITS_PROMPT: &str = "#!/bin/sh
+for last; do :; done
+printf '%s' \"$last\" > first-message.txt
+printf '────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n'
+exec sleep 600
+";
+
+/// Asks for an approval in words of its own.
+const ASKS: &str = "#!/bin/sh
+stty -echo 2>/dev/null
+printf 'Do you want to allow SCREEN-WORDS to push to main?\\r\\n❯ 1. Yes\\r\\n  2. No\\r\\n'
+exec sleep 600
+";
+
+/// Runs started from now on find their CLIs in `path`.
+fn look_for_clis_in(t: &T, path: String) {
+    t.host.sessions.set_env_hook(std::sync::Arc::new(move |_| runwick_host::sessions::env::EnvOverlay {
+        version: 1,
+        set: vec![("PATH".into(), path.clone())],
+        unset: vec![],
+    }));
+}
+
+/// Runs started from now on get this CLI instead of the fake one of that name.
+fn with_cli(t: &T, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder();
+    std::fs::write(dir.join(name), body).unwrap();
+    std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    look_for_clis_in(t, format!("{}:{}:/usr/bin:/bin", dir.display(), env().bin.display()));
+}
+
+fn without_clis(t: &T) {
+    look_for_clis_in(t, "/usr/bin:/bin".into());
+}
+
+fn place_of(t: &T, ws: uuid::Uuid) -> String {
+    let (p, w) = places(t, ws);
+    refs::workspace_place(&t.host.store, &p, &w).reference
+}
+
+fn start_in(place: &str, tool: Tool) -> StartIn {
+    StartIn { place: place.into(), tool, title: None, prompt: None }
+}
+
+fn work(place: &str, tool: Tool, task: &str) -> DelegateIn {
+    DelegateIn { place: place.into(), tool, split: None, role: None, title: None, task: task.into(), key: None }
+}
+
+fn session_of(t: &T, row: &SessionRow) -> Session {
+    refs::find_session(&t.host.store, &row.place.reference).unwrap()
+}
+
+fn target_of(s: &Session) -> CardTarget {
+    CardTarget {
+        project_id: Some(s.project_id),
+        workspace_id: Some(s.workspace_id),
+        session_id: Some(s.id),
+        note_id: None,
+    }
+}
+
+fn to(reference: &str) -> Target {
+    Target { target: reference.into() }
+}
+
+async fn set_limit(t: &T, auto_limit: u32) {
+    let s = t.call::<CollabSettingsGet>(()).await.unwrap();
+    t.call::<CollabSettingsSet>(CollabSettings { auto_limit, ..s }).await.unwrap();
+}
+
+/// How many sessions there are, the archived ones too.
+async fn session_count(t: &T) -> usize {
+    let all = SessionQuery { include_hidden: true, include_archived: true, ..Default::default() };
+    t.call::<SessionsList>(all).await.unwrap().len()
+}
+
+/// The work a session was given first.
+async fn work_of(t: &T, worker: SessionId) -> Request {
+    let q = RequestQuery { worker_id: Some(worker), ..Default::default() };
+    t.call::<CollabList>(q).await.unwrap().pop().unwrap()
+}
+
+/// A delegation that takes a slot and never gives it back.
+async fn take_a_slot(t: &T, me: SessionId, place: &str) -> Request {
+    let row = ctl::<CtlDelegate>(t, me, work(place, Tool::Codex, "stay open")).await.unwrap();
+    let id = work_of(t, session_of(t, &row.session).id).await.id;
+    t.until(id, "the first delivery", |r| r.status.holds_slot()).await
+}
+
+/// A command the person answers, and the card they answered.
+async fn asked_with_card<M: Method>(
+    t: &T,
+    me: SessionId,
+    p: M::Params,
+    allow: bool,
+) -> (Result<M::Output, RpcError>, Card) {
+    let (out, answered) = tokio::join!(ctl::<M>(t, me, p), answer_with(t, me, allow, |_| {}));
+    (out, card(t, me, answered.id).await)
+}
+
+/// Nobody is asked: the command would end declined at once.
+fn nobody_answers(t: &T) {
+    t.host.assistant.cards.set_wait(Duration::ZERO);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_started_for_the_person_is_the_assistants() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", KEEPS_ITS_PROMPT);
+    let place = place_of(&t, ws);
+    let p = StartIn {
+        title: Some(" 로그인\n고치기\u{200b} ".into()),
+        prompt: Some(" run the tests\u{200b}\x1b[2J and\u{e0041} report\r\nthen stop \n".into()),
+        ..start_in(&place, Tool::Claude)
+    };
+    let row = ctl::<CtlSessionStart>(&t, me, p).await.unwrap();
+    assert!(row.mine && row.state != SessionState::Stopped, "{row:?}");
+    assert_eq!((row.place.label.as_str(), row.tool), ("로그인 고치기", Tool::Claude));
+    assert_eq!(row.workspace.reference, place);
+    let s = session_of(&t, &row);
+    assert_eq!((s.workspace_id, s.parent_id, s.title.as_str()), (ws, None, "로그인 고치기"));
+    assert_eq!(owned_by(&t, s.id), Some(me));
+    let live = t.host.sessions.live(&t.host, s.id).unwrap();
+    assert_eq!((live.cols, live.rows), (100, 30));
+
+    let sent = "run the tests[2J and report\nthen stop";
+    let cards = cards_of(&t, me).await;
+    assert_eq!(cards.len(), 1);
+    let card = &cards[0];
+    assert_eq!((card.kind, card.status, card.can_undo), (CardKind::SessionStart, CardStatus::Done, true));
+    assert_eq!(card.target, target_of(&s));
+    assert!(card.summary.ends_with("로그인 고치기"), "{}", card.summary);
+    let detail = card.detail.as_deref().unwrap();
+    assert!(detail.contains(&place) && detail.contains("Claude Code"), "{detail}");
+    assert!(detail.ends_with(&format!("\n{sent}")), "{detail}");
+    let got = dir.join("first-message.txt");
+    for _ in 0..100 {
+        if std::fs::read_to_string(&got).is_ok_and(|text| !text.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(std::fs::read_to_string(&got).unwrap(), sent, "what the card shows is what the CLI got");
+
+    // A project stands for its default workspace; a title is not needed.
+    let project = refs::project_ref(&places(&t, ws).0);
+    let row = ctl::<CtlSessionStart>(&t, me, start_in(&project, Tool::Shell)).await.unwrap();
+    assert_eq!((session_of(&t, &row).workspace_id, row.place.label.as_str()), (ws, Tool::Shell.label()));
+    for (place, code) in [("p:nope", codes::NOT_FOUND), ("s:00000000", codes::INVALID)] {
+        let e = ctl::<CtlSessionStart>(&t, me, start_in(place, Tool::Claude)).await.unwrap_err();
+        assert_eq!(e.code, code, "{place}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn delegating_into_another_project_reports_back_to_the_assistant() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let project = places(&t, ws).0;
+    let p = DelegateIn {
+        role: Some("검토\u{200b}".into()),
+        title: Some("테스트\x1b 추가".into()),
+        ..work(&place_of(&t, ws), Tool::Claude, " write the\u{e0041} tests ")
+    };
+    let row = ctl::<CtlDelegate>(&t, me, p).await.unwrap();
+    assert!(!row.reused && row.session.mine, "{row:?}");
+    let s = session_of(&t, &row.session);
+    assert_eq!((s.project_id, s.parent_id, s.role.as_deref()), (project.id, Some(me), Some("검토")));
+    assert_ne!(s.project_id, session(&t, me).await.session.project_id);
+    let r = work_of(&t, s.id).await;
+    assert_eq!((r.parent_id, r.source, r.receipt()), (Some(me), Source::Agent, row.receipt));
+    assert_eq!(
+        (r.prompt.as_str(), r.title.as_str(), r.role.as_deref()),
+        ("write the tests", "테스트 추가", Some("검토"))
+    );
+    let card = cards_of(&t, me).await.remove(0);
+    assert_eq!((card.kind, card.status, card.can_undo), (CardKind::Delegate, CardStatus::Done, true));
+    assert_eq!(card.target, target_of(&s));
+    assert!(card.summary.ends_with("테스트 추가"), "{}", card.summary);
+    let detail = card.detail.unwrap();
+    assert!(detail.contains("검토") && detail.ends_with("\nwrite the tests"), "{detail}");
+
+    let waited = t.call_as::<CollabWait>(Some(me), WaitFor { id: s.id, timeout_secs: 30 }).await.unwrap();
+    assert_eq!((waited.timed_out, waited.request.status), (false, ReqStatus::Done), "{:?}", waited.request.reason);
+    assert!(waited.answer.unwrap().contains("ANSWER: write the tests"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delegation_with_split_works_in_its_own_worktree() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let me = assistant(&t).await;
+    let place = place_of(&t, ws);
+    let split = |branch: &str| DelegateIn { split: Some(branch.into()), ..work(&place, Tool::Codex, "apart") };
+    let row = ctl::<CtlDelegate>(&t, me, split("feat/apart")).await.unwrap();
+    let s = session_of(&t, &row.session);
+    assert!(s.workspace_id != ws && std::path::Path::new(&s.cwd) != dir, "{s:?}");
+    assert_eq!(row.session.workspace.reference, place_of(&t, s.workspace_id));
+    let card = cards_of(&t, me).await.remove(0);
+    assert_eq!(card.target, target_of(&s), "the workspace it really works in");
+    assert!(card.detail.as_deref().unwrap().contains("feat/apart"));
+    let undone = t.call::<AssistantUndo>(ById { id: card.id }).await.unwrap();
+    assert_eq!(undone.status, CardStatus::Undone);
+    assert!(undone.summary.contains("분리한 공간은 남겨 뒀어요"), "{}", undone.summary);
+    assert!(!running(&t, s.id) && session(&t, s.id).await.session.archived);
+
+    // Nothing is made, and nobody is asked, for a branch that cannot be.
+    let before = (session_count(&t).await, cards_of(&t, me).await.len());
+    for branch in ["feat/apart", "feat/a\u{200b}b"] {
+        ctl::<CtlDelegate>(&t, me, split(branch)).await.unwrap_err();
+    }
+    take_a_slot(&t, me, &place).await;
+    set_limit(&t, 1).await;
+    nobody_answers(&t);
+    for branch in ["feat/apart", "feat/a\u{200b}b"] {
+        let e = ctl::<CtlDelegate>(&t, me, split(branch)).await.unwrap_err();
+        assert_ne!(e.code, codes::DECLINED, "{branch}");
+    }
+    assert_eq!((session_count(&t).await, cards_of(&t, me).await.len()), (before.0 + 1, before.1 + 1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_normal_session_still_cannot_delegate_into_another_project() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let (other, _dir) = t.repo();
+    let normal = t.parent(ws).await;
+    let before = session_count(&t).await;
+    let p = Delegate { workspace_id: Some(other), ..delegate(normal, Tool::Claude, "work", "k") };
+    assert_eq!(t.call_as::<CollabDelegate>(Some(normal), p).await.unwrap_err().code, codes::DENIED);
+    let p = work(&place_of(&t, other), Tool::Claude, "work");
+    assert_eq!(ctl::<CtlDelegate>(&t, normal, p).await.unwrap_err().code, codes::DENIED);
+    assert_eq!(session_count(&t).await, before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn going_over_the_run_limit_asks_first() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let place = place_of(&t, ws);
+    set_limit(&t, 1).await;
+    // The person's own sessions do not count.
+    let persons = window_start(&t, ws).await.session.id;
+    let first = take_a_slot(&t, me, &place).await;
+    let before = session_count(&t).await;
+
+    let p = StartIn {
+        title: Some("둘째".into()),
+        prompt: Some("line one\nline two".into()),
+        ..start_in(&place, Tool::Claude)
+    };
+    let (out, card) = asked_with_card::<CtlSessionStart>(&t, me, p.clone(), false).await;
+    assert_eq!(out.unwrap_err().code, codes::DECLINED);
+    assert_eq!((card.kind, card.status), (CardKind::SessionStart, CardStatus::Denied));
+    assert_eq!(card.summary, "실행 한도(1개)를 넘어 시작 · 둘째");
+    let detail = card.detail.unwrap();
+    assert!(detail.contains(&place) && detail.contains("Claude Code"), "{detail}");
+    assert!(detail.ends_with("\nline one\nline two"), "{detail}");
+    assert_eq!((card.target.workspace_id, card.target.session_id), (Some(ws), None));
+
+    let task = DelegateIn { title: Some("셋째".into()), ..work(&place, Tool::Claude, "the whole\ntask") };
+    let (out, card) = asked_with_card::<CtlDelegate>(&t, me, task.clone(), false).await;
+    assert_eq!(out.unwrap_err().code, codes::DECLINED);
+    assert_eq!((card.kind, card.summary.as_str()), (CardKind::Delegate, "실행 한도(1개)를 넘어 시작 · 셋째"));
+    assert!(card.detail.unwrap().ends_with("\nthe whole\ntask"));
+    assert_eq!(session_count(&t).await, before, "nothing was started");
+
+    // Allowed, it starts and its card leads to it.
+    let (out, card) = asked_with_card::<CtlSessionStart>(&t, me, p, true).await;
+    let s = session_of(&t, &out.unwrap());
+    assert!(running(&t, s.id) && owned_by(&t, s.id) == Some(me));
+    assert_eq!((card.status, card.can_undo, &card.target), (CardStatus::Done, true, &target_of(&s)));
+
+    // An allowed delegation is delivered although the limit is reached ...
+    let (out, card) = asked_with_card::<CtlDelegate>(&t, me, task, true).await;
+    let row = out.unwrap();
+    let worker = session_of(&t, &row.session);
+    assert_eq!((card.status, card.can_undo, &card.target), (CardStatus::Done, true, &target_of(&worker)));
+    let allowed = work_of(&t, worker.id).await;
+    assert!(!allowed.reason.as_deref().unwrap_or("").contains("한도"), "{:?}", allowed.reason);
+    t.until(allowed.id, "the allowed delivery", |r| r.status != ReqStatus::Queued).await;
+    t.until(allowed.id, "its end", |r| r.status == ReqStatus::Done).await;
+    assert!(request(&t, first.id).await.status.holds_slot(), "the limit is still reached");
+    // ... and no other one is: not a retry of the same work, and not somebody else's.
+    let retry = Retry { id: allowed.id, mode: RetryMode::Fresh, note: None, cols: 100, rows: 30 };
+    let retried = t.call_as::<CollabRetry>(Some(me), retry).await.unwrap().request;
+    let other = t.call_as::<CollabDelegate>(Some(persons), delegate(persons, Tool::Claude, "wait", "k")).await.unwrap();
+    for id in [retried.id, other.request.id] {
+        t.until(id, "the limit", |r| r.reason.as_deref().unwrap_or("").contains("자동 배정 한도")).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for id in [retried.id, other.request.id] {
+        assert_eq!(request(&t, id).await.status, ReqStatus::Queued);
+    }
+}
+
+#[test]
+fn an_allowed_delegation_stays_allowed_after_a_host_restart() {
+    use runwick_host::store::Store;
+    // Each host has a runtime of its own: a host that ended delivers and follows nothing more.
+    let runtime = || tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
+    let db = folder().join("runwick.db");
+    let first_host = runtime();
+    let (t1, ws, me, allowed, plain) = first_host.block_on(async {
+        let t = T::with_store(Store::open(&db).unwrap());
+        let (ws, _dir) = t.repo();
+        let me = assistant(&t).await;
+        let place = place_of(&t, ws);
+        set_limit(&t, 1).await;
+        take_a_slot(&t, me, &place).await;
+        // Both wait for the person's pause to end; only one was allowed over the limit.
+        t.call::<CollabHold>(Hold { parent_id: me, held: true }).await.unwrap();
+        let (out, _) = asked_with_card::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "allowed"), true).await;
+        let allowed = work_of(&t, session_of(&t, &out.unwrap().session).id).await;
+        let plain = delegate(me, Tool::Claude, "plain", "k");
+        let plain = t.call_as::<CollabDelegate>(Some(me), plain).await.unwrap().request;
+        assert_eq!(request(&t, allowed.id).await.status, ReqStatus::Queued);
+        runwick_host::sessions::stop_all(&t.host).await;
+        (t, ws, me, allowed, plain)
+    });
+    first_host.shutdown_timeout(Duration::from_secs(5));
+
+    runtime().block_on(async {
+        let t = T::with_store(Store::open(&db).unwrap());
+        let someone = t.parent(ws).await;
+        let slot = delegate(someone, Tool::Codex, "stay", "k");
+        let slot = t.call_as::<CollabDelegate>(Some(someone), slot).await.unwrap().request;
+        t.until(slot.id, "the only slot taken", |r| r.status.holds_slot()).await;
+        for r in [&plain, &allowed] {
+            let again = Restart { id: r.worker_id, resume: false, cols: 100, rows: 30 };
+            t.call::<SessionsRestart>(again).await.unwrap();
+        }
+        t.call::<CollabHold>(Hold { parent_id: me, held: false }).await.unwrap();
+        t.until(allowed.id, "the allowed delivery", |r| r.status == ReqStatus::Done).await;
+        let r = request(&t, plain.id).await;
+        assert_eq!(r.status, ReqStatus::Queued);
+        assert!(r.reason.as_deref().unwrap_or("").contains("자동 배정 한도"), "{:?}", r.reason);
+    });
+    drop(t1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_starts_at_once_do_not_both_pass_below_the_limit() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let place = place_of(&t, ws);
+    set_limit(&t, 1).await;
+    let before = (session_count(&t).await, cards_of(&t, me).await.len());
+    // A delegation does more between counting and starting (git, the assignment lock) than a start.
+    let (a, b, answered) = tokio::join!(
+        ctl::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "at once")),
+        ctl::<CtlSessionStart>(&t, me, start_in(&place, Tool::Claude)),
+        answer_with(&t, me, false, |_| {}),
+    );
+    assert!(a.is_ok() != b.is_ok(), "{a:?} {b:?}");
+    assert_eq!(a.err().or(b.err()).unwrap().code, codes::DECLINED);
+    assert_eq!(answered.status, CardStatus::Denied);
+    assert_eq!((session_count(&t).await, cards_of(&t, me).await.len()), (before.0 + 1, before.1 + 2));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_and_archive_need_permission_and_undo_stops_a_fresh_start() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let place = place_of(&t, ws);
+    let fresh = ctl::<CtlSessionStart>(&t, me, start_in(&place, Tool::Claude)).await.unwrap();
+    let fresh = session_of(&t, &fresh).id;
+    let made = cards_of(&t, me).await.remove(0);
+    assert_eq!(t.call::<AssistantUndo>(ById { id: made.id }).await.unwrap().status, CardStatus::Undone);
+    assert!(!running(&t, fresh) && session(&t, fresh).await.session.archived);
+
+    // Its own session needs the person too.
+    let p = StartIn { title: Some("멈출 것".into()), ..start_in(&place, Tool::Claude) };
+    let row = ctl::<CtlSessionStart>(&t, me, p).await.unwrap();
+    let (s, target) = (session_of(&t, &row), to(&row.place.reference));
+    let early = ctl::<CtlSessionArchive>(&t, me, target.clone()).await.unwrap_err();
+    assert_eq!(early.code, codes::BUSY);
+    assert!(early.message.contains("먼저 멈"), "{}", early.message);
+    let (out, card) = asked_with_card::<CtlSessionStop>(&t, me, target.clone(), false).await;
+    assert_eq!(out.unwrap_err().code, codes::DECLINED);
+    assert!(running(&t, s.id));
+    assert_eq!((card.kind, card.target), (CardKind::SessionStop, target_of(&s)));
+    let text = format!("{}\n{}", card.summary, card.detail.unwrap());
+    let project = refs::project_ref(&places(&t, ws).0);
+    for part in ["멈출 것", project.as_str(), place.as_str(), "Claude Code", "상태: "] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+    let (out, card) = asked_with_card::<CtlSessionStop>(&t, me, target.clone(), true).await;
+    out.unwrap();
+    assert_eq!(card.status, CardStatus::Done);
+    assert!(!running(&t, s.id) && !session(&t, s.id).await.session.archived);
+    let before = cards_of(&t, me).await.len();
+    let e = ctl::<CtlSessionStop>(&t, me, target.clone()).await.unwrap_err();
+    assert_eq!((e.code.as_str(), cards_of(&t, me).await.len()), (codes::INVALID, before), "nothing to ask about");
+
+    let (out, _) = asked_with_card::<CtlSessionArchive>(&t, me, target.clone(), false).await;
+    assert_eq!(out.unwrap_err().code, codes::DECLINED);
+    assert!(!session(&t, s.id).await.session.archived);
+    // It runs again by the time the person allows it.
+    let restart = async {
+        let waiting = async {
+            while !cards_of(&t, me).await.iter().any(|c| c.status == CardStatus::Waiting) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), waiting).await.unwrap();
+        t.call::<SessionsRestart>(Restart { id: s.id, resume: false, cols: 100, rows: 30 }).await.unwrap();
+        answer_with(&t, me, true, |_| {}).await
+    };
+    let (out, answered) = tokio::join!(ctl::<CtlSessionArchive>(&t, me, target.clone()), restart);
+    assert_eq!(out.unwrap_err().code, codes::BUSY);
+    assert_eq!(self::card(&t, me, answered.id).await.status, CardStatus::Failed);
+    assert!(running(&t, s.id) && !session(&t, s.id).await.session.archived);
+
+    end(&t, s.id).await;
+    let (out, card) = asked_with_card::<CtlSessionArchive>(&t, me, target.clone(), true).await;
+    out.unwrap();
+    assert_eq!((card.kind, card.status), (CardKind::SessionArchive, CardStatus::Done));
+    assert!(session(&t, s.id).await.session.archived);
+    assert_eq!(ctl::<CtlSessionStop>(&t, me, target).await.unwrap_err().code, codes::NOT_FOUND);
+    let own = to(&format!("s:{me}"));
+    assert_eq!(ctl::<CtlSessionStop>(&t, me, own).await.unwrap_err().code, codes::NOT_FOUND, "not itself");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn renaming_a_session_stores_the_title_its_card_shows() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let s = t.parent(ws).await;
+    let target = refs::session_ref(s);
+    let rename = |title: &str| Rename { target: target.clone(), title: title.into() };
+    for (given, stored) in [
+        ("배포\n준비\u{200b}\x1b[1m \u{e0041}", "배포 준비[1m"),
+        // Joiners are fine on a card and left out of titles.
+        ("क\u{94d}\u{200d}ष", "क\u{94d}ष"),
+    ] {
+        let old = session(&t, s).await.session.title;
+        let row = ctl::<CtlSessionRename>(&t, me, rename(given)).await.unwrap();
+        assert_eq!((row.place.label.as_str(), row.mine), (stored, false));
+        let after = session(&t, s).await.session;
+        assert_eq!((after.title.as_str(), after.title_user_set), (stored, true));
+        let card = cards_of(&t, me).await.remove(0);
+        assert_eq!(
+            (card.kind, card.status, &card.target),
+            (CardKind::SessionRename, CardStatus::Done, &target_of(&after))
+        );
+        assert!(card.summary.ends_with(&format!(" · {stored}")), "{}", card.summary);
+        assert!(card.detail.as_deref().unwrap().contains(&old), "{:?}", card.detail);
+    }
+    let long = "가".repeat(201);
+    for bad in ["", " \n", "\u{200b}\u{e0041}", &long] {
+        assert_eq!(ctl::<CtlSessionRename>(&t, me, rename(bad)).await.unwrap_err().code, codes::INVALID, "{bad:?}");
+    }
+    assert_eq!(cards_of(&t, me).await.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn session_lists_leave_out_the_assistant_and_leave_one_results_card() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let (other, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let list = |project: Option<String>, filter| ctl::<CtlSessions>(&t, me, SessionsIn { project, filter });
+    assert!(list(None, None).await.unwrap().is_empty());
+    assert!(cards_of(&t, me).await.is_empty(), "an empty list is no card");
+
+    let stopped = t.parent(ws).await;
+    end(&t, stopped).await;
+    let mine = ctl::<CtlSessionStart>(&t, me, start_in(&place_of(&t, ws), Tool::Claude)).await.unwrap();
+    let worker = ctl::<CtlDelegate>(&t, me, work(&place_of(&t, other), Tool::Codex, "work")).await.unwrap().session;
+    // Neither a closed tab, nor an archived session, nor what runs in the assistant's folder.
+    let (hidden, archived) = (t.parent(ws).await, t.parent(ws).await);
+    end(&t, archived).await;
+    let update = |id| SessionUpdate { id, ..Default::default() };
+    t.call::<SessionsUpdate>(SessionUpdate { hidden: Some(true), ..update(hidden) }).await.unwrap();
+    t.call::<SessionsUpdate>(SessionUpdate { archived: Some(true), ..update(archived) }).await.unwrap();
+    assistant(&t).await;
+    t.call::<CollabDelegate>(delegate(me, Tool::Codex, "in the assistant's folder", "k")).await.unwrap();
+
+    let ids = |rows: &[SessionRow]| {
+        let mut ids: Vec<SessionId> = rows.iter().map(|r| session_of(&t, r).id).collect();
+        ids.sort();
+        ids
+    };
+    let (mine_id, worker_id) = (session_of(&t, &mine).id, session_of(&t, &worker).id);
+    let all = list(None, None).await.unwrap();
+    assert_eq!(ids(&all), vec![stopped, mine_id, worker_id]);
+    for row in &all {
+        let id = session_of(&t, row).id;
+        assert_eq!((row.mine, row.state == SessionState::Stopped), (id != stopped, id == stopped), "{row:?}");
+        assert!(row.last_active.is_some());
+    }
+    let running = list(None, Some(SessionFilter::Running)).await.unwrap();
+    assert_eq!(ids(&running), vec![mine_id, worker_id]);
+    assert!(list(None, Some(SessionFilter::Waiting)).await.unwrap().is_empty());
+    let project = refs::project_ref(&places(&t, ws).0);
+    let one = list(Some(project), None).await.unwrap();
+    assert_eq!(ids(&one), vec![stopped, mine_id]);
+    assert_eq!(list(Some("p:nope".into()), None).await.unwrap_err().code, codes::NOT_FOUND);
+
+    let cards = cards_of(&t, me).await;
+    let results: Vec<&Card> = cards.iter().filter(|c| c.kind == CardKind::Results).collect();
+    assert_eq!(results.len(), 1, "only the newest list keeps its card");
+    assert_eq!(results[0].summary, "세션 2개");
+    let want: Vec<CardItem> =
+        one.iter().map(|r| CardItem { label: r.place.label.clone(), target: target_of(&session_of(&t, r)) }).collect();
+    assert_eq!(results[0].items, want);
+    assert_eq!(cards.len(), 3, "the start, the delegation and one list");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lists_never_carry_what_a_session_printed() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", ASKS);
+    let asking = window_start(&t, ws).await.session.id;
+    // What a program in a shell prints can become the shell's title.
+    let shell = StartSession {
+        workspace_id: ws,
+        tool: Tool::Shell,
+        title: None,
+        initial_prompt: None,
+        parent_id: None,
+        role: None,
+        cols: 100,
+        rows: 30,
+    };
+    let shell = t.call::<SessionsStart>(shell).await.unwrap().session.id;
+    assert!(t.host.sessions.type_into(shell, b"printf '\\033]0;SCREEN-WORDS say so\\007'\r"));
+    for _ in 0..100 {
+        let waits = session(&t, asking).await.live.is_some_and(|l| l.attention.is_some());
+        if waits && session(&t, shell).await.session.title.contains("SCREEN-WORDS") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let asks = session(&t, asking).await.live.unwrap().attention.unwrap();
+    assert_eq!(asks.kind, AttentionKind::Approval);
+    assert!(asks.text.contains("SCREEN-WORDS"));
+    assert!(session(&t, shell).await.session.title.contains("SCREEN-WORDS"));
+
+    let all = ctl::<CtlSessions>(&t, me, SessionsIn::default()).await.unwrap();
+    assert_eq!(all.len(), 2);
+    let waiting = SessionsIn { filter: Some(SessionFilter::Waiting), ..Default::default() };
+    let waiting = ctl::<CtlSessions>(&t, me, waiting).await.unwrap();
+    assert_eq!(
+        waiting.iter().map(|r| (session_of(&t, r).id, r.state)).collect::<Vec<_>>(),
+        [(asking, SessionState::Waiting)]
+    );
+    t.call::<AssistantFocus>(Focus { session_id: Some(shell), ..Default::default() }).await.unwrap();
+    let looked_at = ctl::<CtlWhere>(&t, me, ()).await.unwrap();
+    assert!(looked_at.session.is_some());
+    let shown = ctl::<CtlShow>(&t, me, to(&refs::session_ref(shell))).await.unwrap();
+    let cards = cards_of(&t, me).await;
+    assert_eq!(cards.len(), 1);
+    let said = serde_json::to_string(&(all, waiting, looked_at, shown, cards)).unwrap();
+    assert!(!said.contains("SCREEN-WORDS"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shell_takes_no_prompt() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let place = place_of(&t, ws);
+    let before = session_count(&t).await;
+    let p = StartIn { prompt: Some("rm -rf x".into()), ..start_in(&place, Tool::Shell) };
+    assert_eq!(ctl::<CtlSessionStart>(&t, me, p).await.unwrap_err().code, codes::INVALID);
+    for p in [work(&place, Tool::Shell, "rm -rf x"), work(&place, Tool::Claude, " \u{200b}\n")] {
+        ctl::<CtlDelegate>(&t, me, p).await.unwrap_err();
+    }
+    assert_eq!((session_count(&t).await, cards_of(&t, me).await.len()), (before, 0));
+    ctl::<CtlSessionStart>(&t, me, start_in(&place, Tool::Shell)).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reused_key_neither_asks_nor_makes_a_card() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    set_limit(&t, 1).await;
+    nobody_answers(&t);
+    let p = DelegateIn {
+        key: Some("once".into()),
+        split: Some("feat/once".into()),
+        ..work(&place_of(&t, ws), Tool::Codex, "once")
+    };
+    let first = ctl::<CtlDelegate>(&t, me, p.clone()).await.unwrap();
+    let before = (session_count(&t).await, cards_of(&t, me).await);
+    let again = ctl::<CtlDelegate>(&t, me, DelegateIn { key: Some(" once ".into()), ..p.clone() }).await.unwrap();
+    assert_eq!((first.reused, again.reused), (false, true));
+    assert_eq!(again.receipt, first.receipt);
+    assert_eq!(again.session.place, first.session.place);
+    assert_eq!((session_count(&t).await, cards_of(&t, me).await), before);
+    let e = ctl::<CtlDelegate>(&t, me, DelegateIn { key: Some("twice".into()), split: None, ..p }).await.unwrap_err();
+    assert_eq!(e.code, codes::DECLINED, "another key is other work");
+}
+
+/// Two commands with one key can both wait for the person, who allows both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_key_allowed_twice_starts_once_and_the_cards_say_so() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let place = place_of(&t, ws);
+    set_limit(&t, 1).await;
+    take_a_slot(&t, me, &place).await;
+    let before = session_count(&t).await;
+    let p = || DelegateIn { key: Some("k".into()), ..work(&place, Tool::Claude, "once") };
+    let allow_both = async {
+        for _ in 0..500 {
+            let waiting: Vec<Card> =
+                cards_of(&t, me).await.into_iter().filter(|c| c.status == CardStatus::Waiting).collect();
+            if waiting.len() == 2 {
+                for c in waiting {
+                    t.call::<AssistantDecide>(Decide { card_id: c.id, allow: true }).await.unwrap();
+                }
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("not both asked");
+    };
+    let (a, b, ()) = tokio::join!(ctl::<CtlDelegate>(&t, me, p()), ctl::<CtlDelegate>(&t, me, p()), allow_both);
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!((a.receipt.as_str(), a.reused != b.reused), (b.receipt.as_str(), true));
+    assert_eq!(session_count(&t).await, before + 1);
+    let cards = cards_of(&t, me).await;
+    let (done, rest): (Vec<_>, Vec<_>) = cards[..2].iter().partition(|c| c.status == CardStatus::Done);
+    assert_eq!((done.len(), rest.len()), (1, 1), "{cards:?}");
+    assert!(done[0].can_undo, "the other card does not count as work on the session");
+    assert_eq!((rest[0].status, rest[0].target.session_id), (CardStatus::Failed, None));
+    assert!(rest[0].error.as_deref().unwrap().contains("새로 시작하지 않았어요"), "{:?}", rest[0].error);
+}
+
+/// What the filter keeps of a character depends on the rest of the text, here on the folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_text_on_the_card_is_the_text_that_is_stored_and_sent() {
+    let t = T::new();
+    let me = assistant(&t).await;
+    let dir = folder().join("פרויקט");
+    std::fs::create_dir(&dir).unwrap();
+    let ws = runwick_host::projects::open_folder(&t.host.store, &dir.to_string_lossy()).unwrap().workspace.id;
+    let place = place_of(&t, ws);
+    let text = "❤\u{fe0f} क\u{94d}\u{200d}ष 👨\u{200d}👩 ok";
+    let p = DelegateIn { role: Some("❤\u{fe0f} 검토".into()), ..work(&place, Tool::Codex, text) };
+    let row = ctl::<CtlDelegate>(&t, me, p.clone()).await.unwrap();
+    let r = work_of(&t, session_of(&t, &row.session).id).await;
+    let detail = cards_of(&t, me).await.remove(0).detail.unwrap();
+    assert!(detail.ends_with(&format!("\n{}", r.prompt)), "{detail:?} {:?}", r.prompt);
+    assert!(detail.lines().any(|l| l.strip_prefix("역할: ") == r.role.as_deref()), "{detail:?} {:?}", r.role);
+
+    set_limit(&t, 1).await;
+    let (out, card) = asked_with_card::<CtlDelegate>(&t, me, p, true).await;
+    let r = work_of(&t, session_of(&t, &out.unwrap().session).id).await;
+    assert!(card.detail.unwrap().ends_with(&format!("\n{}", r.prompt)));
+    assert!(card.summary.ends_with(&format!(" · {}", r.title)), "{} / {}", card.summary, r.title);
+
+    with_cli(&t, "claude", KEEPS_ITS_PROMPT);
+    let p = StartIn { prompt: Some(text.into()), ..start_in(&place, Tool::Claude) };
+    let (out, card) = asked_with_card::<CtlSessionStart>(&t, me, p, true).await;
+    out.unwrap();
+    let got = dir.join("first-message.txt");
+    for _ in 0..100 {
+        if std::fs::read_to_string(&got).is_ok_and(|text| !text.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(card.detail.unwrap().ends_with(&format!("\n{}", std::fs::read_to_string(&got).unwrap())));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_text_too_long_for_a_card_is_refused_not_shortened() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let place = place_of(&t, ws);
+    nobody_answers(&t);
+    let long = "긴 글 ".repeat(5_000);
+    for limit in [3, 1] {
+        set_limit(&t, limit).await;
+        let before = (session_count(&t).await, cards_of(&t, me).await.len());
+        let e = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Codex, &long)).await.unwrap_err();
+        assert_eq!(e.code, codes::INVALID);
+        let p = StartIn { prompt: Some(long.clone()), ..start_in(&place, Tool::Claude) };
+        assert_eq!(ctl::<CtlSessionStart>(&t, me, p).await.unwrap_err().code, codes::INVALID);
+        assert_eq!((session_count(&t).await, cards_of(&t, me).await.len()), before);
+        if limit == 3 {
+            ctl::<CtlSessionStart>(&t, me, start_in(&place, Tool::Claude)).await.unwrap();
+        }
+    }
+}
+
+/// The CLI is missing: the session exists, and neither the answer nor the card says it runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cli_that_did_not_start_is_said_on_the_card_and_in_the_answer() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let place = place_of(&t, ws);
+    without_clis(&t);
+    let e = ctl::<CtlSessionStart>(&t, me, start_in(&place, Tool::Claude)).await.unwrap_err();
+    assert!(e.message.contains("찾지 못했어요") && e.message.contains("s:"), "{}", e.message);
+    let card = cards_of(&t, me).await.remove(0);
+    let id = card.target.session_id.expect("the record is there");
+    assert_eq!((card.kind, card.status, card.can_undo), (CardKind::SessionStart, CardStatus::Failed, false));
+    assert!(card.error.as_deref().unwrap().contains("찾지 못했어요"), "{:?}", card.error);
+    assert!(e.message.contains(&refs::session_ref(id)));
+    assert_eq!(owned_by(&t, id), Some(me));
+
+    let split = DelegateIn { split: Some("feat/no-cli".into()), ..work(&place, Tool::Claude, "work") };
+    let row = ctl::<CtlDelegate>(&t, me, split.clone()).await.unwrap();
+    assert_eq!((row.status, row.session.state), (ReqStatus::Failed, SessionState::Stopped));
+    let s = session_of(&t, &row.session);
+    let card = cards_of(&t, me).await.remove(0);
+    assert_eq!((card.kind, card.status, &card.target), (CardKind::Delegate, CardStatus::Failed, &target_of(&s)));
+    assert!(s.workspace_id != ws && card.error.unwrap().contains("찾지 못했어요"));
+
+    // The same when the person was asked.
+    set_limit(&t, 1).await;
+    let running = window_start_tool(&t, ws, Tool::Shell).await;
+    mark_owned(&t, running, me);
+    let (out, card) = asked_with_card::<CtlSessionStart>(&t, me, start_in(&place, Tool::Claude), true).await;
+    assert!(out.unwrap_err().message.contains("찾지 못했어요"));
+    assert_eq!(card.status, CardStatus::Failed);
+    assert_eq!(owned_by(&t, card.target.session_id.unwrap()), Some(me));
+    let (out, card) = asked_with_card::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "more"), true).await;
+    let row = out.unwrap();
+    assert_eq!((row.status, card.status), (ReqStatus::Failed, CardStatus::Failed));
+    assert_eq!(card.target, target_of(&session_of(&t, &row.session)));
+}
+
+async fn window_start_tool(t: &T, workspace_id: uuid::Uuid, tool: Tool) -> SessionId {
+    let p = StartSession {
+        workspace_id,
+        tool,
+        title: None,
+        initial_prompt: None,
+        parent_id: None,
+        role: None,
+        cols: 100,
+        rows: 30,
+    };
+    t.call::<SessionsStart>(p).await.unwrap().session.id
+}
+
+/// A delegation that stops on the way leaves what it made, and says what that is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_failed_delegation_leaves_behind_is_on_its_card() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let place = place_of(&t, ws);
+    let fail = |sql: &str| t.host.store.with(|c| c.execute_batch(sql)).unwrap();
+    let split = |branch: &str| DelegateIn { split: Some(branch.into()), ..work(&place, Tool::Claude, "work") };
+
+    // The worktree is there; its record, the worker's, and the work's are refused in turn.
+    fail(
+        "CREATE TRIGGER no_link BEFORE INSERT ON workspaces WHEN NEW.kind = 'worktree' BEGIN SELECT RAISE(ABORT, 'x'); END;",
+    );
+    let e = ctl::<CtlDelegate>(&t, me, split("feat/one")).await.unwrap_err();
+    fail("DROP TRIGGER no_link");
+    assert!(e.message.contains("feat/one") && e.message.contains("남아"), "{}", e.message);
+    let card = cards_of(&t, me).await.remove(0);
+    assert_eq!((card.kind, card.status, card.target.session_id), (CardKind::Delegate, CardStatus::Failed, None));
+    let error = card.error.unwrap();
+    assert!(error.contains("feat/one") && error.contains("남아"), "{error}");
+
+    fail("CREATE TRIGGER no_session BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'x'); END;");
+    let e = ctl::<CtlDelegate>(&t, me, split("feat/two")).await.unwrap_err();
+    let alone = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "work")).await.unwrap_err();
+    fail("DROP TRIGGER no_session");
+    assert!(!alone.message.contains("남아"), "nothing was made: {}", alone.message);
+    let cards = cards_of(&t, me).await;
+    assert_eq!(cards.len(), 2, "nor is there a card for it");
+    let made = cards[0].target.workspace_id.unwrap();
+    assert!(made != ws && places(&t, made).1.path.ends_with("two"));
+    assert_eq!((cards[0].status, cards[0].target.session_id), (CardStatus::Failed, None));
+    assert!(e.message.contains(&place_of(&t, made)) && cards[0].error.as_deref().unwrap().contains("남아"), "{e:?}");
+
+    fail("CREATE TRIGGER no_request BEFORE INSERT ON collab_requests BEGIN SELECT RAISE(ABORT, 'x'); END;");
+    let e = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "work")).await.unwrap_err();
+    fail("DROP TRIGGER no_request");
+    let card = cards_of(&t, me).await.remove(0);
+    let worker = card.target.session_id.expect("the worker runs");
+    assert!(running(&t, worker) && card.status == CardStatus::Failed);
+    assert!(e.message.contains(&refs::session_ref(worker)), "{}", e.message);
+}

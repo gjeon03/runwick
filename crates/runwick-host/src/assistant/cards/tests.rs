@@ -434,6 +434,21 @@ async fn results_keep_the_first_twenty_places() {
     assert_eq!(only_card(&host, me), card);
 }
 
+/// Lists are not what the assistant did: they must not push those cards out of the list.
+#[tokio::test]
+async fn a_conversation_keeps_only_its_newest_results() {
+    let (host, me, other) = (test_host(), Uuid::now_v7(), Uuid::now_v7());
+    let item = || vec![CardItem { label: "s".into(), target: session_target(Uuid::now_v7()) }];
+    let kept = done(&host, me, CardKind::SessionStart, session_target(Uuid::now_v7()));
+    let elsewhere = record_results(&host, other, "세션 1개".into(), item()).unwrap();
+    let mut newest = None;
+    for _ in 0..3 {
+        newest = Some(record_results(&host, me, "세션 1개".into(), item()).unwrap());
+    }
+    assert_eq!(list(&host.store, me).unwrap(), vec![newest.unwrap(), kept]);
+    assert_eq!(only_card(&host, other), elsewhere);
+}
+
 #[tokio::test]
 async fn a_conversation_lists_its_newest_hundred_cards() {
     let (host, me, other) = (test_host(), Uuid::now_v7(), Uuid::now_v7());
@@ -587,8 +602,11 @@ async fn a_hundred_of_the_largest_cards_fit_in_one_answer() {
         answer(&host, &list(&host.store, asked).unwrap()[0], true).unwrap();
         command.await.unwrap_err();
         record(&host, done, CardKind::Send, quotes(90_000), Some(quotes(90_000)), target()).unwrap();
+        // One conversation keeps one such card; this is the size of a hundred.
         let items = (0..20).map(|_| CardItem { label: quotes(10_000), target: target() }).collect();
-        record_results(&host, found, quotes(90_000), items).unwrap();
+        let (kind, status) = (CardKind::Results, CardStatus::Done);
+        let card = new_card(found, kind, status, quotes(90_000), None, CardTarget::default(), items);
+        add(&host, shortened(card)).unwrap();
     }
     fits("asked and failed", asked);
     fits("done", done);
@@ -601,7 +619,7 @@ async fn a_confirmed_creation_leads_to_what_it_created() {
     let asked = CardTarget { project_id: Some(Uuid::now_v7()), ..Default::default() };
     let made = CardTarget { workspace_id: Some(Uuid::now_v7()), session_id: Some(Uuid::now_v7()), ..asked.clone() };
     let target = Some(made.clone());
-    let command = allowed(&host, me, asked.clone(), async { Ok(Done { value: "started", target }) }).await;
+    let command = allowed(&host, me, asked.clone(), async { Ok(Done { value: "started", target, error: None }) }).await;
     assert_eq!(command.await.unwrap().unwrap(), "started");
     let card = only_card(&host, me);
     assert_eq!((card.status, &card.target, card.can_undo), (CardStatus::Done, &made, true));
@@ -667,13 +685,32 @@ async fn a_card_does_not_stay_open_when_the_store_failed() {
     let target = Some(made.clone());
     let run = async move {
         rename(&h, "assistant_cards", "away");
-        Ok(Done { value: 7, target })
+        Ok(Done { value: 7, target, error: None })
     };
     assert_eq!(allowed(&host, me, CardTarget::default(), run).await.await.unwrap().unwrap(), 7);
     tokio::task::yield_now().await;
     rename(&host, "away", "assistant_cards");
     let card = ended(&host, me).await;
     assert_eq!((card.status, card.target, card.error), (CardStatus::Done, made, None));
+}
+
+/// Something was made, and then went wrong: the command still gets its value.
+#[tokio::test]
+async fn what_a_failed_action_made_stays_on_its_card() {
+    let (host, me) = (test_host(), Uuid::now_v7());
+    let made = session_target(Uuid::now_v7());
+    let (target, error) = (Some(made.clone()), Some("CLI가\u{200b} 없어요".into()));
+    let command = allowed(&host, me, CardTarget::default(), async { Ok(Done { value: 7, target, error }) }).await;
+    assert_eq!(command.await.unwrap().unwrap(), 7);
+    let card = only_card(&host, me);
+    assert_eq!((card.status, &card.target, card.can_undo), (CardStatus::Failed, &made, false));
+    assert_eq!(card.error.as_deref(), Some("CLI가 없어요"));
+
+    let (other, long) = (Uuid::now_v7(), format!("CLI가\u{200b} 없어요{}", "가".repeat(5_000)));
+    let card = record_failed(&host, other, CardKind::SessionStart, "시작".into(), None, made.clone(), &long).unwrap();
+    assert_eq!((card.status, &card.target, card.can_undo), (CardStatus::Failed, &made, false));
+    let error = card.error.unwrap();
+    assert!(error.starts_with("CLI가 없어요") && error.chars().count() <= 1_000, "{error}");
 }
 
 /// Restoring a backup replaces the cards, also one that waits.

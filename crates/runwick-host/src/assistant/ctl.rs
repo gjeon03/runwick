@@ -1,4 +1,7 @@
 //! The `ctl` methods: what the assistant does to Runwick. Register each through [`gate::add`].
+//! Those about sessions are in `sessions`.
+
+mod sessions;
 
 use super::cards::{self, Done, one_line};
 use super::{gate, refs};
@@ -37,6 +40,21 @@ pub fn register(r: &mut Router) {
     gate::add::<CtlWorktreeRemove, _, _>(r, |ctx: Ctx, me, p: Target| async move {
         worktree_remove(&ctx.host, me, &p.target).await
     });
+    sessions::register(r);
+}
+
+/// Whether the assistant `me` started the session for the person, or gave it its work.
+fn is_mine(store: &Store, me: SessionId, id: SessionId) -> Result<bool, RpcError> {
+    store
+        .with(|c| {
+            c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM assistant_owned WHERE session_id = ?1 AND assistant_id = ?2)
+                     OR EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND parent_id = ?2)",
+                [id, me],
+                |r| r.get(0),
+            )
+        })
+        .map_err(db_err)
 }
 
 /// Where the person looks. The focus is only what a window last said, so every part is checked
@@ -322,6 +340,13 @@ fn default_workspace(store: &Store, project: &Project) -> Result<Workspace, RpcE
     )
 }
 
+const BRANCH_CHARACTERS: &str =
+    "branch 이름에 보이지 않거나 쓸 수 없는 글자가 있어요 / the branch name has characters that cannot be shown";
+
+fn branch_exists(branch: &str) -> RpcError {
+    RpcError::new(codes::CONFLICT, format!("이미 있는 branch예요 / the branch already exists: {}", one_line(branch)))
+}
+
 /// Split a worktree off the project's default workspace: no uncommitted changes go along and no
 /// CLI starts. The card is for a worktree that exists, and can be undone while it is untouched.
 async fn worktree_new(host: &Arc<Host>, me: SessionId, p: WorktreeNew) -> Result<WorkspaceRow, RpcError> {
@@ -333,15 +358,10 @@ async fn worktree_new(host: &Arc<Host>, me: SessionId, p: WorktreeNew) -> Result
         return Err(RpcError::invalid("branch 이름이 비었어요 / the branch name is empty"));
     }
     if one_line(&branch) != branch {
-        return Err(RpcError::invalid(
-            "branch 이름에 보이지 않거나 쓸 수 없는 글자가 있어요 / the branch name has characters that cannot be shown",
-        ));
+        return Err(RpcError::invalid(BRANCH_CHARACTERS));
     }
     if worktree::plan(host, source.id).await?.branches.contains(&branch) {
-        return Err(RpcError::new(
-            codes::CONFLICT,
-            format!("이미 있는 branch예요 / the branch already exists: {}", one_line(&branch)),
-        ));
+        return Err(branch_exists(&branch));
     }
     let name = branch.replace('/', "-");
     let create = Create {

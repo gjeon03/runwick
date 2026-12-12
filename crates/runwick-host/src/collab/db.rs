@@ -6,6 +6,7 @@ use runwick_core::api::collab::{Note, ReqStatus, Request, RequestId, RequestQuer
 use runwick_core::api::sessions::{SessionId, Tool};
 use runwick_core::rpc::RpcError;
 use rusqlite::{OptionalExtension, Row, params};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 pub const ACTIVITY_MIGRATION: &str = "CREATE INDEX collab_requests_recent ON collab_requests(created_at DESC, id DESC);
@@ -16,6 +17,12 @@ pub const TREE_MIGRATION: &str = "ALTER TABLE collab_requests ADD COLUMN start_t
 
 /// Set on the request whose delegation made the worker's worktree.
 pub const SPLIT_MIGRATION: &str = "ALTER TABLE collab_requests ADD COLUMN split INTEGER NOT NULL DEFAULT 0;";
+
+/// Requests the person allowed to be delivered although the limit of automatic work is reached.
+/// A table of its own, so that nothing that copies `collab_requests` (sync does, whole rows in both
+/// directions) carries an allowance to or from another computer.
+pub const OVER_LIMIT_MIGRATION: &str = "CREATE TABLE collab_over_limit (
+        request_id BLOB PRIMARY KEY REFERENCES collab_requests(id) ON DELETE CASCADE);";
 
 /// Persist revision and working-tree state together before the task can reach the worker.
 pub fn save_start(store: &Store, r: &Request, tree: Option<&super::changes::TreeState>) -> Result<(), RpcError> {
@@ -185,15 +192,39 @@ pub fn insert(store: &Store, r: &Request, key: Option<&str>) -> Result<(), RpcEr
     Ok(())
 }
 
-/// [`insert`] for the request that starts a worker; `split`: in a worktree made for it.
-pub fn insert_first(store: &Store, r: &Request, key: Option<&str>, split: bool) -> Result<(), RpcError> {
+/// [`insert`] for the request that starts a worker; `split`: in a worktree made for it,
+/// `over_limit`: the person allowed it to pass the limit.
+pub fn insert_first(
+    store: &Store,
+    r: &Request,
+    key: Option<&str>,
+    split: bool,
+    over_limit: bool,
+) -> Result<(), RpcError> {
     store
         .tx(|tx| {
             insert_on(tx, r, key)?;
-            tx.execute("UPDATE collab_requests SET split = ?2 WHERE id = ?1", params![r.id, split])
+            tx.execute("UPDATE collab_requests SET split = ?2 WHERE id = ?1", params![r.id, split])?;
+            if over_limit {
+                tx.execute("INSERT INTO collab_over_limit (request_id) VALUES (?1)", [r.id])?;
+            }
+            Ok(())
         })
-        .map_err(db_err)?;
-    Ok(())
+        .map_err(db_err)
+}
+
+/// Queued requests the person allowed to pass the limit.
+pub fn over_limit(store: &Store) -> Result<HashSet<RequestId>, RpcError> {
+    store
+        .with(|c| {
+            c.prepare(
+                "SELECT request_id FROM collab_over_limit
+                 JOIN collab_requests ON id = request_id WHERE status = 'queued'",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect()
+        })
+        .map_err(db_err)
 }
 
 /// Whether a worktree was made for `worker`.

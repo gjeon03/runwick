@@ -1013,6 +1013,40 @@ fn only_finished_delegation_records_travel() {
     assert!(a.sync().imported.is_empty());
 }
 
+/// The person allowed one delegation to pass the limit of this computer.
+#[test]
+fn an_allowance_over_the_limit_is_neither_sent_nor_taken() {
+    let (_r, url) = bare_repo();
+    let a = Dev::new("A");
+    let (p, ws) = a.project("앱");
+    let (worker, id) = (a.session(p, ws, "작업자"), Uuid::now_v7());
+    a.exec(
+        "INSERT INTO collab_requests (id, worker_id, title, tool, prompt, source, via, status, created_at, updated_at)
+         VALUES (?1, ?2, '허락한 일', 'claude', 'x', 'agent', 'typed', 'done', ?3, ?3)",
+        params![id, worker, now()],
+    );
+    a.exec("INSERT INTO collab_over_limit (request_id) VALUES (?1)", params![id]);
+    a.connect(&url);
+    a.sync();
+    let path = super::kinds::collab::path_of(p, id);
+    let text = a.remote_text(&path);
+    assert!(text.contains("허락한 일") && !text.contains("limit"), "{text}");
+
+    // A file that claims one brings none.
+    let other = Dev::new("other");
+    other.connect(&url);
+    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for name in ["over_limit", "collab_over_limit"] {
+        v[name] = 1.into();
+    }
+    other.push_raw(&[(path, serde_json::to_string_pretty(&v).unwrap())]);
+    let b = Dev::new("B");
+    b.connect(&url);
+    b.sync();
+    assert_eq!(b.count("SELECT COUNT(*) FROM collab_requests WHERE title = '허락한 일'"), 1);
+    assert_eq!(b.count("SELECT COUNT(*) FROM collab_over_limit"), 0);
+}
+
 #[test]
 fn a_slow_remote_is_cut_at_the_deadline_and_nothing_is_half_written() {
     let (_r, url) = bare_repo();

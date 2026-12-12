@@ -62,9 +62,9 @@ fn from_row(r: &Row) -> rusqlite::Result<Stored> {
     })
 }
 
-/// Record a new session and, when it is the assistant, that it is (`assistant::mark`), in one
-/// transaction.
-pub fn insert(store: &Store, s: &Session, assistant: bool) -> Result<(), RpcError> {
+/// Record a new session in one transaction with what the host says about it: that it is the
+/// assistant (`assistant::mark`), or that an assistant started it (`assistant::own`).
+pub fn insert(store: &Store, s: &Session, origin: &super::Origin) -> Result<(), RpcError> {
     store
         .tx(|c| {
             c.execute(
@@ -88,7 +88,10 @@ pub fn insert(store: &Store, s: &Session, assistant: bool) -> Result<(), RpcErro
                     s.source_session_id,
                 ],
             )?;
-            if assistant { crate::assistant::mark(c, s.id) } else { Ok(()) }
+            if origin.assistant {
+                crate::assistant::mark(c, s.id)?;
+            }
+            origin.owner.map_or(Ok(()), |owner| crate::assistant::own(c, s.id, owner))
         })
         .map_err(db_err)
 }

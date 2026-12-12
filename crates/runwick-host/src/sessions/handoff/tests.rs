@@ -168,7 +168,7 @@ fn fixture(tool: Tool) -> (Ctx, Router, Uuid, Arc<Rt>) {
         c.execute("INSERT INTO workspaces (id, project_id, name, path, kind, created_at) VALUES (?1, ?2, 'default', '/missing-handoff-workspace', 'default', '2026-01-01T00:00:00Z')", params![s.workspace_id, s.project_id])?;
         Ok(())
     }).unwrap();
-    record::insert(&store, &Session { tool, ..s.clone() }, false).unwrap();
+    record::insert(&store, &Session { tool, ..s.clone() }, &Origin::default()).unwrap();
     store.with(|c| {
         c.execute("INSERT INTO messages (id, session_id, project_id, workspace_id, provider_msg_id, seq, role, text, at, collected_at) VALUES (?1, ?2, ?3, ?4, 'first', 0, 'user', '처음 요청', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')", params![Uuid::new_v4(), s.id, s.project_id, s.workspace_id])?;
         c.execute("INSERT INTO pins (id, kind, title, text, session_id, source_at, created_at, updated_at) VALUES (?1, 'message', '기억', '핀 내용', ?2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')", params![Uuid::new_v4(), s.id])?;

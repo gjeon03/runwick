@@ -15,9 +15,10 @@ use crate::sync::kinds::projects::is_unlinked;
 use runwick_core::api::ctl::Place;
 use runwick_core::api::notes::Note;
 use runwick_core::api::projects::{Project, ProjectId, ProjectKind, Workspace, WorkspaceId, WorkspaceKind};
-use runwick_core::api::sessions::{Session, SessionId};
+use runwick_core::api::sessions::{Session, SessionId, Tool};
 use runwick_core::paths;
 use runwick_core::rpc::{RpcError, codes};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -84,7 +85,30 @@ fn name_is_clean(name: &str) -> bool {
 pub fn session_place(store: &Store, s: &Session) -> Place {
     let short = session_ref(s.id);
     let clear = find_session(store, &short).is_ok_and(|found| found.id == s.id);
-    Place { reference: if clear { short } else { format!("s:{}", s.id) }, label: line(&s.title) }
+    Place { reference: if clear { short } else { format!("s:{}", s.id) }, label: session_label(s) }
+}
+
+/// [`session_place`] for each of many sessions that references reach. Looking up every short id
+/// on its own reads all sessions each time, so this asks once which short ids repeat.
+pub fn session_places<'a>(store: &Store, all: impl Iterator<Item = &'a Session>) -> Result<Vec<Place>, RpcError> {
+    let repeated: HashSet<String> = store
+        .with(|c| {
+            c.prepare("SELECT substr(hex(id), -8) AS tail FROM sessions GROUP BY tail HAVING COUNT(*) > 1")?
+                .query_map([], |r| r.get(0))?
+                .collect()
+        })
+        .map_err(db_err)?;
+    let place = |s: &Session| match repeated.contains(&tail(s.id).to_ascii_uppercase()) {
+        true => session_place(store, s),
+        false => Place { reference: session_ref(s.id), label: session_label(s) },
+    };
+    Ok(all.map(place).collect())
+}
+
+/// What a session is called where the assistant reads it. A shell nobody named is called what a
+/// program in it asked for, and text a program printed could pose as an instruction.
+fn session_label(s: &Session) -> String {
+    if s.tool == Tool::Shell && !s.title_user_set { Tool::Shell.label().into() } else { line(&s.title) }
 }
 
 /// A project by its name (any case) or its folder.
@@ -142,7 +166,7 @@ pub fn find_session(store: &Store, reference: &str) -> Result<Session, RpcError>
     for id in ids_called(store, "sessions", strip(reference, "s:"))? {
         hits.extend(session_in_reach(store, id)?);
     }
-    one_of(hits, NO_SESSION, |s| Place { reference: format!("s:{}", s.id), label: line(&s.title) }, BY_FULL_ID)
+    one_of(hits, NO_SESSION, |s| Place { reference: format!("s:{}", s.id), label: session_label(s) }, BY_FULL_ID)
 }
 
 /// A note by the last 8 digits of its id, or the whole id. The global memo has no project.

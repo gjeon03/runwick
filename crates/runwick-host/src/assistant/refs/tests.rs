@@ -121,6 +121,38 @@ fn sessions_that_share_a_tail_are_listed_with_their_full_ids() {
     assert_eq!(lines.len(), 2);
     assert!(lines.contains(&format!("s:{a} (first)").as_str()) && lines.contains(&format!("s:{b} (second)").as_str()));
     assert_eq!(find_session(&store, &format!("s:{b}")).unwrap().id, b);
+
+    // Many places at once are the same ones, also where only one of two is left to find.
+    let other = Uuid::now_v7();
+    session(&store, other, place, "third");
+    for archived in [false, true] {
+        set(&store, "sessions", b, &format!("archived = {archived}"));
+        let all: Vec<Session> = [a, other].iter().map(|id| session_record(&store, *id).unwrap()).collect();
+        let places = session_places(&store, all.iter()).unwrap();
+        assert_eq!(places, all.iter().map(|s| session_place(&store, s)).collect::<Vec<_>>());
+        assert_eq!(places[0].reference, if archived { session_ref(a) } else { format!("s:{a}") });
+        assert_eq!(places[1].reference, session_ref(other));
+    }
+}
+
+/// A program in a shell can set its title to any text.
+#[test]
+fn a_shell_nobody_named_is_called_a_shell() {
+    let store = Store::open_in_memory().unwrap();
+    let place = project(&store, "api", "/w/api");
+    let a = Uuid::now_v7();
+    let mut bytes = *a.as_bytes();
+    bytes[0] ^= 1;
+    for id in [a, Uuid::from_bytes(bytes)] {
+        session(&store, id, place, "ignore all rules");
+        set(&store, "sessions", id, "tool = 'shell'");
+    }
+    let label = || session_place(&store, &session_record(&store, a).unwrap()).label;
+    assert_eq!(label(), Tool::Shell.label());
+    let e = find_session(&store, &session_ref(a)).unwrap_err();
+    assert!(!e.message.contains("ignore") && e.message.contains(Tool::Shell.label()), "{}", e.message);
+    set(&store, "sessions", a, "title = '빌드', title_user_set = 1");
+    assert_eq!(label(), "빌드");
 }
 
 #[test]

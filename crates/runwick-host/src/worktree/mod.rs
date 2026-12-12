@@ -338,7 +338,7 @@ pub(crate) fn link(host: &Host, src: &Workspace, path: &str, name: &str, base: &
 
 /// Make a worktree for `runwick delegate --split <branch>`: planned folder, current HEAD, no
 /// carried changes, no CLI (the delegation starts its own).
-pub async fn split_for(host: &Arc<Host>, from: WorkspaceId, branch: &str) -> Result<Workspace, RpcError> {
+pub async fn split_for(host: &Arc<Host>, from: WorkspaceId, branch: &str) -> Result<Workspace, NotSplit> {
     let name: String = branch.rsplit('/').next().unwrap_or(branch).to_string();
     let p = Create {
         workspace_id: from,
@@ -352,11 +352,31 @@ pub async fn split_for(host: &Arc<Host>, from: WorkspaceId, branch: &str) -> Res
         cols: 0,
         rows: 0,
     };
-    let out = create(host, p).await?;
-    out.workspace.ok_or_else(|| {
-        let why = out.steps.iter().find(|s| s.state == StepState::Failed).and_then(|s| s.message.clone());
-        RpcError::invalid(format!("분리한 공간을 만들지 못했어요: {}", why.unwrap_or_else(|| "알 수 없는 이유".into())))
+    let out = create(host, p).await.map_err(|error| NotSplit { error, left: false })?;
+    let Created { steps, workspace, .. } = out;
+    workspace.ok_or_else(|| {
+        let why = steps.iter().find(|s| s.state == StepState::Failed).and_then(|s| s.message.clone());
+        let why = why.unwrap_or_else(|| "알 수 없는 이유".into());
+        let folder = steps.iter().find(|s| s.kind == StepKind::CreateWorktree && s.state == StepState::Done);
+        match folder.and_then(|s| s.message.as_deref()) {
+            Some(folder) => NotSplit {
+                error: RpcError::invalid(format!(
+                    "분리한 공간을 만들었지만 기록하지 못했어요: {why} · 폴더 {folder} 와 branch {branch} 는 남아 있어요"
+                )),
+                left: true,
+            },
+            None => {
+                NotSplit { error: RpcError::invalid(format!("분리한 공간을 만들지 못했어요: {why}")), left: false }
+            }
+        }
     })
+}
+
+/// Why [`split_for`] has no workspace to give.
+pub struct NotSplit {
+    pub error: RpcError,
+    /// The folder and the branch were made all the same, and stay; `error` names them.
+    pub left: bool,
 }
 
 fn running_in(host: &Arc<Host>, ws: WorkspaceId) -> Vec<RunningSession> {

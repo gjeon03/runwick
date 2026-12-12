@@ -368,6 +368,8 @@ pub(crate) struct Origin {
     pub source: Option<SessionId>,
     /// The new session is the assistant (`assistant::is_assistant`) and may operate Runwick.
     pub assistant: bool,
+    /// The assistant that starts it for the person.
+    pub owner: Option<SessionId>,
 }
 
 pub(crate) async fn start_session_from(
@@ -403,7 +405,7 @@ pub(crate) async fn start_session_from(
         origin_device: None,
     };
     // Before the launch, which already asks whether this is the assistant.
-    record::insert(&host.store, &session, origin.assistant)?;
+    record::insert(&host.store, &session, &origin)?;
     let rt = host.sessions.get_or_create(session.id, session.tool, Size::clamped(p.cols, p.rows));
     let launch_session = session.clone();
     let prompt = p.initial_prompt.clone();

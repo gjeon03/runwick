@@ -21,8 +21,8 @@ use engine::Runtime;
 pub(crate) use identity::parent_pid;
 pub use identity::{Caller, peer_session};
 use runwick_core::api::collab::*;
-use runwick_core::api::projects::{ById, WorkspaceId, WorkspaceKind};
-use runwick_core::api::sessions::{Restart, SessionId, StartSession, Tool};
+use runwick_core::api::projects::{ById, Workspace, WorkspaceId, WorkspaceKind};
+use runwick_core::api::sessions::{Restart, SessionId, SessionInfo, StartSession, Tool};
 use runwick_core::rpc::{RpcError, codes, topic};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,6 +33,7 @@ pub const MIGRATIONS: &[Migration] = &[
     ("collab_2_start_tree", db::TREE_MIGRATION),
     ("collab_3_activity", db::ACTIVITY_MIGRATION),
     ("collab_4_split", db::SPLIT_MIGRATION),
+    ("collab_5_over_limit", db::OVER_LIMIT_MIGRATION),
 ];
 
 /// Longest instruction accepted (a task description, not a file transfer).
@@ -383,7 +384,57 @@ fn new_request(parent: Option<SessionId>, worker: SessionId, tool: Tool, prompt:
 /// Start delegated work. `p.source` and `p.parent_id` must already be decided by the host
 /// (`delegate_as`); a client's claim is never passed here unchecked.
 pub async fn delegate(host: &Arc<Host>, p: Delegate) -> Result<Delegated, RpcError> {
-    delegate_attempt(host, p, None).await
+    delegate_attempt(host, p, None, false, &mut Left::default()).await
+}
+
+/// What a delegation that failed had already made. All of it stays.
+#[derive(Debug, Default)]
+pub(crate) struct Left {
+    /// The workspace of `--split`.
+    pub split: Option<Workspace>,
+    /// The folder and branch of `--split`, without a workspace; the error names them.
+    pub folder: bool,
+    pub worker: Option<SessionInfo>,
+}
+
+/// [`delegate`] for the assistant (`assistant::ctl`), which may choose any workspace and has to
+/// tell the person what a failure leaves behind. `over_limit`: the person allowed this very
+/// request to be delivered although the limit is reached; only the engine's check of that one
+/// request knows it, so neither a retry nor later work gets it.
+pub(crate) async fn delegate_for_assistant(
+    host: &Arc<Host>,
+    p: Delegate,
+    over_limit: bool,
+    left: &mut Left,
+) -> Result<Delegated, RpcError> {
+    delegate_attempt(host, p, None, over_limit, left).await
+}
+
+/// Whether `parent` already delegated work under `key`: delegating with it again starts nothing.
+pub(crate) fn is_used(host: &Host, parent: SessionId, key: Option<&str>) -> Result<bool, RpcError> {
+    filled(key).map_or(Ok(false), |k| Ok(db::by_key(&host.store, Some(parent), k)?.is_some()))
+}
+
+/// Whether work may be given to `tool`: an agent CLI the person did not turn off for it.
+pub(crate) fn check_tool(host: &Host, tool: Tool) -> Result<(), RpcError> {
+    if !tool.is_agent() {
+        return Err(RpcError::invalid("셸에는 일을 맡길 수 없어요. claude 또는 codex를 고르세요"));
+    }
+    if !guidance::load(&host.store).allowed_tools.contains(&tool) {
+        return Err(RpcError::new(
+            codes::DENIED,
+            format!(
+                "{} 설정 › 협업에서 맡길 수 있는 도구로 허용되지 않았어요",
+                runwick_core::josa::eun_neun(tool.label())
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// An optional argument without the space around it; blank is none.
+fn filled(text: Option<&str>) -> Option<&str> {
+    text.map(str::trim).filter(|t| !t.is_empty())
 }
 
 /// A delegation from `caller`: a window delegates as the person (to the parent it names, if
@@ -419,26 +470,21 @@ fn agent_workspace(host: &Host, me: SessionId, asked: Option<WorkspaceId>) -> Re
     ))
 }
 
-async fn delegate_attempt(host: &Arc<Host>, p: Delegate, previous: Option<&Request>) -> Result<Delegated, RpcError> {
+async fn delegate_attempt(
+    host: &Arc<Host>,
+    p: Delegate,
+    previous: Option<&Request>,
+    over_limit: bool,
+    left: &mut Left,
+) -> Result<Delegated, RpcError> {
     let mut p = p;
     p.prompt = plain(&p.prompt);
     p.title = p.title.as_deref().map(plain);
     p.role = p.role.as_deref().map(plain);
     check_prompt(&p.prompt)?;
     let settings = guidance::load(&host.store);
-    if !p.tool.is_agent() {
-        return Err(RpcError::invalid("셸에는 일을 맡길 수 없어요. claude 또는 codex를 고르세요"));
-    }
-    if !settings.allowed_tools.contains(&p.tool) {
-        return Err(RpcError::new(
-            codes::DENIED,
-            format!(
-                "{} 설정 › 협업에서 맡길 수 있는 도구로 허용되지 않았어요",
-                runwick_core::josa::eun_neun(p.tool.label())
-            ),
-        ));
-    }
-    let key = p.key.as_deref().map(str::trim).filter(|k| !k.is_empty());
+    check_tool(host, p.tool)?;
+    let key = filled(p.key.as_deref());
     if let Some(k) = key
         && let Some(existing) = db::by_key(&host.store, p.parent_id, k)?
     {
@@ -456,9 +502,14 @@ async fn delegate_attempt(host: &Arc<Host>, p: Delegate, previous: Option<&Reque
         .workspace_id
         .or(parent.as_ref().map(|s| s.workspace_id))
         .ok_or_else(|| RpcError::invalid("어느 작업 공간에서 일할지 알 수 없어요"))?;
-    let split = p.split.as_deref().map(str::trim).filter(|b| !b.is_empty());
+    let split = filled(p.split.as_deref());
     if let Some(branch) = split {
-        workspace_id = crate::worktree::split_for(host, workspace_id, branch).await?.id;
+        let made = crate::worktree::split_for(host, workspace_id, branch).await.map_err(|not| {
+            left.folder = not.left;
+            not.error
+        })?;
+        workspace_id = made.id;
+        left.split = Some(made);
     }
     let ws = crate::projects::get_workspace(&host.store, workspace_id)?;
 
@@ -468,6 +519,7 @@ async fn delegate_attempt(host: &Arc<Host>, p: Delegate, previous: Option<&Reque
     // The limit is for work agents assign; a person's own request goes first.
     let slots = engine::slot_workers(&db::open(&host.store)?);
     let full = p.source == Source::Agent
+        && !over_limit
         && engine::in_use(&slots, &engine::busy_agents(host), p.parent_id) >= settings.auto_limit as usize;
     let mut req = new_request(p.parent_id, Uuid::nil(), p.tool, &p.prompt);
     req.title =
@@ -493,6 +545,7 @@ async fn delegate_attempt(host: &Arc<Host>, p: Delegate, previous: Option<&Reque
     };
     let worker = crate::sessions::start_session(host.clone(), start).await?;
     req.worker_id = worker.session.id;
+    left.worker = Some(worker.clone());
     let start_error = worker.live.as_ref().and_then(|l| l.error.clone());
     if let Some(e) = start_error {
         req.status = ReqStatus::Failed;
@@ -507,7 +560,7 @@ async fn delegate_attempt(host: &Arc<Host>, p: Delegate, previous: Option<&Reque
             "작업자 CLI가 시작되는 중이에요".into()
         });
     }
-    db::insert_first(&host.store, &req, key, split.is_some())?;
+    db::insert_first(&host.store, &req, key, split.is_some(), over_limit)?;
     drop(_slot);
     let who = req.role.clone().unwrap_or_else(|| p.tool.label().to_string());
     engine::note_timeline(host, &req, &format!("{who}에게 맡김: {}", req.title), "start");
@@ -895,7 +948,7 @@ async fn retry(host: &Arc<Host>, caller: Caller, p: Retry) -> Result<Delegated, 
                 cols: p.cols,
                 rows: p.rows,
             };
-            delegate_attempt(host, again, Some(&prev)).await
+            delegate_attempt(host, again, Some(&prev), false, &mut Left::default()).await
         }
     }
 }

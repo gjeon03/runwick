@@ -17,7 +17,7 @@
 use super::{changes, db, guidance};
 use crate::host::Host;
 use runwick_core::Ts;
-use runwick_core::api::collab::{ReqStatus, Request, Source, Via};
+use runwick_core::api::collab::{ReqStatus, Request, RequestId, Source, Via};
 use runwick_core::api::sessions::{AttentionKind, Phase, SessionId, SessionLive, Tool};
 use runwick_core::api::timeline::{EventKind, EventLink, NewEvent};
 use runwick_core::rpc::topic;
@@ -168,6 +168,8 @@ async fn tick(host: &Arc<Host>, rt: &Runtime) -> bool {
         held: db::held_parents(&host.store).unwrap_or_default().into_iter().collect(),
         direct: super::live_direct(host).unwrap_or_default().into_iter().collect(),
         busy: busy_agents(host),
+        // Unreadable means nobody is allowed: they wait like the others until it is readable.
+        over_limit: db::over_limit(&host.store).unwrap_or_default(),
     };
     let mut slots = slot_workers(&open);
     let working = folders_at_work(host);
@@ -222,6 +224,8 @@ struct Ctx {
     held: HashSet<SessionId>,
     direct: HashSet<SessionId>,
     busy: HashSet<SessionId>,
+    /// Requests the person allowed to pass the limit, each one only itself.
+    over_limit: HashSet<RequestId>,
 }
 
 /// Agent CLI runs observed responding right now, whoever gave them their turn (a person typing
@@ -308,7 +312,8 @@ fn wait_reason(
     if l.attention.as_ref().is_some_and(|a| a.kind != AttentionKind::Notify) {
         return Some("작업자가 답변을 기다려요 · CLI 화면에서 답해 주세요".into());
     }
-    if r.source == Source::Agent && in_use(slots, &ctx.busy, r.parent_id) >= ctx.limit {
+    let limited = r.source == Source::Agent && !ctx.over_limit.contains(&r.id);
+    if limited && in_use(slots, &ctx.busy, r.parent_id) >= ctx.limit {
         return Some(limit_reason(ctx.limit));
     }
     if host.sessions.since_input(r.worker_id).is_some_and(|d| d < t.human_quiet) {

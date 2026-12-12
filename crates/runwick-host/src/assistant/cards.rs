@@ -131,11 +131,14 @@ pub struct Done<T> {
     /// Where its card leads from now on, for an action that created that place. `None` keeps the
     /// target the person was asked with.
     pub target: Option<CardTarget>,
+    /// What went wrong although something was made: the card then ends failed, and still leads to
+    /// `target`.
+    pub error: Option<String>,
 }
 
 impl<T> From<T> for Done<T> {
     fn from(value: T) -> Self {
-        Self { value, target: None }
+        Self { value, target: None, error: None }
     }
 }
 
@@ -178,11 +181,37 @@ pub fn record(
     add(host, shortened(new_card(me, kind, CardStatus::Done, summary, detail, target, Vec::new())))
 }
 
-/// Leave a card with the first places the assistant found.
+/// [`record`] for something that went wrong after it made the `target`.
+pub fn record_failed(
+    host: &Host,
+    me: SessionId,
+    kind: CardKind,
+    summary: String,
+    detail: Option<String>,
+    target: CardTarget,
+    error: &str,
+) -> Result<Card, RpcError> {
+    let card = shortened(new_card(me, kind, CardStatus::Failed, summary, detail, target, Vec::new()));
+    add(host, Card { error: Some(error_line(error)), ..card })
+}
+
+/// Leave a card with the first places the assistant found. A conversation keeps only its newest
+/// one: lists are no work, and would push the cards of work out of [`list`].
 pub fn record_results(host: &Host, me: SessionId, summary: String, mut items: Vec<CardItem>) -> Result<Card, RpcError> {
     items.truncate(MAX_ITEMS);
     let card = new_card(me, CardKind::Results, CardStatus::Done, summary, None, CardTarget::default(), items);
-    add(host, shortened(card))
+    let card = shortened(card);
+    host.store
+        .tx(|tx| {
+            tx.execute(
+                "DELETE FROM assistant_cards WHERE assistant_id = ?1 AND kind = ?2",
+                params![me, name(CardKind::Results)],
+            )?;
+            insert(tx, &card)
+        })
+        .map_err(db_err)?;
+    changed(host);
+    get(&host.store, card.id)
 }
 
 /// Ask the person with a card and, once they allow it, do `run` (which is dropped unpolled
@@ -228,7 +257,11 @@ pub async fn confirmed<T>(
     let out = run.await;
     std::mem::forget(unfinished);
     let end = match &out {
-        Ok(done) => End { status: CardStatus::Done, error: None, target: done.target.clone() },
+        Ok(done) => End {
+            status: if done.error.is_some() { CardStatus::Failed } else { CardStatus::Done },
+            error: done.error.clone(),
+            target: done.target.clone(),
+        },
         Err(e) => End::failed(&e.message),
     };
     // The action happened either way, so its own result is what the command gets.
@@ -450,33 +483,39 @@ fn shortened(mut card: Card) -> Card {
     card
 }
 
+fn error_line(error: &str) -> String {
+    shorten(one_line(error), MAX_LINE, one)
+}
+
 fn add(host: &Host, card: Card) -> Result<Card, RpcError> {
-    let items = serde_json::to_string(&card.items).map_err(RpcError::internal)?;
-    host.store
-        .with(|c| {
-            c.execute(
-                "INSERT INTO assistant_cards (id, assistant_id, kind, status, project_id, workspace_id, session_id,
-                    note_id, created_at, summary, detail, items)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![
-                    card.id,
-                    card.assistant_id,
-                    name(card.kind),
-                    name(card.status),
-                    card.target.project_id,
-                    card.target.workspace_id,
-                    card.target.session_id,
-                    card.target.note_id,
-                    ts_to_sql(&card.created_at),
-                    card.summary,
-                    card.detail,
-                    items,
-                ],
-            )
-        })
-        .map_err(db_err)?;
+    host.store.with(|c| insert(c, &card)).map_err(db_err)?;
     changed(host);
     get(&host.store, card.id)
+}
+
+fn insert(c: &Connection, card: &Card) -> rusqlite::Result<()> {
+    let items = serde_json::to_string(&card.items).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    c.execute(
+        "INSERT INTO assistant_cards (id, assistant_id, kind, status, project_id, workspace_id, session_id, note_id,
+            created_at, summary, detail, error, items)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            card.id,
+            card.assistant_id,
+            name(card.kind),
+            name(card.status),
+            card.target.project_id,
+            card.target.workspace_id,
+            card.target.session_id,
+            card.target.note_id,
+            ts_to_sql(&card.created_at),
+            card.summary,
+            card.detail,
+            card.error,
+            items,
+        ],
+    )?;
+    Ok(())
 }
 
 /// Move a waiting card on, in one step. `None` when it does not wait (any more).
@@ -509,7 +548,7 @@ fn end_wait(store: &Store, id: Uuid) -> Result<Option<CardStatus>, RpcError> {
 
 /// Store how a running card ended. Nothing happens to one that does not run.
 fn save_end(host: &Host, id: Uuid, end: &End) -> Result<(), RpcError> {
-    let error = end.error.as_deref().map(|e| shorten(one_line(e), MAX_LINE, one));
+    let error = end.error.as_deref().map(error_line);
     let to = end.target.clone().unwrap_or_default();
     host.store
         .with(|c| {
