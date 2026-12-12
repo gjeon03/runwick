@@ -133,42 +133,11 @@ async fn start(host: &Arc<Host>, p: StartAssistant) -> Result<SessionInfo, RpcEr
     Ok(info)
 }
 
-/// A new conversation takes over what an older one still has open: its unfinished delegations,
-/// the workers running for it, what it owns, and the person's pause. All in one transaction
-/// (run by `start` while no delivery is deciding), so no moved request can start before the pause
-/// covers it. The old conversation keeps running, so its own pause stays too.
+/// A new conversation takes over what an older one still has open (delegations, workers, the
+/// person's pause: `collab::take_over`) and what it owns, in one transaction. The old
+/// conversation keeps running.
 fn take_over(store: &Store, old: Uuid, new: Uuid) -> rusqlite::Result<()> {
-    let open = collab::db::OPEN;
-    store.tx(|tx| {
-        // Workers first: they are found through the old conversation's open requests.
-        tx.execute(
-            &format!(
-                "UPDATE sessions SET parent_id = ?2
-                 WHERE parent_id = ?1
-                   AND (ended_at IS NULL
-                        OR id IN (SELECT worker_id FROM collab_requests WHERE parent_id = ?1 AND status IN {open}))"
-            ),
-            params![old, new],
-        )?;
-        tx.execute(
-            "INSERT OR IGNORE INTO collab_holds (parent_id, since)
-             SELECT ?2, since FROM collab_holds WHERE parent_id = ?1",
-            params![old, new],
-        )?;
-        // (parent_id, idem_key) is unique: a moved request whose key the new conversation
-        // already used loses its key rather than failing the whole move.
-        tx.execute(
-            &format!(
-                "UPDATE collab_requests SET idem_key = NULL
-                 WHERE parent_id = ?1 AND status IN {open}
-                   AND idem_key IN (SELECT idem_key FROM collab_requests WHERE parent_id = ?2 AND idem_key IS NOT NULL)"
-            ),
-            params![old, new],
-        )?;
-        tx.execute(
-            &format!("UPDATE collab_requests SET parent_id = ?2 WHERE parent_id = ?1 AND status IN {open}"),
-            params![old, new],
-        )?;
+    collab::move_open_work(store, old, new, |tx| {
         tx.execute("UPDATE assistant_owned SET assistant_id = ?2 WHERE assistant_id = ?1", params![old, new])?;
         Ok(())
     })

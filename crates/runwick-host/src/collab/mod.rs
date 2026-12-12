@@ -7,7 +7,7 @@
 //! The same operations serve the app and the `runwick` agent command, so both see one state.
 
 mod changes;
-pub(crate) mod db;
+mod db;
 pub mod engine;
 pub(crate) mod guidance;
 mod identity;
@@ -178,6 +178,50 @@ pub(crate) async fn exclusive<T>(host: &Arc<Host>, f: impl FnOnce() -> T) -> T {
     let rt = rt(host);
     let _assign = rt.assign.lock().await;
     f()
+}
+
+/// Move what `old` still has open to `new`, plus whatever `extra` changes, in one transaction:
+/// the workers running for it, the person's pause (copied; `old` keeps its own, it may still run)
+/// and its unfinished requests. Finished requests stay. Call it through [`exclusive`].
+pub(crate) fn move_open_work(
+    store: &crate::store::Store,
+    old: SessionId,
+    new: SessionId,
+    extra: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<()>,
+) -> rusqlite::Result<()> {
+    let open = db::OPEN;
+    store.tx(|tx| {
+        // Workers first: they are found through the old conversation's open requests.
+        tx.execute(
+            &format!(
+                "UPDATE sessions SET parent_id = ?2
+                 WHERE parent_id = ?1
+                   AND (ended_at IS NULL
+                        OR id IN (SELECT worker_id FROM collab_requests WHERE parent_id = ?1 AND status IN {open}))"
+            ),
+            rusqlite::params![old, new],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO collab_holds (parent_id, since)
+             SELECT ?2, since FROM collab_holds WHERE parent_id = ?1",
+            rusqlite::params![old, new],
+        )?;
+        // (parent_id, idem_key) is unique: a moved request whose key the new conversation
+        // already used loses its key rather than failing the whole move.
+        tx.execute(
+            &format!(
+                "UPDATE collab_requests SET idem_key = NULL
+                 WHERE parent_id = ?1 AND status IN {open}
+                   AND idem_key IN (SELECT idem_key FROM collab_requests WHERE parent_id = ?2 AND idem_key IS NOT NULL)"
+            ),
+            rusqlite::params![old, new],
+        )?;
+        tx.execute(
+            &format!("UPDATE collab_requests SET parent_id = ?2 WHERE parent_id = ?1 AND status IN {open}"),
+            rusqlite::params![old, new],
+        )?;
+        extra(tx)
+    })
 }
 
 /// Tell windows the delegation state changed and wake the delivery loop.
