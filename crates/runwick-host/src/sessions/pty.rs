@@ -44,8 +44,10 @@ pub fn spawn(spec: &Spec, cols: u16, rows: u16) -> io::Result<Spawned> {
         .stdin(Stdio::from(slave.try_clone()?))
         .stdout(Stdio::from(slave.try_clone()?))
         .stderr(Stdio::from(slave));
+    let end = descriptors_end();
     unsafe {
-        cmd.pre_exec(|| {
+        // Between fork and exec: only calls that are safe in a signal handler, and no allocation.
+        cmd.pre_exec(move || {
             if libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
@@ -69,6 +71,13 @@ pub fn spawn(spec: &Spec, cols: u16, rows: u16) -> io::Result<Spawned> {
             let mut set: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut set);
             libc::sigprocmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+            // The program gets its terminal (0 to 2) and nothing else this process has open: a
+            // pipe that another thread makes just now may not be marked yet, and its reader would
+            // wait as long as the program runs. Marked and not closed, because the standard
+            // library reports through a descriptor of its own that exec failed.
+            for fd in 3..end {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
             Ok(())
         });
     }
@@ -79,6 +88,20 @@ pub fn spawn(spec: &Spec, cols: u16, rows: u16) -> io::Result<Spawned> {
     let reader = File::from(master.try_clone()?);
     let writer = File::from(master.try_clone()?);
     Ok(Spawned { child, master, reader, writer })
+}
+
+/// How many descriptors other threads may open between [`descriptors_end`] and the fork.
+const OPENED_MEANWHILE: libc::c_int = 1024;
+
+/// A number above every descriptor a child forked soon can inherit. Counted from what is open and
+/// not from the limit, which can be a million or none at all. A new descriptor gets the lowest
+/// free number, so those opened meanwhile are at most as far above the highest one as there are.
+fn descriptors_end() -> libc::c_int {
+    let highest = std::fs::read_dir("/dev/fd")
+        .ok()
+        .and_then(|open| open.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<libc::c_int>().ok()).max());
+    // Not readable (no `/proc` on Linux): far more than this process ever has open.
+    highest.unwrap_or(8 * OPENED_MEANWHILE).saturating_add(1 + OPENED_MEANWHILE)
 }
 
 fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
@@ -348,6 +371,55 @@ mod tests {
         assert!(out.contains("[bar]"), "{out:?}");
         assert!(out.contains("got:hello"), "{out:?}");
         assert!(s.child.wait().unwrap().success());
+    }
+
+    /// Wait until every other end of the pipe `fd` is closed.
+    fn ends_within(fd: &OwnedFd, limit: std::time::Duration) -> bool {
+        let mut poll = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // Nobody writes to it, so only its end wakes this.
+        unsafe { libc::poll(&mut poll, 1, limit.as_millis() as libc::c_int) == 1 }
+    }
+
+    /// The standard library makes the pipes of other commands and marks them close-on-exec in two
+    /// steps on macOS. A program started between the two must not keep such a pipe open: whoever
+    /// reads it would wait for as long as the program runs.
+    #[test]
+    fn a_program_keeps_no_pipe_of_another_command_open() {
+        let mut ends = [0; 2];
+        assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+        let (read, write) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        // A second one far above the others.
+        let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) }, 0);
+        let far = limit.rlim_cur.min(5_000) as libc::c_int - 50;
+        let far = unsafe { libc::fcntl(write.as_raw_fd(), libc::F_DUPFD, far) };
+        assert!(far > 0, "{}", io::Error::last_os_error());
+        assert!(descriptors_end() > far);
+        let far = unsafe { OwnedFd::from_raw_fd(far) };
+
+        let spec =
+            Spec { program: "/bin/sleep".into(), args: vec!["600".into()], env: Vec::new(), cwd: std::env::temp_dir() };
+        let mut s = spawn(&spec, 80, 24).unwrap();
+        drop((write, far));
+        // Longer than any other process lives that another test may have started just then.
+        let ended = ends_within(&read, std::time::Duration::from_secs(20));
+        let running = s.child.try_wait().unwrap().is_none();
+        s.child.kill().unwrap();
+        s.child.wait().unwrap();
+        let after = ends_within(&read, std::time::Duration::from_secs(5));
+        assert!(running, "the program ended by itself");
+        assert!(ended, "the pipe stayed open while the program ran; it ended with the program: {after}");
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_an_error() {
+        let spec = Spec {
+            program: "/nonexistent/program".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            cwd: std::env::temp_dir(),
+        };
+        assert_eq!(spawn(&spec, 80, 24).err().map(|e| e.kind()), Some(io::ErrorKind::NotFound));
     }
 
     /// Helper process for the test below: a non-platform binary (this test executable) that
