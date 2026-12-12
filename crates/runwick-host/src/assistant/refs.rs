@@ -50,21 +50,34 @@ pub fn note_ref(id: Uuid) -> String {
     format!("n:{}", tail(id))
 }
 
-/// A project as a command prints it. Its reference leads back to it: the name, or the folder
-/// where the name fits several.
+/// A project as a command prints it, and what leads back to it: the name or the folder, whichever
+/// resolves to this very project (the folder first where the filter changed the name), else the
+/// full id. The printed text is filtered in every case.
 pub fn project_place(store: &Store, p: &Project) -> Place {
-    let (name, label) = (project_ref(p), folder_label(&p.root));
-    // A name the filter had to change is not what the person typed, so the folder names it.
-    let clear = line(&p.name) == p.name.trim() && find_project(store, &name).is_ok_and(|found| found.id == p.id);
-    Place { reference: if clear { name } else { format!("p:{label}") }, label }
+    let (name, folder) = (project_ref(p), format!("p:{}", folder_label(&p.root)));
+    let own = |text: &str| find_project(store, text).is_ok_and(|found| found.id == p.id);
+    let reference = leading_back(own, name_is_clean(&p.name), name, folder, format!("p:{}", p.id));
+    Place { reference, label: folder_label(&p.root) }
 }
 
 /// [`project_place`] for a workspace.
 pub fn workspace_place(store: &Store, p: &Project, w: &Workspace) -> Place {
-    let (name, label) = (workspace_ref(p, w), folder_label(&w.path));
-    let plain_names = line(&p.name) == p.name.trim() && line(&w.name) == w.name.trim();
-    let clear = plain_names && find_workspace(store, &name).is_ok_and(|(_, found)| found.id == w.id);
-    Place { reference: if clear { name } else { format!("w:{label}") }, label }
+    let (name, folder) = (workspace_ref(p, w), format!("w:{}", folder_label(&w.path)));
+    let own = |text: &str| find_workspace(store, text).is_ok_and(|(_, found)| found.id == w.id);
+    let clean = name_is_clean(&p.name) && name_is_clean(&w.name);
+    let reference = leading_back(own, clean, name, folder, format!("w:{}", w.id));
+    Place { reference, label: folder_label(&w.path) }
+}
+
+/// The first of the name and the folder that `own` accepts, else the id. A name the filter had to
+/// change is not what the person typed, so the folder comes first then.
+fn leading_back(own: impl Fn(&str) -> bool, clean: bool, name: String, folder: String, id: String) -> String {
+    let (first, second) = if clean { (name, folder) } else { (folder, name) };
+    [first, second].into_iter().find(|text| own(text)).unwrap_or(id)
+}
+
+fn name_is_clean(name: &str) -> bool {
+    line(name) == name.trim()
 }
 
 /// [`project_place`] for a session: the short id, or the full one where that fits several.
@@ -77,7 +90,12 @@ pub fn session_place(store: &Store, s: &Session) -> Place {
 /// A project by its name (any case) or its folder.
 pub fn find_project(store: &Store, reference: &str) -> Result<Project, RpcError> {
     let all = projects_in_reach(store)?;
-    let hits = projects_called(&all, strip(reference, "p:"));
+    let text = strip(reference, "p:");
+    let by_id = Uuid::parse_str(text).ok().map(|id| all.iter().filter(|p| p.id == id).collect::<Vec<_>>());
+    let hits = match by_id {
+        Some(hits) if !hits.is_empty() => hits,
+        _ => projects_called(&all, text),
+    };
     let candidate = |p: &&Project| Place { reference: project_ref(p), label: folder_label(&p.root) };
     one_of(hits, NO_PROJECT, candidate, PROJECT_BY_FOLDER).cloned()
 }
@@ -95,7 +113,13 @@ pub fn find_workspace(store: &Store, reference: &str) -> Result<(Project, Worksp
         .collect();
 
     let folder = folder_spellings(text);
-    let mut hits: Vec<&(&Project, Workspace)> = places.iter().filter(|(_, w)| is_at(&w.path, &folder)).collect();
+    let mut hits: Vec<&(&Project, Workspace)> = match Uuid::parse_str(text) {
+        Ok(id) => places.iter().filter(|(_, w)| w.id == id).collect(),
+        Err(_) => Vec::new(),
+    };
+    if hits.is_empty() {
+        hits = places.iter().filter(|(_, w)| is_at(&w.path, &folder)).collect();
+    }
     if hits.is_empty() {
         let splits = text.match_indices('/').map(|(i, _)| (&text[..i], Some(&text[i + 1..])));
         for (project, name) in std::iter::once((text, None)).chain(splits) {
@@ -169,8 +193,6 @@ pub fn projects_in_reach(store: &Store) -> Result<Vec<Project>, RpcError> {
     Ok(list_projects(store).map_err(db_err)?.into_iter().filter(project_itself_in_reach).collect())
 }
 
-/// Projects at the folder `text`; when there is none, those with that name. The folder comes
-/// first because it is what tells two projects with one name apart.
 /// The workspaces of `project` that references reach, in the order the store lists them.
 pub fn workspaces_in_reach(store: &Store, project: ProjectId) -> Result<Vec<Workspace>, RpcError> {
     let all = list_workspaces(
@@ -181,6 +203,8 @@ pub fn workspaces_in_reach(store: &Store, project: ProjectId) -> Result<Vec<Work
     Ok(all.into_iter().filter(workspace_itself_in_reach).collect())
 }
 
+/// Projects at the folder `text`; when there is none, those with that name. The folder comes
+/// first because it is what tells two projects with one name apart.
 fn projects_called<'a>(all: &'a [Project], text: &str) -> Vec<&'a Project> {
     let folder = folder_spellings(text);
     let there: Vec<&Project> = all.iter().filter(|p| is_at(&p.root, &folder)).collect();

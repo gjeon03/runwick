@@ -2,6 +2,7 @@
 
 use super::cards::{self, Done, one_line};
 use super::{gate, refs};
+use crate::git::git;
 use crate::host::{Ctx, Host};
 use crate::projects::{get_project, get_workspace, open_folder, update_project};
 use crate::router::Router;
@@ -11,10 +12,10 @@ use runwick_core::api::assistant::{CardKind, CardTarget, EVENT_SHOW, ShowRequest
 use runwick_core::api::ctl::*;
 use runwick_core::api::projects::{Project, ProjectUpdate, Workspace, WorkspaceKind};
 use runwick_core::api::sessions::SessionId;
-use runwick_core::api::worktree::{Create, Remove, StepState};
+use runwick_core::api::worktree::{Create, Remove, RemoveCheck, StepKind, StepState};
 use runwick_core::paths;
 use runwick_core::rpc::{RpcError, codes, to_value, topic};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub fn register(r: &mut Router) {
@@ -82,6 +83,8 @@ fn show(host: &Host, target: &str) -> Result<Shown, RpcError> {
 /// Longest name the assistant may give a project.
 const MAX_NAME: usize = 200;
 
+const HOME_UNKNOWN: &str = "Runwick의 폴더를 확인하지 못해 등록하지 않았어요 / cannot tell where Runwick's own folder is, so nothing was registered";
+
 const HOME_FOLDER: &str = "Runwick의 폴더(비서 폴더 포함)는 프로젝트로 등록할 수 없어요 / Runwick's own folder, the assistant folder included, cannot be a project";
 
 /// A project as the commands print it. Every text of the person's data passes the card filter.
@@ -131,31 +134,47 @@ fn given_name(name: &str) -> Result<String, RpcError> {
 }
 
 /// The folder as given (absolute or `~/…`), with its links resolved. Never through the card
-/// filter: that may change unusual characters of a file name.
+/// filter, and not trimmed: that may change unusual characters of a file name.
 fn resolve_folder(path: &str) -> Result<PathBuf, RpcError> {
-    let path = path.trim();
+    let shown = one_line(path);
     let given = match path.strip_prefix("~/") {
         Some(rest) => paths::user_home().join(rest),
         None => PathBuf::from(path),
     };
     if !given.is_absolute() {
         return Err(RpcError::invalid(format!(
-            "폴더는 / 나 ~/ 로 시작하는 전체 경로로 적어 주세요 / give the whole path, starting with / or ~/: {path}"
+            "폴더는 / 나 ~/ 로 시작하는 전체 경로로 적어 주세요 / give the whole path, starting with / or ~/: {shown}"
         )));
     }
     let dir = given
         .canonicalize()
-        .map_err(|_| RpcError::invalid(format!("폴더를 찾을 수 없어요 / no such folder: {path}")))?;
+        .map_err(|_| RpcError::invalid(format!("폴더를 찾을 수 없어요 / no such folder: {shown}")))?;
     if !dir.is_dir() {
-        return Err(RpcError::invalid(format!("폴더가 아니에요 / not a folder: {path}")));
+        return Err(RpcError::invalid(format!("폴더가 아니에요 / not a folder: {shown}")));
     }
-    // Links and `..` are resolved on both sides, so neither gets around it.
-    let home = paths::home();
-    let home = home.canonicalize().unwrap_or(home);
-    if dir.starts_with(&home) {
+    // A linked worktree is attached to the project of its main repository.
+    let main = crate::git::find_repo_root(&dir).and_then(|top| crate::git::main_worktree_root(&top));
+    if is_in_home(&dir)? || main.is_some_and(|main| is_in_home(&main).unwrap_or(true)) {
         return Err(RpcError::invalid(HOME_FOLDER));
     }
     Ok(dir)
+}
+
+/// Whether `dir` is RUNWICK_HOME or inside it. Compared by file identity (device and inode) of
+/// the folder and each folder above it: another spelling of the same folder, such as
+/// `/System/Volumes/Data/…`, is the same one. A home that exists but cannot be read is refused.
+fn is_in_home(dir: &Path) -> Result<bool, RpcError> {
+    use std::os::unix::fs::MetadataExt;
+    let home = paths::home();
+    let id = match std::fs::metadata(&home) {
+        Ok(m) => (m.dev(), m.ino()),
+        // No folder yet: only its own path can be it.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(dir.starts_with(&home)),
+        Err(_) => return Err(RpcError::invalid(HOME_UNKNOWN)),
+    };
+    let named = home.canonicalize().unwrap_or(home);
+    let same = |p: &Path| std::fs::metadata(p).is_ok_and(|m| (m.dev(), m.ino()) == id);
+    Ok(dir.starts_with(&named) || dir.ancestors().any(same))
 }
 
 /// A local workspace at `path`, with its project: what [`open_folder`] reuses first.
@@ -190,7 +209,7 @@ fn project_add(host: &Host, me: SessionId, p: ProjectAdd) -> Result<ProjectRow, 
     let opened = open_folder(store, &dir_s)?;
     host.bus.changed(&[topic::PROJECTS, topic::WORKSPACES]);
     let mut project = opened.project;
-    let shown = format!("폴더: {dir_s}");
+    let shown = format!("폴더: {}", one_line(&dir_s));
     if opened.created {
         if let Some(name) = name {
             project = update_project(store, &ProjectUpdate { id: project.id, name: Some(name), ..Default::default() })?;
@@ -313,6 +332,11 @@ async fn worktree_new(host: &Arc<Host>, me: SessionId, p: WorktreeNew) -> Result
     if branch.is_empty() {
         return Err(RpcError::invalid("branch 이름이 비었어요 / the branch name is empty"));
     }
+    if one_line(&branch) != branch {
+        return Err(RpcError::invalid(
+            "branch 이름에 보이지 않거나 쓸 수 없는 글자가 있어요 / the branch name has characters that cannot be shown",
+        ));
+    }
     if worktree::plan(host, source.id).await?.branches.contains(&branch) {
         return Err(RpcError::new(
             codes::CONFLICT,
@@ -333,16 +357,43 @@ async fn worktree_new(host: &Arc<Host>, me: SessionId, p: WorktreeNew) -> Result
     };
     let out = worktree::create(host, create).await?;
     let failed = out.steps.iter().find(|s| s.state == StepState::Failed).and_then(|s| s.message.clone());
-    let Some(made) = out.workspace else {
-        let why = failed.unwrap_or_else(|| "알 수 없는 이유".into());
-        return Err(RpcError::invalid(format!(
-            "worktree를 만들지 못했어요 / could not create the worktree: {}",
-            one_line(&why)
-        )));
+    let mut note = None;
+    let made = match out.workspace {
+        Some(made) => made,
+        None => {
+            let folder = out.steps.iter().find(|s| s.kind == StepKind::CreateWorktree && s.state == StepState::Done);
+            let Some(folder) = folder.and_then(|s| s.message.clone()) else {
+                let why = failed.unwrap_or_else(|| "알 수 없는 이유".into());
+                return Err(RpcError::invalid(format!(
+                    "worktree를 만들지 못했어요 / could not create the worktree: {}",
+                    one_line(&why)
+                )));
+            };
+            // The folder and the branch exist; only its record is missing. Opening the folder
+            // links a worktree of a known project, as it does for the window.
+            match open_folder(store, &folder) {
+                Ok(o) if o.project.id == project.id && o.workspace.kind == WorkspaceKind::Worktree => {
+                    host.bus.changed(&[topic::PROJECTS, topic::WORKSPACES]);
+                    note = Some("기록이 한 번 실패해 폴더를 다시 연결했어요");
+                    o.workspace
+                }
+                _ => {
+                    let why = one_line(&failed.unwrap_or_default());
+                    let left = format!("폴더 {} 와 branch {branch}", one_line(&folder));
+                    let detail = format!("worktree는 만들었지만 기록하지 못했어요: {why}\n{left}는 남아 있어요");
+                    let summary = format!("worktree 만들기 · {} · {branch}", project.name);
+                    let target = CardTarget { project_id: Some(project.id), ..Default::default() };
+                    cards::record(host, me, CardKind::WorktreeNew, summary, Some(detail), target)?;
+                    return Err(RpcError::invalid(format!(
+                        "worktree는 만들었지만 기록하지 못했어요 / made, but not recorded: {left} / left in place ({why})"
+                    )));
+                }
+            }
+        }
     };
-    let mut detail = format!("폴더: {}\nbranch: {branch}", made.path);
-    if let Some(why) = failed {
-        detail.push_str(&format!("\n만든 뒤 일부 단계가 실패했어요: {why}"));
+    let mut detail = format!("폴더: {}\nbranch: {branch}", one_line(&made.path));
+    if let Some(note) = note {
+        detail.push_str(&format!("\n{note}"));
     }
     let summary = format!("worktree 만들기 · {} · {branch}", project.name);
     cards::record(host, me, CardKind::WorktreeNew, summary, Some(detail), folder_target(&project, &made))?;
@@ -351,7 +402,7 @@ async fn worktree_new(host: &Arc<Host>, me: SessionId, p: WorktreeNew) -> Result
 
 /// What stops a worktree from being removed by the assistant: the same for the check before the
 /// card and the one after the person allowed it, since files may change in between.
-async fn removable(host: &Arc<Host>, id: uuid::Uuid) -> Result<runwick_core::api::worktree::RemoveCheck, RpcError> {
+async fn removable(host: &Arc<Host>, id: uuid::Uuid) -> Result<RemoveCheck, RpcError> {
     let check = worktree::remove_check(host, id).await?;
     if !check.removable {
         return Err(RpcError::invalid(check.reason.clone().unwrap_or_default()));
@@ -375,24 +426,82 @@ async fn removable(host: &Arc<Host>, id: uuid::Uuid) -> Result<runwick_core::api
     Ok(check)
 }
 
-/// Remove a worktree's folder (never with force). The branch and its commits stay.
+/// How many ignored entries a card names.
+const NAMED_IGNORED: usize = 10;
+
+/// What a removal is about to delete, as the person is shown it and as it has to be again once
+/// they allow it.
+#[derive(PartialEq)]
+struct Inspected {
+    branch: Option<String>,
+    head: Option<String>,
+    /// What git ignores: removed with the folder though no commit has it.
+    ignored: Vec<String>,
+}
+
+async fn inspect(host: &Arc<Host>, id: uuid::Uuid) -> Result<(RemoveCheck, Inspected), RpcError> {
+    let check = removable(host, id).await?;
+    let dir = Path::new(&check.path);
+    let mut seen = Inspected { branch: check.branch.clone(), head: None, ignored: Vec::new() };
+    if check.path_exists {
+        let conflict = |why: &str| RpcError::new(codes::CONFLICT, why.to_string());
+        seen.head = git(dir, &["rev-parse", "HEAD"]).await.ok();
+        seen.ignored = worktree::ignored(dir).await.map_err(|_| {
+            conflict(
+                "무시된 파일을 확인하지 못해 지우지 않았어요 / cannot list the ignored files, so nothing was removed",
+            )
+        })?;
+        if seen.branch.is_none() && seen.head.is_some() {
+            // Commits no branch and no remote has are lost with the folder.
+            let own =
+                git(dir, &["rev-list", "--count", "HEAD", "--not", "--branches", "--remotes"]).await.map_err(|_| {
+                    conflict("커밋을 확인하지 못해 지우지 않았어요 / cannot check its commits, so nothing was removed")
+                })?;
+            if own.trim() != "0" {
+                return Err(conflict(
+                    "branch 없는 커밋이 있어 지우지 않았어요. 창에서 확인해 주세요 / it has commits on no branch; look at it in the window",
+                ));
+            }
+        }
+    }
+    Ok((check, seen))
+}
+
+/// Remove a worktree's folder (never with force). Files git ignores go with it, so the card names
+/// them; the branch and its commits stay.
 async fn worktree_remove(host: &Arc<Host>, me: SessionId, target: &str) -> Result<(), RpcError> {
     let (project, space) = refs::find_workspace(&host.store, target)?;
-    let check = removable(host, space.id).await?;
-    let mut detail = format!("폴더: {}", check.path);
-    if let Some(branch) = &check.branch {
-        detail.push_str(&format!("\nbranch: {branch}"));
+    let (check, shown) = inspect(host, space.id).await?;
+    let mut detail = format!("폴더: {}", one_line(&check.path));
+    if let Some(branch) = &shown.branch {
+        detail.push_str(&format!("\nbranch: {}", one_line(branch)));
+        detail.push_str("\nbranch와 커밋은 그대로 남아요 / the branch and its commits stay");
     }
-    detail.push_str("\nbranch와 커밋은 그대로 남아요 / the branch and its commits stay");
     if let Some(unpushed) = check.unpushed {
         detail.push_str(&format!("\n올리지 않은 커밋 {unpushed}개"));
+    }
+    if !shown.ignored.is_empty() {
+        let n = shown.ignored.len();
+        detail.push_str(&format!("\n폴더와 함께 지워지는, git이 무시하는 파일·폴더 {n}개:"));
+        for name in shown.ignored.iter().take(NAMED_IGNORED) {
+            detail.push_str(&format!("\n- {}", one_line(name)));
+        }
+        if n > NAMED_IGNORED {
+            detail.push_str(&format!("\n외 {}개", n - NAMED_IGNORED));
+        }
     }
     let summary = format!("worktree 지우기 · {} · {}", project.name, space.name);
     let id = space.id;
     let run = {
         let host = host.clone();
         async move {
-            removable(&host, id).await?;
+            // Files may have changed while the card waited: only what the person was shown goes.
+            if inspect(&host, id).await?.1 != shown {
+                return Err(RpcError::new(
+                    codes::CONFLICT,
+                    "카드에 보여 준 것과 달라져 지우지 않았어요 / it changed since the card was shown, so nothing was removed",
+                ));
+            }
             worktree::remove(&host, Remove { workspace_id: id, force: false }).await?;
             Ok(Done::from(()))
         }

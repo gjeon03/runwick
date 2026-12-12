@@ -7,11 +7,12 @@ use runwick_core::api::collab::*;
 use runwick_core::api::ctl::*;
 use runwick_core::api::projects::{ById, Project, ProjectKind, ProjectUpdate, ProjectsList, ProjectsUpdate, Workspace};
 use runwick_core::api::sessions::*;
-use runwick_core::api::worktree::{Create, WorktreeCreate};
+use runwick_core::api::worktree::{Create, Remove, WorktreeCreate, WorktreeRemove};
 use runwick_core::rpc::{Message, Method, RpcError, codes};
 use runwick_core::wire::Frame;
 use runwick_host::assistant::{cards, refs};
 use runwick_host::host::Ctx;
+use std::future::Future;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -1461,4 +1462,300 @@ async fn names_with_hidden_characters_are_shown_clean_and_still_resolve() {
     assert_eq!(named.project.name, "newname");
     assert_eq!(project_of(&t, named.project.id).name, "newname");
     assert!(!hidden(&cards_of(&t, me).await[0].summary));
+}
+
+// --- Fix round 1 ---
+
+fn create_in(ws: uuid::Uuid, name: &str, branch: &str, existing: bool) -> Create {
+    Create {
+        workspace_id: ws,
+        name: name.into(),
+        branch: branch.into(),
+        base: None,
+        use_existing_branch: existing,
+        path: None,
+        carry_changes: false,
+        tool: None,
+        cols: 100,
+        rows: 30,
+    }
+}
+
+/// A repository that ignores `.env`, `*.log` and `build/`.
+fn ignoring_repo(t: &T) -> (uuid::Uuid, std::path::PathBuf) {
+    let (ws, dir) = t.repo();
+    std::fs::write(dir.join(".gitignore"), ".env\n*.log\nbuild/\n").unwrap();
+    git(&dir, &["add", ".gitignore"]);
+    git(&dir, &["commit", "-qm", "ignore"]);
+    (ws, dir)
+}
+
+fn new_worktree(
+    t: &T,
+    me: SessionId,
+    project: &Project,
+    branch: &str,
+) -> impl Future<Output = Result<WorkspaceRow, RpcError>> {
+    ctl::<CtlWorktreeNew>(t, me, WorktreeNew { project: refs::project_ref(project), branch: branch.into() })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_printed_reference_leads_back_to_the_same_project_when_the_folder_changes_too() {
+    let t = T::new();
+    let me = assistant(&t).await;
+    let base = folder();
+    let names = ["\u{1f469}\u{200d}\u{1f4bb}work", "ab", "a\u{200b}b", "plain"];
+    for name in names {
+        let dir = base.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        ctl::<CtlProjectAdd>(&t, me, add(&dir, None)).await.unwrap();
+    }
+    let rows = ctl::<CtlProjects>(&t, me, ()).await.unwrap();
+    assert_eq!(rows.len(), 4);
+    for row in &rows {
+        let found = refs::find_project(&t.host.store, &row.place.reference)
+            .unwrap_or_else(|e| panic!("{}: {}", row.place.reference, e.message));
+        assert_eq!(found.id, row.project.id, "{}", row.place.reference);
+        // The printed text stays clean.
+        assert!(!row.place.reference.contains('\u{200b}') && !row.place.reference.contains('\u{200d}'));
+        // A full id picks it as well.
+        let by_id = refs::find_project(&t.host.store, &format!("p:{}", row.project.id)).unwrap();
+        assert_eq!(by_id.id, row.project.id);
+        for w in ctl::<CtlWorkspaces>(&t, me, Target { target: row.place.reference.clone() }).await.unwrap() {
+            let found = refs::find_workspace(&t.host.store, &w.place.reference).unwrap();
+            assert_eq!(found.1.id, w.workspace.id, "{}", w.place.reference);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_printed_reference_leads_back_to_the_same_workspace_when_names_collapse() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    for (name, branch) in [("ab", "x1"), ("a\u{3164}b", "x2")] {
+        t.call::<WorktreeCreate>(create_in(ws, name, branch, false)).await.unwrap().workspace.unwrap();
+    }
+    let rows = ctl::<CtlWorkspaces>(&t, me, Target { target: refs::project_ref(&p) }).await.unwrap();
+    assert_eq!(rows.len(), 3);
+    for w in rows {
+        let found = refs::find_workspace(&t.host.store, &w.place.reference)
+            .unwrap_or_else(|e| panic!("{}: {}", w.place.reference, e.message));
+        assert_eq!(found.1.id, w.workspace.id, "{}", w.place.reference);
+        let by_id = refs::find_workspace(&t.host.store, &format!("w:{}", w.workspace.id)).unwrap();
+        assert_eq!(by_id.1.id, w.workspace.id);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn runwicks_own_folder_cannot_be_reached_by_another_name() {
+    let t = T::new();
+    let me = assistant(&t).await;
+    let home = runwick_core::paths::home().canonicalize().unwrap();
+    // The same folder under macOS's data volume has the same device and inode.
+    let data = std::path::Path::new("/System/Volumes/Data");
+    if data.is_dir() {
+        for inside in [home.clone(), runwick_core::paths::assistant_dir().canonicalize().unwrap()] {
+            let other = data.join(inside.strip_prefix("/").unwrap());
+            let e = ctl::<CtlProjectAdd>(&t, me, add(&other, None)).await.unwrap_err();
+            assert_eq!(e.code, codes::INVALID, "{}", other.display());
+        }
+    }
+    // A linked worktree of a repository inside it would join the assistant's project.
+    let repo = tempfile::Builder::new().prefix("repo").tempdir_in(&home).unwrap().keep();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
+    git(&repo, &["config", "user.name", "t"]);
+    std::fs::write(repo.join("a.txt"), "x\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "init"]);
+    let linked = folder().join("linked");
+    git(&repo, &["worktree", "add", "-q", "-b", "side", &linked.to_string_lossy()]);
+    let before = t.call::<ProjectsList>(()).await.unwrap().len();
+    let e = ctl::<CtlProjectAdd>(&t, me, add(&linked, None)).await.unwrap_err();
+    assert_eq!(e.code, codes::INVALID);
+    assert_eq!(t.call::<ProjectsList>(()).await.unwrap().len(), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_path_is_used_as_given_and_shown_on_one_line() {
+    let t = T::new();
+    let me = assistant(&t).await;
+    let base = folder();
+    let spaced = base.join("ends with space ");
+    std::fs::create_dir_all(&spaced).unwrap();
+    std::fs::create_dir_all(base.join("ends with space")).unwrap();
+    let row = ctl::<CtlProjectAdd>(&t, me, add(&spaced, Some("spaced"))).await.unwrap();
+    assert_eq!(project_of(&t, row.project.id).root, spaced.to_string_lossy());
+    let broken = base.join("two\nlines");
+    std::fs::create_dir_all(&broken).unwrap();
+    ctl::<CtlProjectAdd>(&t, me, add(&broken, None)).await.unwrap();
+    let card = cards_of(&t, me).await.remove(0);
+    assert!(!card.detail.as_deref().unwrap().contains('\n'), "{:?}", card.detail);
+    assert!(!card.summary.contains('\n'));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_branch_the_card_filter_would_change_is_refused() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    let e = new_worktree(&t, me, &p, "a\u{3164}b").await.unwrap_err();
+    assert_eq!(e.code, codes::INVALID, "{}", e.message);
+    assert!(cards_of(&t, me).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worktree_whose_record_failed_is_linked_again_or_said_to_be_left() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    // The first link of "feat-one" fails; the second try (named after the branch) works. Neither
+    // link of "feat-two" does.
+    t.host
+        .store
+        .with(|c| {
+            c.execute_batch(
+                "CREATE TRIGGER no_link BEFORE INSERT ON workspaces
+                 WHEN NEW.kind = 'worktree' AND NEW.name IN ('feat-one', 'feat-two', 'feat/two')
+                 BEGIN SELECT RAISE(ABORT, 'no link'); END;",
+            )
+        })
+        .unwrap();
+    let row = new_worktree(&t, me, &p, "feat/one").await.unwrap();
+    assert_eq!(row.workspace.branch.as_deref(), Some("feat/one"));
+    let card = cards_of(&t, me).await.remove(0);
+    assert_eq!((card.kind, card.target.workspace_id), (CardKind::WorktreeNew, Some(row.workspace.id)));
+    assert!(card.detail.as_deref().unwrap().contains("다시"), "{:?}", card.detail);
+
+    let e = new_worktree(&t, me, &p, "feat/two").await.unwrap_err();
+    assert!(!e.message.contains("만들지 못했어요"), "it was made: {}", e.message);
+    assert!(e.message.contains("feat/two"), "{}", e.message);
+    let card = cards_of(&t, me).await.remove(0);
+    assert_eq!((card.kind, card.status, card.target.workspace_id), (CardKind::WorktreeNew, CardStatus::Done, None));
+    assert!(card.detail.as_deref().unwrap().contains("feat/two"));
+    assert!(!card.can_undo);
+    let branches =
+        std::process::Command::new("git").args(["branch", "--list", "feat/two"]).current_dir(&dir).output().unwrap();
+    assert!(String::from_utf8_lossy(&branches.stdout).contains("feat/two"), "the branch is left");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undo_leaves_a_worktree_the_person_made_after_removing_the_assistants() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    let w = new_worktree(&t, me, &p, "feat/again").await.unwrap().workspace;
+    let made = cards_of(&t, me).await.remove(0);
+    assert!(made.can_undo);
+    t.call::<WorktreeRemove>(Remove { workspace_id: w.id, force: false }).await.unwrap();
+    assert!(!card(&t, me, made.id).await.can_undo, "its workspace is gone");
+    let again =
+        t.call::<WorktreeCreate>(create_in(ws, "feat-again", "feat/again", true)).await.unwrap().workspace.unwrap();
+    assert_eq!(again.path, w.path, "the same folder");
+    let live = window_start(&t, again.id).await.session.id;
+    let e = t.call::<AssistantUndo>(ById { id: made.id }).await.unwrap_err();
+    assert_eq!(e.code, codes::CONFLICT);
+    assert!(std::path::Path::new(&again.path).is_dir());
+    assert!(running(&t, live));
+    assert!(!places(&t, again.id).1.archived);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undo_refuses_a_worktree_with_a_session_in_it() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    let w = new_worktree(&t, me, &p, "feat/busy-undo").await.unwrap().workspace;
+    let made = cards_of(&t, me).await.remove(0);
+    let live = window_start(&t, w.id).await.session.id;
+    let e = t.call::<AssistantUndo>(ById { id: made.id }).await.unwrap_err();
+    assert_eq!(e.code, codes::CONFLICT);
+    assert!(std::path::Path::new(&w.path).is_dir() && running(&t, live));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removing_a_worktree_says_which_ignored_files_go_with_it() {
+    let t = T::new();
+    let (ws, _dir) = ignoring_repo(&t);
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    let w = new_worktree(&t, me, &p, "feat/ign").await.unwrap();
+    let dir = std::path::PathBuf::from(&w.workspace.path);
+    std::fs::write(dir.join(".env"), "SECRET=1\n").unwrap();
+    std::fs::create_dir_all(dir.join("build")).unwrap();
+    std::fs::write(dir.join("build/out"), "x").unwrap();
+    let target = Target { target: w.place.reference.clone() };
+
+    let mut detail = String::new();
+    let (out, _) = tokio::join!(
+        ctl::<CtlWorktreeRemove>(&t, me, target.clone()),
+        answer_with(&t, me, false, |c| detail = c.detail.clone().unwrap())
+    );
+    assert_eq!(out.unwrap_err().code, codes::DECLINED);
+    assert!(detail.contains(".env") && detail.contains("build"), "{detail}");
+    assert!(detail.contains("2개"), "{detail}");
+    assert!(dir.join(".env").is_file());
+
+    // A new ignored file while the card waits: it was not what the person was shown.
+    let (out, _) = tokio::join!(
+        ctl::<CtlWorktreeRemove>(&t, me, target.clone()),
+        answer_with(&t, me, true, |_| std::fs::write(dir.join("debug.log"), "x").unwrap())
+    );
+    assert_eq!(out.unwrap_err().code, codes::CONFLICT);
+    assert!(dir.join(".env").is_file() && dir.join("debug.log").is_file());
+    assert_eq!(cards_of(&t, me).await[0].status, CardStatus::Failed);
+
+    // Shown as it is, it goes.
+    std::fs::remove_file(dir.join("debug.log")).unwrap();
+    let (out, _) = tokio::join!(ctl::<CtlWorktreeRemove>(&t, me, target), answer_with(&t, me, true, |_| {}));
+    out.unwrap();
+    assert!(!dir.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undo_refuses_a_worktree_with_ignored_files() {
+    let t = T::new();
+    let (ws, _dir) = ignoring_repo(&t);
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    let w = new_worktree(&t, me, &p, "feat/ign-undo").await.unwrap().workspace;
+    let made = cards_of(&t, me).await.remove(0);
+    std::fs::write(std::path::Path::new(&w.path).join(".env"), "SECRET=1\n").unwrap();
+    let e = t.call::<AssistantUndo>(ById { id: made.id }).await.unwrap_err();
+    assert_eq!(e.code, codes::CONFLICT);
+    assert!(e.message.contains(".env"), "{}", e.message);
+    assert!(std::path::Path::new(&w.path).join(".env").is_file());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_detached_head_with_commits_on_no_branch_is_not_removed() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    let w = new_worktree(&t, me, &p, "feat/det").await.unwrap();
+    let dir = std::path::PathBuf::from(&w.workspace.path);
+    git(&dir, &["checkout", "-q", "--detach"]);
+    // Nothing of its own yet: it may go, and the card does not claim a branch stays.
+    let mut detail = String::new();
+    let (out, _) = tokio::join!(
+        ctl::<CtlWorktreeRemove>(&t, me, Target { target: w.place.reference.clone() }),
+        answer_with(&t, me, false, |c| detail = c.detail.clone().unwrap())
+    );
+    assert_eq!(out.unwrap_err().code, codes::DECLINED);
+    assert!(!detail.contains("남아요"), "{detail}");
+
+    std::fs::write(dir.join("a.txt"), "lost\n").unwrap();
+    git(&dir, &["commit", "-qam", "on no branch"]);
+    let before = cards_of(&t, me).await.len();
+    let e = ctl::<CtlWorktreeRemove>(&t, me, Target { target: w.place.reference.clone() }).await.unwrap_err();
+    assert_eq!(e.code, codes::CONFLICT, "{}", e.message);
+    assert!(dir.is_dir());
+    assert_eq!(cards_of(&t, me).await.len(), before, "no card to answer");
 }
