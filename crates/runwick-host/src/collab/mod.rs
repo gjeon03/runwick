@@ -73,13 +73,17 @@ pub fn register(r: &mut Router) {
         report(&ctx.host, identity::caller(&ctx.host, &ctx.client), p).await
     });
     r.add::<CollabCancel, _, _>(|ctx: Ctx, p: ById| async move {
-        let r = db::get(&ctx.host.store, p.id)?;
-        person_or_owner(identity::caller(&ctx.host, &ctx.client), r.parent_id)?;
-        cancel(&ctx.host, p.id)
+        let caller = identity::caller(&ctx.host, &ctx.client);
+        exclusive(&ctx.host, || {
+            let r = db::get(&ctx.host.store, p.id)?;
+            person_or_owner(caller, r.parent_id)?;
+            cancel(&ctx.host, p.id)
+        })
+        .await
     });
     r.add::<CollabHold, _, _>(|ctx: Ctx, p: Hold| async move {
         person_or_owner(identity::caller(&ctx.host, &ctx.client), Some(p.parent_id))?;
-        db::set_hold(&ctx.host.store, p.parent_id, p.held)?;
+        exclusive(&ctx.host, || db::set_hold(&ctx.host.store, p.parent_id, p.held)).await?;
         changed(&ctx.host);
         Ok(())
     });
@@ -190,7 +194,8 @@ fn rt(host: &Arc<Host>) -> Arc<Runtime> {
 }
 
 /// Run `f` while no delivery or new delegation is deciding (the engine's assignment lock), for
-/// changes that move requests between parents. `f` must not wait for anything that takes the lock.
+/// changes a delivery in progress must not miss: a request or worker that moves to another
+/// parent, a cancelled request, a pause. `f` must not wait for anything that takes the lock.
 pub(crate) async fn exclusive<T>(host: &Arc<Host>, f: impl FnOnce() -> T) -> T {
     let rt = rt(host);
     let _assign = rt.assign.lock().await;
@@ -720,6 +725,7 @@ pub async fn report(host: &Arc<Host>, caller: Caller, p: Report) -> Result<Reque
     Ok(r)
 }
 
+/// Cancel a request that was not delivered yet. Call it through [`exclusive`].
 fn cancel(host: &Arc<Host>, id: Uuid) -> Result<Request, RpcError> {
     let mut r = db::get(&host.store, id)?;
     if r.status != ReqStatus::Queued {

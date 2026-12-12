@@ -167,6 +167,42 @@ async fn approvals_need_the_person_and_cancel_only_before_delivery() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancel_and_hold_wait_for_a_delivery_being_decided() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let parent = t.parent(ws).await;
+    let hold = |held| t.call::<CollabHold>(Hold { parent_id: parent, held });
+    hold(true).await.unwrap();
+    let queued = t.call::<CollabDelegate>(delegate(parent, Tool::Codex, "queued")).await.unwrap().request;
+    let paused = async || t.call::<CollabOverview>(()).await.unwrap().held_parents.contains(&parent);
+
+    // The delivery loop holds this lock from reading the requests to saving what it did.
+    let rt = engine::of(&t.host);
+    let deciding = rt.assign.lock().await;
+    let mut cancel = std::pin::pin!(t.call::<CollabCancel>(ById { id: queued.id }));
+    let mut release = std::pin::pin!(hold(false));
+    tokio::select! {
+        biased;
+        r = &mut cancel => panic!("cancelled in the middle of a delivery: {r:?}"),
+        r = &mut release => panic!("released in the middle of a delivery: {r:?}"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(paused().await);
+    // The loop delivers it and saves that.
+    t.host
+        .store
+        .with(|c| c.execute("UPDATE collab_requests SET status = 'delivered' WHERE id = ?1", [queued.id]))
+        .unwrap();
+    drop(deciding);
+    let refused = cancel.await.unwrap_err();
+    assert_eq!(refused.code, runwick_core::rpc::codes::CONFLICT, "{refused:?}");
+    release.await.unwrap();
+    assert!(!paused().await);
+    let after = t.call::<CollabGet>(ById { id: queued.id }).await.unwrap().request;
+    assert_ne!(after.status, ReqStatus::Cancelled, "delivered work is not shown as cancelled");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn silent_delivery_becomes_uncertain_and_is_not_resent() {
     let t = T::new();
     let (ws, _dir) = t.repo();
