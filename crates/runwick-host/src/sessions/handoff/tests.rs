@@ -296,10 +296,11 @@ async fn hand_off_to_a_recorder(
     }));
     let new = call::<SessionsHandoff>(ctx, router, request(id)).await.unwrap();
     assert!(new.live.as_ref().unwrap().error.is_none(), "{:?}", new.live);
-    for _ in 0..200 {
-        if ctx.host.sessions.live(&ctx.host, new.session.id).is_some_and(|l| l.phase == Phase::Exited) {
-            break;
-        }
+    // Leaves as soon as the run ended. The first start of a new program can take seconds on a
+    // busy computer.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while ctx.host.sessions.live(&ctx.host, new.session.id).is_none_or(|l| l.phase != Phase::Exited) {
+        assert!(std::time::Instant::now() < deadline, "the run did not end");
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     let bytes = std::fs::read(output).unwrap();
