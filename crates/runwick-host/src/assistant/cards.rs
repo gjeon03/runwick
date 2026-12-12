@@ -44,6 +44,11 @@ pub const CONFIRM_WAIT: Duration = Duration::from_secs(300);
 /// How long after it was made a card can be undone.
 pub const UNDO_WINDOW: Duration = Duration::from_secs(600);
 
+/// Ignored files an undo names when it refuses.
+const MAX_NAMED: usize = 5;
+/// Clocks of the store and of the file system agree no better than this.
+const SAME_MOMENT: Duration = Duration::from_secs(2);
+
 const MAX_LISTED: u32 = 100;
 const MAX_ITEMS: usize = 20;
 /// How long to wait before saving again how an action ended, when the store refused it.
@@ -289,7 +294,7 @@ pub async fn undo(host: &Arc<Host>, id: Uuid) -> Result<Card, RpcError> {
             update_project(&host.store, &ProjectUpdate { id, archived: Some(true), ..Default::default() })?;
             host.bus.changed(&[topic::PROJECTS]);
         }
-        Created::Workspace(id) => remove_untouched(host, id).await?,
+        Created::Workspace(id) => remove_untouched(host, &card, id).await?,
         Created::Session(id) => {
             // First what is not delivered yet, or it would wait for an archived session forever.
             collab::cancel_queued(host, id).await?;
@@ -314,11 +319,40 @@ pub async fn undo(host: &Arc<Host>, id: Uuid) -> Result<Card, RpcError> {
     get(&host.store, id)
 }
 
-/// Remove a worktree nobody worked in yet.
-async fn remove_untouched(host: &Arc<Host>, id: WorkspaceId) -> Result<(), RpcError> {
+/// Remove the worktree a card made, if it is still that one and nobody worked in it: the person
+/// may have removed it and made another in the same folder since.
+async fn remove_untouched(host: &Arc<Host>, card: &Card, id: WorkspaceId) -> Result<(), RpcError> {
+    let refuse = |why: &str| RpcError::new(codes::CONFLICT, why);
+    let space = get_workspace(&host.store, id).map_err(|_| refuse("작업 공간이 없어 지우지 않았어요"))?;
+    if space.archived {
+        return Err(refuse("이미 지운 작업 공간이라 지우지 않았어요"));
+    }
+    // The folder was made before the card was; a newer one is somebody else's.
+    let made = std::time::SystemTime::from(card.created_at) + SAME_MOMENT;
+    if std::fs::metadata(&space.path).and_then(|m| m.created()).is_ok_and(|born| born > made) {
+        return Err(refuse("그 폴더는 이 카드 뒤에 새로 만든 것이라 지우지 않았어요"));
+    }
+    let folder = std::path::Path::new(&space.path);
+    let busy = host.sessions.running_ids().into_iter().filter_map(|s| sessions::session_record(&host.store, s).ok());
+    if busy.into_iter().any(|s| s.workspace_id == id || std::path::Path::new(&s.cwd).starts_with(folder)) {
+        return Err(refuse("이 공간에서 실행 중인 세션이 있어 지우지 않았어요"));
+    }
     let check = worktree::remove_check(host, id).await?;
     if !check.dirty.is_empty() || check.untracked > 0 || check.unpushed.is_some_and(|commits| commits > 0) {
-        return Err(RpcError::new(codes::CONFLICT, "바뀐 파일이 있어 지우지 않았어요"));
+        return Err(refuse("바뀐 파일이 있어 지우지 않았어요"));
+    }
+    if check.path_exists {
+        let ignored =
+            worktree::ignored(folder).await.map_err(|_| refuse("무시된 파일을 확인하지 못해 지우지 않았어요"))?;
+        if !ignored.is_empty() {
+            let names: Vec<String> = ignored.iter().take(MAX_NAMED).map(|n| one_line(n)).collect();
+            let more = ignored.len().saturating_sub(MAX_NAMED);
+            let more = if more > 0 { format!(" 외 {more}개") } else { String::new() };
+            return Err(refuse(&format!(
+                "git이 무시하는 파일({}{more})이 있어 지우지 않았어요. 지우려면 창에서 worktree를 지워 주세요",
+                names.join(", ")
+            )));
+        }
     }
     worktree::remove(host, Remove { workspace_id: id, force: false }).await
 }
@@ -561,6 +595,16 @@ fn undoable(c: &Connection, card: &Card) -> rusqlite::Result<bool> {
         Some(Created::Session(id)) => ("session_id", id),
         None => return Ok(false),
     };
+    if let Some(Created::Workspace(space)) = Created::of(card) {
+        // A removed worktree is not the card's to undo, and its folder may be somebody else's now.
+        let removed: bool = c
+            .query_row("SELECT archived FROM workspaces WHERE id = ?1", [space], |r| r.get(0))
+            .optional()?
+            .unwrap_or(false);
+        if removed {
+            return Ok(false);
+        }
+    }
     c.query_row(
         &format!(
             "SELECT NOT EXISTS (SELECT 1 FROM assistant_cards

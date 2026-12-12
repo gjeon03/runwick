@@ -66,6 +66,27 @@ async fn dirty(dir: &Path) -> (Vec<String>, u32) {
     (tracked, untracked)
 }
 
+/// What git ignores in `dir`, as its top-level entries (a folder as `name/`): files that go with
+/// the folder when it is removed, though no commit has them. Runwick puts nothing of its own
+/// into a worktree, so every entry is the person's or a tool's. `Err` when git cannot tell.
+pub async fn ignored(dir: &Path) -> Result<Vec<String>, String> {
+    let out = git(dir, &["status", "--porcelain", "--ignored", "-z"]).await?;
+    let mut entries = out.split('\0').filter(|l| !l.is_empty());
+    let mut found = Vec::new();
+    while let Some(l) = entries.next() {
+        if l.len() < 4 || !l.is_char_boundary(3) {
+            continue;
+        }
+        if l.starts_with('R') || l.starts_with('C') {
+            entries.next(); // the original path of a rename or copy
+        }
+        if let Some(name) = l.strip_prefix("!! ") {
+            found.push(name.to_string());
+        }
+    }
+    Ok(found)
+}
+
 /// The main repository folder (also for a linked worktree).
 fn main_root(top: &Path) -> PathBuf {
     crate::git::main_worktree_root(top).unwrap_or_else(|| top.to_path_buf())
