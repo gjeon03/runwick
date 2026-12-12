@@ -57,6 +57,18 @@ fn is_mine(store: &Store, me: SessionId, id: SessionId) -> Result<bool, RpcError
         .map_err(db_err)
 }
 
+/// Refuse text that a CLI would not read as words. At the start of their input line Claude Code and
+/// Codex read `!`, `/` and `#` as commands of their own, and `!` runs a shell command without the
+/// CLI's question for permission. Give it the text as it will be sent: filtered and trimmed.
+fn begins_with_words(text: &str) -> Result<(), RpcError> {
+    if text.trim_start().starts_with(['!', '/', '#', '！', '／', '＃']) {
+        return Err(RpcError::invalid(
+            "!, /, # 로 시작하는 글은 CLI가 자기 명령으로 읽어요. 낱말로 시작해 주세요 / a CLI reads text that starts with !, / or # as its own command; begin with a word",
+        ));
+    }
+    Ok(())
+}
+
 /// Where the person looks. The focus is only what a window last said, so every part is checked
 /// against the records again.
 fn current(host: &Host) -> Result<Where, RpcError> {

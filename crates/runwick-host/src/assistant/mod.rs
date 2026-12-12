@@ -25,8 +25,9 @@ use runwick_core::api::sessions::{Session, SessionId, SessionInfo, StartSession}
 use runwick_core::paths;
 use runwick_core::rpc::{RpcError, codes, topic};
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use uuid::Uuid;
 
 pub const MIGRATIONS: &[Migration] = &[
@@ -57,11 +58,29 @@ pub struct Runtime {
     /// Where the person looks, as the last window to say so reported it.
     focus: Mutex<Focus>,
     pub cards: cards::Pending,
-    /// Held while a command counts the assistant's running sessions and starts one more, so that
-    /// two commands never both find the last free place. Taken before the assignment lock of
-    /// `collab`, which a delegation takes itself; nothing that holds that one takes this. Neither
-    /// is held while a card waits for the person.
-    starting: tokio::sync::Mutex<()>,
+    /// The conversations that start a session right now, once for each start: places under the run
+    /// limit that no running session takes yet ([`Runtime::reserve`]).
+    starting: Mutex<Vec<SessionId>>,
+    /// The delegations that run now, by conversation and key ([`Runtime::turn`]).
+    turns: Mutex<HashMap<(SessionId, String), Weak<Turn>>>,
+}
+
+type Turn = tokio::sync::Mutex<()>;
+
+/// A place under the run limit for a start that is on its way. Dropping it gives the place back,
+/// however the start ends.
+struct Reserved<'a> {
+    runtime: &'a Runtime,
+    me: SessionId,
+}
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        let mut starting = self.runtime.starting();
+        if let Some(at) = starting.iter().position(|id| *id == self.me) {
+            starting.swap_remove(at);
+        }
+    }
 }
 
 impl Runtime {
@@ -71,6 +90,46 @@ impl Runtime {
 
     fn set_focus(&self, focus: Focus) {
         *self.focus.lock().unwrap_or_else(|e| e.into_inner()) = focus;
+    }
+
+    fn starting(&self) -> MutexGuard<'_, Vec<SessionId>> {
+        self.starting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Take a place for one more start of `me` if `free` says so, which is told how many are
+    /// taken this way already. Both are one step, so two commands never find the same free place.
+    /// Only `free` runs under the lock, which nothing that holds the store takes, and never the
+    /// start: that may run git for as long as git likes. A start that just became a running session may count as both for a moment, and then
+    /// the person is asked once too often.
+    fn reserve(
+        &self,
+        me: SessionId,
+        free: impl FnOnce(usize) -> Result<bool, RpcError>,
+    ) -> Result<Option<Reserved<'_>>, RpcError> {
+        let mut starting = self.starting();
+        if !free(starting.iter().filter(|id| **id == me).count())? {
+            return Ok(None);
+        }
+        starting.push(me);
+        Ok(Some(Reserved { runtime: self, me }))
+    }
+
+    /// Wait for a delegation of `me` with the same key to end, and hold up the next one: whoever
+    /// comes second finds what the first one made instead of making it again. Taken before a
+    /// place is reserved and before the assignment lock of `collab`, and not held while a card
+    /// waits for the person.
+    async fn turn(&self, me: SessionId, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut turns = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+            turns.retain(|_, turn| turn.strong_count() > 0);
+            let known = turns.entry((me, key.to_string())).or_default();
+            known.upgrade().unwrap_or_else(|| {
+                let new = Arc::default();
+                *known = Arc::downgrade(&new);
+                new
+            })
+        };
+        turn.lock_owned().await
     }
 }
 

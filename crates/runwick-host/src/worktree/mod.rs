@@ -175,6 +175,34 @@ fn skip_rest(steps: &mut Vec<Step>, wanted: &[StepKind]) {
     }
 }
 
+/// The folder a new worktree gets.
+fn target_of(plan: &Plan, p: &Create) -> PathBuf {
+    p.path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| planned_path(Path::new(plan.repo_root.as_deref().unwrap_or("")), p.name.trim()))
+}
+
+/// Why no worktree can be made as `p` says; nothing was made yet. `dir` is where it splits from.
+async fn problem(plan: &Plan, dir: &Path, p: &Create, target: &Path) -> Option<String> {
+    let (name, branch) = (p.name.trim(), p.branch.trim());
+    if let Some(r) = plan.reason.clone().filter(|_| !plan.is_git || plan.base_rev.is_none()) {
+        Some(r)
+    } else if !valid_name(name) {
+        Some("작업 이름에는 글자, 숫자, -, _, . 만 쓸 수 있어요".into())
+    } else if !valid_branch(dir, branch).await {
+        Some(format!("branch 이름으로 쓸 수 없어요: {branch}"))
+    } else if !p.use_existing_branch && plan.branches.iter().any(|b| b == branch) {
+        Some(format!("이미 있는 branch예요: {branch} · 기존 branch 쓰기를 고르세요"))
+    } else if target.exists() {
+        Some(format!("폴더가 이미 있어요: {}", target.display()))
+    } else {
+        None
+    }
+}
+
 pub async fn create(host: &Arc<Host>, p: Create) -> Result<Created, RpcError> {
     let mut wanted = vec![StepKind::CheckGit, StepKind::CreateWorktree];
     if p.carry_changes {
@@ -189,30 +217,11 @@ pub async fn create(host: &Arc<Host>, p: Create) -> Result<Created, RpcError> {
     let plan = plan(host, p.workspace_id).await?;
     let name = p.name.trim();
     let branch = p.branch.trim();
-    let target = p
-        .path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| planned_path(Path::new(plan.repo_root.as_deref().unwrap_or("")), name));
+    let target = target_of(&plan, &p);
     let src_dir = PathBuf::from(&src.path);
 
     // 1. Git check.
-    let problem = if let Some(r) = plan.reason.clone().filter(|_| !plan.is_git || plan.base_rev.is_none()) {
-        Some(r)
-    } else if !valid_name(name) {
-        Some("작업 이름에는 글자, 숫자, -, _, . 만 쓸 수 있어요".into())
-    } else if !valid_branch(&src_dir, branch).await {
-        Some(format!("branch 이름으로 쓸 수 없어요: {branch}"))
-    } else if !p.use_existing_branch && plan.branches.iter().any(|b| b == branch) {
-        Some(format!("이미 있는 branch예요: {branch} · 기존 branch 쓰기를 고르세요"))
-    } else if target.exists() {
-        Some(format!("폴더가 이미 있어요: {}", target.display()))
-    } else {
-        None
-    };
-    if let Some(msg) = problem {
+    if let Some(msg) = problem(&plan, &src_dir, &p, &target).await {
         out.steps.push(step(StepKind::CheckGit, StepState::Failed, Some(msg)));
         skip_rest(&mut out.steps, &wanted);
         return Ok(out);
@@ -336,13 +345,12 @@ pub(crate) fn link(host: &Host, src: &Workspace, path: &str, name: &str, base: &
     crate::projects::get_workspace(&host.store, id)
 }
 
-/// Make a worktree for `runwick delegate --split <branch>`: planned folder, current HEAD, no
-/// carried changes, no CLI (the delegation starts its own).
-pub async fn split_for(host: &Arc<Host>, from: WorkspaceId, branch: &str) -> Result<Workspace, NotSplit> {
-    let name: String = branch.rsplit('/').next().unwrap_or(branch).to_string();
-    let p = Create {
+/// What `runwick delegate --split <branch>` makes: planned folder, current HEAD, no carried
+/// changes, no CLI (the delegation starts its own).
+fn split_of(from: WorkspaceId, branch: &str) -> Create {
+    Create {
         workspace_id: from,
-        name,
+        name: branch.rsplit('/').next().unwrap_or(branch).to_string(),
         branch: branch.to_string(),
         base: None,
         use_existing_branch: false,
@@ -351,7 +359,18 @@ pub async fn split_for(host: &Arc<Host>, from: WorkspaceId, branch: &str) -> Res
         tool: None,
         cols: 0,
         rows: 0,
-    };
+    }
+}
+
+/// Why [`split_for`] would refuse `branch` in the workspace of `plan`.
+pub async fn split_problem(host: &Host, plan: &Plan, branch: &str) -> Result<Option<String>, RpcError> {
+    let (dir, p) = (local_workspace(host, plan.workspace_id)?.path, split_of(plan.workspace_id, branch));
+    Ok(problem(plan, Path::new(&dir), &p, &target_of(plan, &p)).await)
+}
+
+/// Make the worktree of [`split_of`].
+pub async fn split_for(host: &Arc<Host>, from: WorkspaceId, branch: &str) -> Result<Workspace, NotSplit> {
+    let p = split_of(from, branch);
     let out = create(host, p).await.map_err(|error| NotSplit { error, left: false })?;
     let Created { steps, workspace, .. } = out;
     workspace.ok_or_else(|| {

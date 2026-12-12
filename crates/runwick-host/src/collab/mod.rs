@@ -492,9 +492,10 @@ pub(crate) async fn delegate_for_assistant(
     delegate_attempt(host, p, None, over_limit, left).await
 }
 
-/// Whether `parent` already delegated work under `key`: delegating with it again starts nothing.
-pub(crate) fn is_used(host: &Host, parent: SessionId, key: Option<&str>) -> Result<bool, RpcError> {
-    filled(key).map_or(Ok(false), |k| Ok(db::by_key(&host.store, Some(parent), k)?.is_some()))
+/// Whether `parent` already delegated work under `key` (see [`filled`]): delegating with it again
+/// starts nothing.
+pub(crate) fn is_used(host: &Host, parent: SessionId, key: &str) -> Result<bool, RpcError> {
+    Ok(db::by_key(&host.store, Some(parent), key)?.is_some())
 }
 
 /// Whether work may be given to `tool`: an agent CLI the person did not turn off for it.
@@ -515,7 +516,7 @@ pub(crate) fn check_tool(host: &Host, tool: Tool) -> Result<(), RpcError> {
 }
 
 /// An optional argument without the space around it; blank is none.
-fn filled(text: Option<&str>) -> Option<&str> {
+pub(crate) fn filled(text: Option<&str>) -> Option<&str> {
     text.map(str::trim).filter(|t| !t.is_empty())
 }
 

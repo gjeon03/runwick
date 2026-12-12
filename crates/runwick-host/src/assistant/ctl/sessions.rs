@@ -4,7 +4,9 @@
 //! ([`SessionState`]), and an error is in the host's own words. What a new session is told is on
 //! a card word for word ([`Worded`]).
 
-use super::{BRANCH_CHARACTERS, branch_exists, default_workspace, folder_target, given_name, is_mine};
+use super::{
+    BRANCH_CHARACTERS, begins_with_words, branch_exists, default_workspace, folder_target, given_name, is_mine,
+};
 use crate::assistant::cards::{self, Done, one_line, shown};
 use crate::assistant::{gate, is_assistant, refs};
 use crate::collab::{self, guidance};
@@ -181,7 +183,8 @@ struct Worded {
 
 impl Worded {
     /// `text` comes with its heading. `INVALID` for what a card cannot show whole: it is never
-    /// shortened, as the person would allow or undo something they did not see.
+    /// shortened, as the person would allow or undo something they did not see. So is a text that
+    /// the CLI would take for a command.
     fn new(
         at: &Place,
         tool: Tool,
@@ -218,6 +221,7 @@ impl Worded {
         if split_line.as_deref() != split {
             return Err(RpcError::invalid(BRANCH_CHARACTERS));
         }
+        text.as_deref().map_or(Ok(()), begins_with_words)?;
         Ok(Self { split: split_line, role, text, detail })
     }
 }
@@ -340,35 +344,30 @@ impl Outcome {
 /// asked first.
 async fn begin(host: &Arc<Host>, me: SessionId, order: Order, card: NewCard) -> Result<Begun, RpcError> {
     let limit = guidance::load(&host.store).auto_limit as usize;
+    let mut taken = Taken::default();
     {
-        // Counting and starting are one step: two commands at once do not both pass below it.
-        let starting = host.assistant.starting.lock().await;
-        if order.is_done(host, me)? || running_mine(host, me)? < limit {
+        let _turn = order.turn(host, me).await;
+        let done = order.is_done(host, me)?;
+        let place = host.assistant.reserve(me, |starting| {
+            taken = Taken::count(host, me, starting)?;
+            Ok(done || taken.running + taken.starting < limit)
+        })?;
+        if let Some(place) = place {
             let out = order.run(host, me, false).await;
-            drop(starting);
-            let kept = match out.made {
-                None => Ok(()),
-                Some(made) => {
-                    let NewCard { kind, what, title, detail, target } = card;
-                    let (summary, detail) = (format!("{what} · {title}"), Some(detail));
-                    let target = made.target.unwrap_or(target);
-                    match made.error {
-                        None => cards::record(host, me, kind, summary, detail, target),
-                        Some(e) => cards::record_failed(host, me, kind, summary, detail, target, &e),
-                    }
-                    .map(|_| ())
-                }
-            };
-            return out.answer.and_then(|begun| kept.map(|()| begun));
+            drop(place);
+            return keep(host, me, card, out);
         }
     }
     order.check(host).await?;
     let summary = format!("실행 한도({limit}개)를 넘어 시작 · {}", card.title);
+    // A line in front changes nothing in the text that follows it, which is sent as it was cut.
+    let detail = format!("{}\n{}", taken.line(), card.detail);
     let run = {
         let host = host.clone();
         async move {
-            // Not counted again: the person allowed this one. Commands that count wait for it.
-            let _starting = host.assistant.starting.lock().await;
+            let _turn = order.turn(&host, me).await;
+            // The person allowed this one whatever the count is now, but it counts for the next.
+            let _place = host.assistant.reserve(me, |_| Ok(true))?;
             let out = order.run(&host, me, true).await;
             match (out.answer, out.made) {
                 (Err(e), None) => Err(e),
@@ -382,25 +381,80 @@ async fn begin(host: &Arc<Host>, me: SessionId, order: Order, card: NewCard) -> 
             }
         }
     };
-    cards::confirmed(host, me, card.kind, summary, Some(card.detail), card.target, run).await?
+    cards::confirmed(host, me, card.kind, summary, Some(detail), card.target, run).await?
 }
 
-/// How many of the assistant's sessions run, its workers included.
-fn running_mine(host: &Host, me: SessionId) -> Result<usize, RpcError> {
-    let mut count = 0;
-    for id in host.sessions.running_ids() {
-        count += usize::from(is_mine(&host.store, me, id)?);
+/// Leave the card of what was started without asking.
+fn keep(host: &Host, me: SessionId, card: NewCard, out: Outcome) -> Result<Begun, RpcError> {
+    let Some(made) = out.made else { return out.answer };
+    let NewCard { kind, what, title, detail, target } = card;
+    let (summary, detail) = (format!("{what} · {title}"), Some(detail));
+    let target = made.target.unwrap_or(target);
+    let kept = match made.error {
+        None => cards::record(host, me, kind, summary, detail, target),
+        Some(e) => cards::record_failed(host, me, kind, summary, detail, target, &e),
+    };
+    let begun = out.answer?;
+    match kept {
+        Ok(_) => Ok(begun),
+        // No card leads to it, so the error does.
+        Err(e) => Err(RpcError {
+            message: format!(
+                "세션을 만들었지만 카드를 남기지 못했어요 / a session was made, but its card could not be stored: {} ({})",
+                refs::session_ref(begun.session),
+                e.message
+            ),
+            ..e
+        }),
     }
-    Ok(count)
+}
+
+/// What the run limit counts of the assistant's sessions, its workers included.
+#[derive(Default)]
+struct Taken {
+    running: usize,
+    /// Those of `running` that [`list`] leaves out: their tab is closed, or they run in a place
+    /// references do not reach, like the assistant's own folder.
+    unlisted: usize,
+    /// On their way, and not running yet.
+    starting: usize,
+}
+
+impl Taken {
+    fn count(host: &Host, me: SessionId, starting: usize) -> Result<Self, RpcError> {
+        let mut taken = Self { starting, ..Default::default() };
+        for id in host.sessions.running_ids() {
+            if is_mine(&host.store, me, id)? {
+                taken.running += 1;
+                taken.unlisted += usize::from(refs::session_in_reach(&host.store, id)?.is_none());
+            }
+        }
+        Ok(taken)
+    }
+
+    /// For the person, who could look for them in vain otherwise.
+    fn line(&self) -> String {
+        let line = format!("실행 중인 비서의 세션: {}개 · 목록에 없는 세션: {}개", self.running, self.unlisted);
+        if self.starting == 0 { line } else { format!("{line} · 시작하는 중: {}개", self.starting) }
+    }
 }
 
 impl Order {
+    fn key(&self) -> Option<&str> {
+        match self {
+            Self::Start(_) => None,
+            Self::Delegate(p) => collab::filled(p.key.as_deref()),
+        }
+    }
+
+    /// See `assistant::Runtime::turn`. Orders without a key wait for nobody.
+    async fn turn(&self, host: &Host, me: SessionId) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        Some(host.assistant.turn(me, self.key()?).await)
+    }
+
     /// Delegated before under the same key: nothing new starts, so there is nothing to count or ask.
     fn is_done(&self, host: &Host, me: SessionId) -> Result<bool, RpcError> {
-        match self {
-            Self::Start(_) => Ok(false),
-            Self::Delegate(p) => collab::is_used(host, me, p.key.as_deref()),
-        }
+        self.key().map_or(Ok(false), |key| collab::is_used(host, me, key))
     }
 
     /// Refuse what cannot work before the person is asked about it.
@@ -409,22 +463,22 @@ impl Order {
             return Ok(());
         };
         let plan = worktree::plan(host, *from).await?;
-        if let Some(why) = plan.reason {
-            return Err(RpcError::invalid(one_line(&why)));
-        }
         if plan.branches.contains(branch) {
             return Err(branch_exists(branch));
         }
-        Ok(())
+        match worktree::split_problem(host, &plan, branch).await? {
+            Some(why) => Err(RpcError::invalid(one_line(&why))),
+            None => Ok(()),
+        }
     }
 
-    /// Call it with `starting` held (see `assistant::Runtime`).
+    /// Call it with a place reserved (see `assistant::Runtime`).
     async fn run(self, host: &Arc<Host>, me: SessionId, over_limit: bool) -> Outcome {
         let space = match &self {
             Self::Start(p) => Some(p.workspace_id),
             Self::Delegate(p) => p.workspace_id,
         };
-        // It may have waited for other starts, or for the person.
+        // It may have waited for other work with its key, or for the person.
         match space.map(|id| refs::workspace_in_reach(&host.store, id)).transpose() {
             Ok(Some(Some(_))) => {}
             Ok(_) => {
@@ -662,5 +716,21 @@ mod tests {
             assert_eq!(refused(split, text).as_deref(), Some(codes::INVALID), "{split:?} {text:?}");
         }
         assert_eq!(refused(None, &"가".repeat(cards::MAX_DETAIL / 3)).as_deref(), Some(codes::INVALID));
+        // A hidden character in front hides no command of the CLI.
+        for text in ["!ls", "\u{200b}\n \u{feff}/init", "\u{2028}＃"] {
+            assert_eq!(refused(None, text).as_deref(), Some(codes::INVALID), "{text:?}");
+        }
+        assert_eq!(refused(None, "ls!\n/init"), None);
+    }
+
+    #[test]
+    fn a_count_in_front_of_a_card_leaves_the_sent_text_as_it_is() {
+        let line = Taken { running: 3, unlisted: 2, starting: 1 }.line();
+        assert_eq!(line, "실행 중인 비서의 세션: 3개 · 목록에 없는 세션: 2개 · 시작하는 중: 1개");
+        let at = Place { reference: "w:a/b".into(), label: "~".into() };
+        for text in ["❤\u{fe0f} क\u{94d}\u{200d}ष", "❤\u{fe0f} קוד", "가\u{301}\tb"] {
+            let w = Worded::new(&at, Tool::Claude, None, None, Some(("맡긴 일:", text))).unwrap();
+            assert_eq!(shown(&format!("{line}\n{}", w.detail)), format!("{line}\n{}", w.detail));
+        }
     }
 }

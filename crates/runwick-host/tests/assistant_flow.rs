@@ -2128,9 +2128,18 @@ async fn a_delegation_with_split_works_in_its_own_worktree() {
     take_a_slot(&t, me, &place).await;
     set_limit(&t, 1).await;
     nobody_answers(&t);
-    for branch in ["feat/apart", "feat/a\u{200b}b"] {
+    let repo = dir.file_name().unwrap().to_string_lossy().into_owned();
+    std::fs::create_dir_all(dir.with_file_name(format!("{repo}.worktrees")).join("taken")).unwrap();
+    for (branch, why) in [
+        ("feat/apart", "이미 있는 branch"),
+        ("feat/a\u{200b}b", "보이지 않"),
+        ("feat/a b", "작업 이름"),
+        ("feat/a.lock", "branch 이름으로 쓸 수 없"),
+        ("feat/taken", "폴더가 이미 있"),
+    ] {
         let e = ctl::<CtlDelegate>(&t, me, split(branch)).await.unwrap_err();
         assert_ne!(e.code, codes::DECLINED, "{branch}");
+        assert!(e.message.contains(why), "{branch}: {}", e.message);
     }
     assert_eq!((session_count(&t).await, cards_of(&t, me).await.len()), (before.0 + 1, before.1 + 1));
 }
@@ -2843,4 +2852,242 @@ async fn a_workers_screen_is_kept_from_the_assistant() {
             assert_eq!(from, Some(SummaryFrom::Screen));
         }
     }
+}
+
+/// Holds git in one repository: a pipe in the place of a file that `git status` reads to its end
+/// before it compares a file that was written again.
+struct StuckGit {
+    repo: std::path::PathBuf,
+    pipe: std::path::PathBuf,
+}
+
+impl StuckGit {
+    /// Git still runs there as ever.
+    fn new(repo: &std::path::Path) -> Self {
+        Self { repo: repo.into(), pipe: repo.join(".gitattributes") }
+    }
+
+    /// The next git is held.
+    fn hold(&self) {
+        assert!(std::process::Command::new("mkfifo").arg(&self.pipe).status().unwrap().success());
+        std::fs::write(self.repo.join("a.txt"), "one\n").unwrap();
+    }
+
+    /// Wait until a git reads the pipe. It goes on, and no other is held, once the file returned
+    /// here is dropped.
+    async fn held(&self) -> std::fs::File {
+        use std::os::unix::fs::OpenOptionsExt;
+        for _ in 0..500 {
+            // Opening a pipe to write without waiting works only while somebody reads it.
+            if let Ok(writer) = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&self.pipe)
+            {
+                std::fs::remove_file(&self.pipe).unwrap();
+                return writer;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no git came to the pipe");
+    }
+}
+
+/// `what`, unless it takes as long as something that waits for a stuck git.
+async fn soon<T>(what: &str, f: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), f).await.unwrap_or_else(|_| panic!("{what} waited"))
+}
+
+fn apart(place: &str, branch: &str) -> DelegateIn {
+    DelegateIn { split: Some(branch.into()), ..work(place, Tool::Codex, "apart") }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stuck_split_takes_one_place_and_holds_up_nothing_else() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let (slow, slow_dir) = t.repo();
+    let me = assistant(&t).await;
+    let (place, slow) = (place_of(&t, ws), place_of(&t, slow));
+    set_limit(&t, 2).await;
+    nobody_answers(&t);
+    let git = StuckGit::new(&slow_dir);
+    git.hold();
+    let stuck = ctl::<CtlDelegate>(&t, me, apart(&slow, "feat/slow"));
+    let meanwhile = async {
+        let held = git.held().await;
+        let other = soon("a start", ctl::<CtlSessionStart>(&t, me, start_in(&place, Tool::Claude))).await.unwrap();
+        // One runs and one is on its way: the next is over the limit, also for work with a key.
+        let e = soon("the question", ctl::<CtlSessionStart>(&t, me, start_in(&place, Tool::Claude))).await;
+        assert_eq!(e.unwrap_err().code, codes::DECLINED);
+        let keyed = DelegateIn { key: Some("k".into()), ..work(&place, Tool::Codex, "more") };
+        let e = soon("the question", ctl::<CtlDelegate>(&t, me, keyed)).await;
+        assert_eq!(e.unwrap_err().code, codes::DECLINED);
+        drop(held);
+        other
+    };
+    let (made, other) = tokio::join!(stuck, meanwhile);
+    let made = session_of(&t, &made.unwrap().session);
+    assert!(running(&t, made.id) && running(&t, session_of(&t, &other).id));
+    // It runs now, and no longer counts twice.
+    set_limit(&t, 3).await;
+    ctl::<CtlSessionStart>(&t, me, start_in(&place, Tool::Claude)).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_that_came_to_nothing_gives_its_place_back() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let (slow, slow_dir) = t.repo();
+    let me = assistant(&t).await;
+    let (place, slow) = (place_of(&t, ws), place_of(&t, slow));
+    set_limit(&t, 1).await;
+    nobody_answers(&t);
+    // Failed: before anything was made, and with a CLI that does not start.
+    let e = ctl::<CtlDelegate>(&t, me, apart(&place, "feat/a b")).await.unwrap_err();
+    assert_eq!(e.code, codes::INVALID);
+    without_clis(&t);
+    assert!(ctl::<CtlSessionStart>(&t, me, start_in(&place, Tool::Claude)).await.is_err());
+    look_for_clis_in(&t, format!("{}:/usr/bin:/bin", env().bin.display()));
+    // Cancelled in the middle of it.
+    let git = StuckGit::new(&slow_dir);
+    git.hold();
+    let held = tokio::select! {
+        out = ctl::<CtlDelegate>(&t, me, apart(&slow, "feat/slow")) => panic!("not stuck: {out:?}"),
+        held = git.held() => held,
+    };
+    drop(held);
+    let row = soon("a start", ctl::<CtlSessionStart>(&t, me, start_in(&place, Tool::Claude))).await.unwrap();
+    assert!(running(&t, session_of(&t, &row).id));
+    // The only place is taken now.
+    let e = ctl::<CtlSessionStart>(&t, me, start_in(&place, Tool::Claude)).await.unwrap_err();
+    assert_eq!(e.code, codes::DECLINED);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_allowed_start_takes_a_place_too() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let (slow, slow_dir) = t.repo();
+    let me = assistant(&t).await;
+    let (place, slow) = (place_of(&t, ws), place_of(&t, slow));
+    take_a_slot(&t, me, &place).await;
+    set_limit(&t, 1).await;
+    let git = StuckGit::new(&slow_dir);
+    let allowed = ctl::<CtlDelegate>(&t, me, apart(&slow, "feat/slow"));
+    let meanwhile = async {
+        answer_with(&t, me, true, |_| git.hold()).await;
+        let held = git.held().await;
+        nobody_answers(&t);
+        set_limit(&t, 2).await;
+        let e = soon("the question", ctl::<CtlSessionStart>(&t, me, start_in(&place, Tool::Claude))).await;
+        assert_eq!(e.unwrap_err().code, codes::DECLINED, "one runs and the allowed one is on its way");
+        drop(held);
+    };
+    let (made, ()) = tokio::join!(allowed, meanwhile);
+    assert!(running(&t, session_of(&t, &made.unwrap().session).id));
+    set_limit(&t, 3).await;
+    ctl::<CtlSessionStart>(&t, me, start_in(&place, Tool::Claude)).await.unwrap();
+}
+
+/// Two commands with one key at the same time, below the limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_key_used_twice_at_once_starts_once() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let place = place_of(&t, ws);
+    let before = (session_count(&t).await, cards_of(&t, me).await.len());
+    let p = |key: &str| DelegateIn { key: Some(key.into()), ..apart(&place, "feat/once") };
+    let (a, b) = tokio::join!(ctl::<CtlDelegate>(&t, me, p("k")), ctl::<CtlDelegate>(&t, me, p(" k ")));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!((a.receipt.as_str(), a.reused != b.reused), (b.receipt.as_str(), true));
+    assert_eq!((session_count(&t).await, cards_of(&t, me).await.len()), (before.0 + 1, before.1 + 1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_question_says_how_many_run_and_how_many_are_not_in_the_list() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let place = place_of(&t, ws);
+    ctl::<CtlSessionStart>(&t, me, start_in(&place, Tool::Claude)).await.unwrap();
+    // A closed tab that still runs, and a worker in the assistant's folder.
+    let closed = ctl::<CtlSessionStart>(&t, me, start_in(&place, Tool::Shell)).await.unwrap();
+    let hide = SessionUpdate { id: session_of(&t, &closed).id, hidden: Some(true), ..Default::default() };
+    t.call::<SessionsUpdate>(hide).await.unwrap();
+    t.call::<CollabDelegate>(delegate(me, Tool::Codex, "in the assistant's folder", "k")).await.unwrap();
+    set_limit(&t, 3).await;
+    let listed = ctl::<CtlSessions>(&t, me, SessionsIn { project: None, filter: Some(SessionFilter::Running) }).await;
+    assert_eq!(listed.unwrap().iter().filter(|r| r.mine).count(), 1);
+    let says = "실행 중인 비서의 세션: 3개 · 목록에 없는 세션: 2개";
+    let p = StartIn { prompt: Some("now".into()), ..start_in(&place, Tool::Claude) };
+    let (_, card) = asked_with_card::<CtlSessionStart>(&t, me, p, false).await;
+    let detail = card.detail.unwrap();
+    assert!(
+        detail.lines().any(|l| l == says)
+            && detail.ends_with(
+                "
+now"
+            ),
+        "{detail}"
+    );
+    let (_, card) = asked_with_card::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "more"), false).await;
+    assert!(card.detail.unwrap().lines().any(|l| l == says));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_whose_card_cannot_be_stored_names_its_session() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let place = place_of(&t, ws);
+    let no_cards = "CREATE TRIGGER no_cards BEFORE INSERT ON assistant_cards BEGIN SELECT RAISE(ABORT, 'full'); END;";
+    t.host.store.with(|c| c.execute_batch(no_cards)).unwrap();
+    let mut known = vec![me];
+    let started = ctl::<CtlSessionStart>(&t, me, start_in(&place, Tool::Claude)).await.map(|_| ());
+    let mut names_the_new_one = |out: Result<(), RpcError>| {
+        let e = out.unwrap_err();
+        let new = t.host.sessions.running_ids().into_iter().find(|id| !known.contains(id)).expect("it runs");
+        assert!(e.message.contains(&refs::session_ref(new)), "{}", e.message);
+        known.push(new);
+    };
+    names_the_new_one(started);
+    names_the_new_one(ctl::<CtlDelegate>(&t, me, work(&place, Tool::Codex, "work")).await.map(|_| ()));
+    assert!(cards_of(&t, me).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn text_a_cli_reads_as_its_own_command_is_refused() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let place = place_of(&t, ws);
+    nobody_answers(&t);
+    let before = (session_count(&t).await, cards_of(&t, me).await.len());
+    // Below the limit, and over it without asking anybody.
+    for limit in [8, 1] {
+        set_limit(&t, limit).await;
+        for mark in ['!', '/', '#', '！', '／', '＃'] {
+            for front in ["", " \n\n\t ", "\u{200b}", "\n\u{feff}\u{2060} \r\n"] {
+                let text = format!("{front}{mark}touch owned");
+                let p = StartIn { prompt: Some(text.clone()), ..start_in(&place, Tool::Claude) };
+                let started = ctl::<CtlSessionStart>(&t, me, p).await.unwrap_err();
+                let given = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Codex, &text)).await.unwrap_err();
+                for e in [started, given] {
+                    assert_eq!(e.code, codes::INVALID, "{text:?}");
+                    assert!(e.message.contains("낱말로 시작") && e.message.contains("word"), "{}", e.message);
+                }
+            }
+        }
+        assert_eq!(session_count(&t).await, before.0 + usize::from(limit == 1));
+        assert_eq!(cards_of(&t, me).await.len(), before.1);
+        if limit == 8 {
+            let persons = window_start(&t, ws).await.session.id;
+            mark_owned(&t, persons, me);
+        }
+    }
+    // Marks elsewhere are no commands.
+    set_limit(&t, 8).await;
+    ctl::<CtlDelegate>(&t, me, work(&place, Tool::Codex, "run it!\n/tmp and #3")).await.unwrap();
+    // Other sessions give work as before.
+    let persons = t.parent(ws).await;
+    t.call_as::<CollabDelegate>(Some(persons), delegate(persons, Tool::Codex, "/review", "k")).await.unwrap();
 }
