@@ -84,6 +84,8 @@ pub mod codes {
     pub const DISCONNECTED: &str = "disconnected";
     pub const BUSY: &str = "busy";
     pub const DENIED: &str = "denied";
+    /// The person was asked and said no, or did not answer in time.
+    pub const DECLINED: &str = "declined";
 }
 
 /// Topics used for cache invalidation. Features may add their own string constants.
@@ -104,6 +106,7 @@ pub mod topic {
     pub const DEVICES: &str = "devices";
     pub const SYNC: &str = "sync";
     pub const ACTIVITY: &str = "activity";
+    pub const ASSISTANT: &str = "assistant";
 }
 
 pub trait Method {

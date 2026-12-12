@@ -25,6 +25,7 @@ mod snapshot;
 mod stop;
 pub mod term;
 
+pub(crate) use live::is_invisible;
 pub use live::visible;
 
 use crate::host::{Client, ClientId, Ctx, Host};
@@ -284,21 +285,9 @@ pub fn register(r: &mut Router) {
         ctx.host.sessions.wake();
         Ok(())
     });
-    r.add::<SessionsStop, _, _>(|ctx: Ctx, p: Stop| async move {
-        let Some(rt) = ctx.host.sessions.get(p.id) else { return Ok(()) };
-        let grace = if p.force { Duration::ZERO } else { STOP_GRACE };
-        // A successful response means cleanup finished, so the window can safely archive next.
-        if let Some(out) = stop::stop(&rt, grace).await {
-            if !out.leftovers.is_empty() {
-                tracing::warn!(session = %rt.id, leftovers = ?out.leftovers, "processes survived the stop");
-            }
-            rt.lock().leftovers = out.leftovers;
-            ctx.host.sessions.wake();
-        }
-        Ok(())
-    });
+    r.add::<SessionsStop, _, _>(|ctx: Ctx, p: Stop| async move { stop_session(&ctx.host, p.id, p.force).await });
     r.add::<SessionsRestart, _, _>(restart);
-    r.add::<SessionsUpdate, _, _>(update);
+    r.add::<SessionsUpdate, _, _>(|ctx: Ctx, u: SessionUpdate| async move { update_session(&ctx.host, u) });
     r.add::<SessionsTakeInput, _, _>(|ctx: Ctx, p: ById| async move {
         let rt = ctx.host.sessions.get(p.id).ok_or_else(|| RpcError::not_found("열려 있지 않은 세션이에요"))?;
         let mut st = rt.lock();
@@ -603,8 +592,25 @@ pub async fn restart_session(host: Arc<Host>, p: Restart) -> Result<SessionInfo,
     Ok(info(&host, record::get(&host.store, p.id)?))
 }
 
-async fn update(ctx: Ctx, u: SessionUpdate) -> Result<Session, RpcError> {
-    let host = &ctx.host;
+/// `sessions.stop`, also for other host features. Success means the cleanup finished (what
+/// survived it is on the session as leftovers), so the session can be archived next. Nothing to
+/// do when it does not run.
+pub async fn stop_session(host: &Arc<Host>, id: SessionId, force: bool) -> Result<(), RpcError> {
+    let Some(rt) = host.sessions.get(id) else { return Ok(()) };
+    let grace = if force { Duration::ZERO } else { STOP_GRACE };
+    if let Some(out) = stop::stop(&rt, grace).await {
+        if !out.leftovers.is_empty() {
+            tracing::warn!(session = %rt.id, leftovers = ?out.leftovers, "processes survived the stop");
+        }
+        rt.lock().leftovers = out.leftovers;
+        host.sessions.wake();
+    }
+    Ok(())
+}
+
+/// `sessions.update`, also for other host features. Archiving is refused while something of the
+/// run is left.
+pub fn update_session(host: &Host, u: SessionUpdate) -> Result<Session, RpcError> {
     record::get(&host.store, u.id)?;
     if u.archived == Some(true)
         && host.sessions.get(u.id).is_some_and(|rt| {

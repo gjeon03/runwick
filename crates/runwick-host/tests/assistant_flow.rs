@@ -1,15 +1,16 @@
 //! The assistant session end to end against an in-process host with fake agent CLIs: where it
-//! starts, which guidance it gets, how a new conversation takes over open delegated work, and
-//! who may operate Runwick through the `ctl` methods.
+//! starts, which guidance it gets, how a new conversation takes over open delegated work, who may
+//! operate Runwick through the `ctl` methods, and who answers and undoes its cards.
 
 use runwick_core::api::assistant::*;
 use runwick_core::api::collab::*;
 use runwick_core::api::ctl::*;
 use runwick_core::api::projects::{ById, Project, ProjectKind, ProjectUpdate, ProjectsUpdate, Workspace};
 use runwick_core::api::sessions::*;
+use runwick_core::api::worktree::{Create, WorktreeCreate};
 use runwick_core::rpc::{Message, Method, RpcError, codes};
 use runwick_core::wire::Frame;
-use runwick_host::assistant::refs;
+use runwick_host::assistant::{cards, refs};
 use runwick_host::host::Ctx;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -806,4 +807,194 @@ async fn show_sends_an_event_to_windows() {
     assert_eq!(show(refs::session_ref(me)).await.unwrap_err().code, codes::NOT_FOUND);
     assert_eq!(show("n:00000000".into()).await.unwrap_err().code, codes::INVALID, "a note has no place to open");
     assert!(shown(&mut frames).is_empty());
+}
+
+/// Something the assistant asks the person to allow: the command that waits for the answer, and
+/// its card.
+async fn ask(t: &T, me: SessionId) -> (tokio::task::JoinHandle<Result<&'static str, RpcError>>, Card) {
+    let host = t.host.clone();
+    let command = tokio::spawn(async move {
+        let (what, target) = ("세션 멈추기 · 대표".to_string(), CardTarget::default());
+        cards::confirmed(&host, me, CardKind::SessionStop, what, None, target, async { Ok("stopped") }).await
+    });
+    for _ in 0..100 {
+        if let Some(card) = t.call::<AssistantCards>(ById { id: me }).await.unwrap().pop() {
+            return (command, card);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no card appeared");
+}
+
+async fn card(t: &T, me: SessionId, id: uuid::Uuid) -> Card {
+    t.call::<AssistantCards>(ById { id: me }).await.unwrap().into_iter().find(|c| c.id == id).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_assistant_cannot_answer_its_own_card() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let normal = t.parent(ws).await;
+    let me = assistant(&t).await;
+    let worker = t.call::<CollabDelegate>(delegate(me, Tool::Claude, "work", "w")).await.unwrap().worker.session.id;
+    let (command, asked) = ask(&t, me).await;
+    assert_eq!(asked.status, CardStatus::Waiting);
+
+    let mut callers = Vec::new();
+    for session in [me, worker, normal] {
+        for claims_to_be_a_window in [false, true] {
+            let (client, frames) = if claims_to_be_a_window { t.window() } else { t.connect() };
+            client.set_peer_pid(t.pid_of(session));
+            client.set_session(session);
+            callers.push((client, frames));
+        }
+    }
+    let (token, frames) = t.connect();
+    token.set_session(me);
+    callers.push((token, frames));
+    callers.push(t.connect());
+    for (n, (client, _frames)) in callers.iter().enumerate() {
+        for allow in [true, false] {
+            let e = t.call_on::<AssistantDecide>(client, Decide { card_id: asked.id, allow }).await.unwrap_err();
+            assert_eq!(e.code, codes::DENIED, "caller {n}");
+        }
+        let e = t.call_on::<AssistantUndo>(client, ById { id: asked.id }).await.unwrap_err();
+        assert_eq!(e.code, codes::DENIED, "caller {n}");
+    }
+    assert_eq!(card(&t, me, asked.id).await, asked, "still waiting");
+    assert!(!command.is_finished());
+
+    // The person's window can.
+    let allowed = t.call::<AssistantDecide>(Decide { card_id: asked.id, allow: true }).await.unwrap();
+    assert_eq!(allowed.id, asked.id);
+    assert_eq!(command.await.unwrap().unwrap(), "stopped");
+    assert_eq!(card(&t, me, asked.id).await.status, CardStatus::Done);
+}
+
+fn running(t: &T, id: SessionId) -> bool {
+    t.host.sessions.running_ids().contains(&id)
+}
+
+/// A card the assistant leaves for a session it started or delegated to.
+fn session_card(t: &T, me: SessionId, kind: CardKind, s: &Session) -> Card {
+    let target = CardTarget {
+        project_id: Some(s.project_id),
+        workspace_id: Some(s.workspace_id),
+        session_id: Some(s.id),
+        note_id: None,
+    };
+    cards::record(&t.host, me, kind, "작업자 시작".into(), None, target).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undoing_a_start_stops_and_archives_it() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let s = window_start(&t, ws).await.session;
+    let made = session_card(&t, me, CardKind::SessionStart, &s);
+    assert!(made.can_undo && running(&t, s.id));
+    // Two windows at once: it is undone once.
+    let undo = || t.call::<AssistantUndo>(ById { id: made.id });
+    let (a, b) = tokio::join!(undo(), undo());
+    let (undone, refused) = if a.is_ok() { (a.unwrap(), b.unwrap_err()) } else { (b.unwrap(), a.unwrap_err()) };
+    assert_eq!((undone.status, undone.can_undo), (CardStatus::Undone, false));
+    assert_eq!(undone.summary, made.summary);
+    assert_eq!(refused.code, codes::CONFLICT);
+    assert!(!running(&t, s.id));
+    assert!(session(&t, s.id).await.session.archived);
+    assert!(running(&t, me), "the assistant itself goes on");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undoing_a_delegation_cancels_its_queued_work_and_keeps_the_worktree() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    t.call::<CollabHold>(Hold { parent_id: me, held: true }).await.unwrap();
+    let d = Delegate {
+        workspace_id: Some(ws),
+        split: Some("feat/undo-me".into()),
+        ..delegate(me, Tool::Claude, "never delivered", "k")
+    };
+    let d = t.call::<CollabDelegate>(d).await.unwrap();
+    let worker = d.worker.session.clone();
+    assert_eq!(d.request.status, ReqStatus::Queued);
+    let made = session_card(&t, me, CardKind::Delegate, &worker);
+    let undone = t.call::<AssistantUndo>(ById { id: made.id }).await.unwrap();
+    assert_eq!(undone.status, CardStatus::Undone);
+    assert_eq!(request(&t, d.request.id).await.status, ReqStatus::Cancelled);
+    assert!(!running(&t, worker.id));
+    assert!(session(&t, worker.id).await.session.archived);
+    // The folder stays, and the card says so.
+    assert!(std::path::Path::new(&worker.cwd).join("a.txt").is_file());
+    assert!(!places(&t, worker.workspace_id).1.archived);
+    assert_eq!(undone.summary, "작업자 시작 · 분리한 공간은 남겨 뒀어요 (undo-me)");
+
+    // Released, the cancelled work is still not delivered to anyone.
+    t.call::<CollabHold>(Hold { parent_id: me, held: false }).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(request(&t, d.request.id).await.status, ReqStatus::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undoing_a_delivered_delegation_stops_the_worker() {
+    let t = T::new();
+    let me = assistant(&t).await;
+    let d = t.call::<CollabDelegate>(delegate(me, Tool::Codex, "stay open", "k")).await.unwrap();
+    t.until(d.request.id, "delivery", |r| r.status.holds_slot()).await;
+    let made = session_card(&t, me, CardKind::Delegate, &d.worker.session);
+    let undone = t.call::<AssistantUndo>(ById { id: made.id }).await.unwrap();
+    assert_eq!((undone.status, undone.summary), (CardStatus::Undone, made.summary), "no worktree to speak of");
+    assert!(!running(&t, d.worker.session.id));
+    assert!(session(&t, d.worker.session.id).await.session.archived);
+    t.until(d.request.id, "the end of the request", |r| r.status == ReqStatus::Failed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undoing_a_worktree_removes_only_an_untouched_one() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let create = Create {
+        workspace_id: ws,
+        name: "fresh".into(),
+        branch: "feat/fresh".into(),
+        base: None,
+        use_existing_branch: false,
+        path: None,
+        carry_changes: false,
+        tool: None,
+        cols: 100,
+        rows: 30,
+    };
+    let w = t.call::<WorktreeCreate>(create).await.unwrap().workspace.unwrap();
+    let target = CardTarget { project_id: Some(w.project_id), workspace_id: Some(w.id), ..Default::default() };
+    let made = cards::record(&t.host, me, CardKind::WorktreeNew, "worktree".into(), None, target).unwrap();
+    let undo = || t.call::<AssistantUndo>(ById { id: made.id });
+    let dir = std::path::Path::new(&w.path);
+    let refused = |what: &str, r: Result<Card, RpcError>| {
+        let e = r.expect_err(what);
+        assert_eq!(
+            (e.code.as_str(), e.message.as_str()),
+            (codes::CONFLICT, "바뀐 파일이 있어 지우지 않았어요"),
+            "{what}"
+        );
+        assert!(dir.join("a.txt").is_file(), "{what}");
+    };
+
+    std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+    refused("an untracked file", undo().await);
+    std::fs::remove_file(dir.join("new.txt")).unwrap();
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    refused("a changed file", undo().await);
+    git(dir, &["commit", "-qam", "work"]);
+    refused("a commit", undo().await);
+    let kept = card(&t, me, made.id).await;
+    assert_eq!((kept.status, kept.can_undo), (CardStatus::Done, true));
+
+    git(dir, &["reset", "-q", "--hard", "HEAD~1"]);
+    assert_eq!(undo().await.unwrap().status, CardStatus::Undone);
+    assert!(!dir.exists());
+    assert!(places(&t, w.id).1.archived);
 }

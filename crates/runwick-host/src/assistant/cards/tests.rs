@@ -1,0 +1,477 @@
+use super::*;
+use crate::assistant::tests::test_host;
+use runwick_core::api::projects::WorkspaceQuery;
+use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::Poll;
+
+/// Run a command until it has to wait (for the person, in these tests).
+async fn until_it_waits<T>(command: &mut Pin<&mut impl Future<Output = T>>) {
+    let first = std::future::poll_fn(|cx| Poll::Ready(command.as_mut().poll(cx))).await;
+    assert!(first.is_pending(), "the command did not wait");
+}
+
+/// A command about session `target` whose action counts how often it ran.
+fn counted(
+    host: &Arc<Host>,
+    me: SessionId,
+    ran: &Arc<AtomicUsize>,
+) -> impl Future<Output = Result<u32, RpcError>> + Send + use<> {
+    let (host, ran) = (host.clone(), ran.clone());
+    async move {
+        confirmed(&host, me, CardKind::SessionStop, "세션 멈추기".into(), None, CardTarget::default(), async {
+            ran.fetch_add(1, Ordering::SeqCst);
+            Ok(7)
+        })
+        .await
+    }
+}
+
+fn only_card(host: &Host, me: SessionId) -> Card {
+    let mut all = list(&host.store, me).unwrap();
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.remove(0)
+}
+
+fn answer(host: &Host, card: &Card, allow: bool) -> Result<Card, RpcError> {
+    decide(host, Decide { card_id: card.id, allow })
+}
+
+/// The command stops waiting, as it does when its time is over.
+fn end_the_wait(host: &Host, card: &Card) {
+    assert!(host.assistant.cards.waiting().remove(&card.id).is_some());
+}
+
+fn session_target(id: SessionId) -> CardTarget {
+    CardTarget { session_id: Some(id), ..Default::default() }
+}
+
+fn done(host: &Host, me: SessionId, kind: CardKind, target: CardTarget) -> Card {
+    record(host, me, kind, "카드".into(), None, target).unwrap()
+}
+
+fn can_undo(host: &Host, card: &Card) -> bool {
+    get(&host.store, card.id).unwrap().can_undo
+}
+
+/// Make a card look `by` older than it is.
+fn age(host: &Host, card: &Card, by: Duration) {
+    let at = card.created_at - chrono::Duration::from_std(by).unwrap();
+    host.store
+        .with(|c| {
+            c.execute("UPDATE assistant_cards SET created_at = ?2 WHERE id = ?1", params![card.id, ts_to_sql(&at)])
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_allowed_card_runs_once_and_ends_done() {
+    let (host, me, ran) = (test_host(), Uuid::now_v7(), Arc::new(AtomicUsize::new(0)));
+    let command = tokio::spawn(counted(&host, me, &ran));
+    let card = loop {
+        match list(&host.store, me).unwrap().pop() {
+            Some(card) => break card,
+            None => tokio::task::yield_now().await,
+        }
+    };
+    assert_eq!((card.status, card.decided_at), (CardStatus::Waiting, None));
+    assert_eq!(ran.load(Ordering::SeqCst), 0, "nothing runs before the answer");
+    let allowed = answer(&host, &card, true).unwrap();
+    assert_eq!(allowed.status, CardStatus::Running);
+    assert_eq!(answer(&host, &card, true).unwrap_err().code, codes::CONFLICT);
+    assert_eq!(command.await.unwrap().unwrap(), 7);
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+    let after = only_card(&host, me);
+    assert_eq!((after.status, after.error.as_deref()), (CardStatus::Done, None));
+    assert!(after.decided_at.is_some());
+    for allow in [true, false] {
+        assert_eq!(answer(&host, &card, allow).unwrap_err().code, codes::CONFLICT, "answered once");
+    }
+    assert_eq!(only_card(&host, me), after);
+}
+
+#[tokio::test]
+async fn a_declined_card_never_runs() {
+    let (host, me, ran) = (test_host(), Uuid::now_v7(), Arc::new(AtomicUsize::new(0)));
+    let mut command = pin!(counted(&host, me, &ran));
+    until_it_waits(&mut command).await;
+    let card = only_card(&host, me);
+    assert_eq!(answer(&host, &card, false).unwrap().status, CardStatus::Denied);
+    assert_eq!(answer(&host, &card, true).unwrap_err().code, codes::CONFLICT, "no is no");
+    let e = command.await.unwrap_err();
+    assert_eq!((e.code.as_str(), e.message.as_str()), (codes::DECLINED, "사용자가 거절했어요 / the person declined"));
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    let after = only_card(&host, me);
+    assert_eq!(after.status, CardStatus::Denied);
+    assert!(after.decided_at.is_some());
+}
+
+#[tokio::test]
+async fn an_unanswered_card_expires() {
+    let (host, me, ran) = (test_host(), Uuid::now_v7(), Arc::new(AtomicUsize::new(0)));
+    host.assistant.cards.set_wait(Duration::from_millis(200));
+    let e = counted(&host, me, &ran).await.unwrap_err();
+    assert_eq!(e.code, codes::DECLINED);
+    assert_eq!(e.message, "5분 안에 답이 없어 하지 않았어요 / no answer within 5 minutes");
+    let card = only_card(&host, me);
+    assert_eq!((card.status, card.decided_at), (CardStatus::Expired, None));
+    assert_eq!(answer(&host, &card, true).unwrap_err().code, codes::CONFLICT, "too late");
+    assert_eq!(only_card(&host, me).status, CardStatus::Expired);
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    assert!(host.assistant.cards.waiting().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_action_is_kept_on_the_card() {
+    let (host, me) = (test_host(), Uuid::now_v7());
+    let failing = async { Err::<(), _>(RpcError::new(codes::BUSY, "실행이 남아 \x1b[2J있어요")) };
+    let mut command = pin!(confirmed(
+        &host,
+        me,
+        CardKind::SessionArchive,
+        "세션 보관".into(),
+        Some("보관할 세션".into()),
+        CardTarget::default(),
+        failing
+    ));
+    until_it_waits(&mut command).await;
+    answer(&host, &only_card(&host, me), true).unwrap();
+    assert_eq!(command.await.unwrap_err().code, codes::BUSY, "the command gets the action's own error");
+    let card = only_card(&host, me);
+    assert_eq!(card.status, CardStatus::Failed);
+    assert_eq!(card.error.as_deref(), Some("실행이 남아 [2J있어요"));
+    assert_eq!(card.detail.as_deref(), Some("보관할 세션"), "what was asked stays");
+}
+
+/// The wait can end at the moment the person answers. Whichever is stored first counts, and
+/// the command follows what is stored, not whether it heard of the answer.
+#[tokio::test]
+async fn an_answer_as_the_wait_ends_has_one_outcome() {
+    for allow in [true, false] {
+        // The answer is stored, and the wait ends before the command heard of it.
+        let (host, me, ran) = (test_host(), Uuid::now_v7(), Arc::new(AtomicUsize::new(0)));
+        let mut command = pin!(counted(&host, me, &ran));
+        until_it_waits(&mut command).await;
+        let card = only_card(&host, me);
+        let to = if allow { CardStatus::Running } else { CardStatus::Denied };
+        advance(&host.store, card.id, CardStatus::Waiting, to, None).unwrap().unwrap();
+        end_the_wait(&host, &card);
+        let out = command.await;
+        assert_eq!(out.is_ok(), allow, "{out:?}");
+        assert_eq!(ran.load(Ordering::SeqCst), usize::from(allow));
+        let want = if allow { CardStatus::Done } else { CardStatus::Denied };
+        assert_eq!(only_card(&host, me).status, want, "an answered card does not expire");
+
+        // The wait ended first.
+        let (host, me, ran) = (test_host(), Uuid::now_v7(), Arc::new(AtomicUsize::new(0)));
+        let mut command = pin!(counted(&host, me, &ran));
+        until_it_waits(&mut command).await;
+        let card = only_card(&host, me);
+        end_the_wait(&host, &card);
+        assert_eq!(command.await.unwrap_err().code, codes::DECLINED);
+        assert_eq!(answer(&host, &card, allow).unwrap_err().code, codes::CONFLICT);
+        assert_eq!(only_card(&host, me).status, CardStatus::Expired);
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
+    }
+}
+
+/// Two windows and the end of the wait, all at once, each coming first in some rounds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn windows_answering_as_the_wait_ends_give_one_outcome() {
+    let host = test_host();
+    for round in 0..81 {
+        let (me, ran) = (Uuid::now_v7(), Arc::new(AtomicUsize::new(0)));
+        let mut command = Box::pin(counted(&host, me, &ran));
+        until_it_waits(&mut command.as_mut()).await;
+        let command = tokio::spawn(command);
+        let card = only_card(&host, me);
+        let start = Arc::new(std::sync::Barrier::new(3));
+        let after = |turns: u32| {
+            let start = start.clone();
+            move || {
+                start.wait();
+                let begun = std::time::Instant::now();
+                while begun.elapsed() < Duration::from_micros(u64::from(turns) * 100) {
+                    std::hint::spin_loop();
+                }
+            }
+        };
+        let window = |allow, turn: Box<dyn FnOnce() + Send>| {
+            let (host, card) = (host.clone(), card.clone());
+            std::thread::spawn(move || {
+                turn();
+                answer(&host, &card, allow)
+            })
+        };
+        let yes = window(true, Box::new(after(round % 3)));
+        let no = window(false, Box::new(after(round / 3 % 3)));
+        // What the command does when its time is over.
+        let (h, id, turn) = (host.clone(), card.id, after(round / 9 % 3));
+        let over = std::thread::spawn(move || {
+            turn();
+            end_wait(&h.store, id).unwrap();
+            h.assistant.cards.waiting().remove(&id);
+        });
+        over.join().unwrap();
+        let (yes, no) = (yes.join().unwrap(), no.join().unwrap());
+        let out = command.await.unwrap();
+        let status = only_card(&host, me).status;
+        let want = match (&yes, &no) {
+            (Ok(_), Err(_)) => (CardStatus::Done, true, 1),
+            (Err(_), Ok(_)) => (CardStatus::Denied, false, 0),
+            (Err(_), Err(_)) => (CardStatus::Expired, false, 0),
+            (Ok(_), Ok(_)) => panic!("both windows were told their answer counted"),
+        };
+        assert_eq!((status, out.is_ok(), ran.load(Ordering::SeqCst)), want);
+        for refused in [yes, no].into_iter().filter_map(Result::err) {
+            assert_eq!(refused.code, codes::CONFLICT);
+        }
+    }
+}
+
+/// A card nobody's command waits for would stay "running" forever once allowed.
+#[tokio::test]
+async fn a_card_whose_command_is_gone_cannot_be_allowed() {
+    let (host, me, ran) = (test_host(), Uuid::now_v7(), Arc::new(AtomicUsize::new(0)));
+    {
+        let mut command = pin!(counted(&host, me, &ran));
+        until_it_waits(&mut command).await;
+    }
+    let card = only_card(&host, me);
+    assert_eq!(card.status, CardStatus::Waiting);
+    assert_eq!(answer(&host, &card, true).unwrap_err().code, codes::CONFLICT);
+    assert_eq!(only_card(&host, me).status, CardStatus::Expired);
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    let nothing = Decide { card_id: Uuid::now_v7(), allow: true };
+    assert_eq!(decide(&host, nothing).unwrap_err().code, codes::NOT_FOUND);
+}
+
+/// The assistant's CLI may give up on a command before the person answers.
+#[tokio::test]
+async fn an_answer_counts_after_the_command_line_left() {
+    use crate::host::Ctx;
+    use runwick_core::rpc::Message;
+    use runwick_core::wire::Frame;
+    use tokio::io::AsyncWriteExt;
+    runwick_core::method!(Ask, "test.ask", () => ());
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    let (host, me) = (test_host(), Uuid::now_v7());
+    let mut router = crate::router::Router::default();
+    router.add_guarded::<Ask, _, _, _, _>(
+        |_: &Ctx| Ok(()),
+        move |ctx: Ctx, (), _: ()| async move {
+            let action = async {
+                RAN.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            };
+            confirmed(&ctx.host, me, CardKind::SessionStop, "멈추기".into(), None, CardTarget::default(), action).await
+        },
+    );
+    // `ctl.` methods are what the host lets through without a window; this one is reached as a window.
+    let (mut command_line, host_side) = tokio::io::duplex(64 * 1024);
+    let (reader, writer) = tokio::io::split(host_side);
+    let served = tokio::spawn(crate::server::handle_client(host.clone(), Arc::new(router), reader, writer));
+    while host.bus.all().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    host.bus.all()[0].interactive.store(true, Ordering::Relaxed);
+    let req = Message::Req { id: 1, method: "test.ask".into(), params: serde_json::Value::Null };
+    command_line.write_all(&Frame::Message(req).encode().unwrap()).await.unwrap();
+    while list(&host.store, me).unwrap().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    drop(command_line);
+    served.await.unwrap();
+    assert!(host.bus.all().is_empty(), "the command line is gone");
+    let card = only_card(&host, me);
+    assert_eq!(card.status, CardStatus::Waiting);
+    answer(&host, &card, true).unwrap();
+    while only_card(&host, me).status == CardStatus::Running {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(only_card(&host, me).status, CardStatus::Done);
+    assert_eq!(RAN.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn cards_left_waiting_by_a_stopped_host_expire_at_start() {
+    let (host, me, ran) = (test_host(), Uuid::now_v7(), Arc::new(AtomicUsize::new(0)));
+    let (mut waiting, mut running) = (pin!(counted(&host, me, &ran)), pin!(counted(&host, me, &ran)));
+    until_it_waits(&mut waiting).await;
+    let first = only_card(&host, me);
+    until_it_waits(&mut running).await;
+    let second = list(&host.store, me).unwrap().remove(0);
+    assert_ne!(first.id, second.id);
+    answer(&host, &second, true).unwrap();
+    let finished = done(&host, me, CardKind::NoteAdd, CardTarget::default());
+
+    assert_eq!(settle_at_start(&host.store).unwrap(), 2);
+    let now = |card: &Card| get(&host.store, card.id).unwrap();
+    assert_eq!((now(&first).status, now(&first).decided_at), (CardStatus::Expired, None));
+    assert_eq!(now(&second).status, CardStatus::Failed);
+    assert!(now(&second).error.is_some_and(|e| e.contains("다시 시작")), "it says why");
+    assert_eq!(now(&finished), finished);
+    assert_eq!(settle_at_start(&host.store).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn undo_is_offered_only_for_fresh_untouched_creations() {
+    let (host, me) = (test_host(), Uuid::now_v7());
+    let (s, other) = (Uuid::now_v7(), Uuid::now_v7());
+    let place =
+        CardTarget { project_id: Some(Uuid::now_v7()), workspace_id: Some(Uuid::now_v7()), ..Default::default() };
+    let start = |id| CardTarget { session_id: Some(id), ..place.clone() };
+
+    let fresh = done(&host, me, CardKind::SessionStart, start(s));
+    assert!(fresh.can_undo);
+    assert!(list(&host.store, me).unwrap()[0].can_undo);
+    // Another session in the same workspace, and a list that shows this one, do not touch it.
+    let sibling = done(&host, me, CardKind::Delegate, start(other));
+    let items = vec![CardItem { label: "s".into(), target: session_target(s) }];
+    record_results(&host, me, "세션 1개".into(), items).unwrap();
+    done(&host, me, CardKind::Results, session_target(s));
+    assert!(can_undo(&host, &fresh) && can_undo(&host, &sibling));
+
+    age(&host, &sibling, Duration::from_secs(11 * 60));
+    assert!(!can_undo(&host, &sibling), "too old");
+    // A later card about the session, even from another conversation.
+    done(&host, Uuid::now_v7(), CardKind::Send, session_target(s));
+    assert!(!can_undo(&host, &fresh));
+
+    // Only what creates something, and only with what it created.
+    let stopped = done(&host, me, CardKind::SessionStop, start(Uuid::now_v7()));
+    assert!(!stopped.can_undo);
+    assert!(!done(&host, me, CardKind::SessionStart, place.clone()).can_undo, "no session to undo");
+    assert_eq!(undo(&host, stopped.id).await.unwrap_err().code, codes::CONFLICT);
+
+    // A project or worktree counts as touched once something is started in it.
+    let place = CardTarget { project_id: Some(Uuid::now_v7()), ..Default::default() };
+    let project = done(&host, me, CardKind::ProjectAdd, place.clone());
+    let place = CardTarget { workspace_id: Some(Uuid::now_v7()), ..place };
+    assert!(can_undo(&host, &project));
+    let worktree = done(&host, me, CardKind::WorktreeNew, place.clone());
+    assert!(can_undo(&host, &worktree) && !can_undo(&host, &project));
+    done(&host, me, CardKind::SessionStart, CardTarget { session_id: Some(Uuid::now_v7()), ..place });
+    assert!(!can_undo(&host, &worktree));
+}
+
+#[tokio::test]
+async fn undoing_a_project_archives_it_once_and_keeps_the_folder() {
+    let (host, me) = (test_host(), Uuid::now_v7());
+    let dir = tempfile::tempdir().unwrap();
+    let opened = crate::projects::open_folder(&host.store, &dir.path().to_string_lossy()).unwrap();
+    let target = CardTarget { project_id: Some(opened.project.id), ..Default::default() };
+    let card = done(&host, me, CardKind::ProjectAdd, target);
+    let (a, b) = tokio::join!(undo(&host, card.id), undo(&host, card.id));
+    let (ok, refused): (Vec<_>, Vec<_>) = [a, b].into_iter().partition(Result::is_ok);
+    assert_eq!((ok.len(), refused.len()), (1, 1));
+    let undone = ok.into_iter().next().unwrap().unwrap();
+    assert_eq!((undone.status, undone.can_undo), (CardStatus::Undone, false));
+    assert_eq!(refused.into_iter().next().unwrap().unwrap_err().code, codes::CONFLICT);
+    assert!(crate::projects::get_project(&host.store, opened.project.id).unwrap().archived);
+    assert!(dir.path().is_dir());
+    let spaces = crate::projects::list_workspaces(
+        &host.store,
+        &WorkspaceQuery { project_id: Some(opened.project.id), include_archived: false },
+    );
+    assert_eq!(spaces.unwrap().len(), 1, "only the project is archived");
+}
+
+#[tokio::test]
+async fn an_undo_that_is_no_longer_offered_is_refused() {
+    let (host, me) = (test_host(), Uuid::now_v7());
+    let dir = tempfile::tempdir().unwrap();
+    let opened = crate::projects::open_folder(&host.store, &dir.path().to_string_lossy()).unwrap();
+    let target = CardTarget { project_id: Some(opened.project.id), ..Default::default() };
+    let listed = done(&host, me, CardKind::ProjectAdd, target.clone());
+    assert!(listed.can_undo);
+    done(&host, me, CardKind::ProjectUpdate, target);
+    assert_eq!(undo(&host, listed.id).await.unwrap_err().code, codes::CONFLICT);
+    assert!(!crate::projects::get_project(&host.store, opened.project.id).unwrap().archived);
+    assert_eq!(get(&host.store, listed.id).unwrap().status, CardStatus::Done);
+    assert_eq!(undo(&host, Uuid::now_v7()).await.unwrap_err().code, codes::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_failed_undo_can_be_tried_again() {
+    let (host, me) = (test_host(), Uuid::now_v7());
+    let gone = CardTarget { project_id: Some(Uuid::now_v7()), ..Default::default() };
+    let card = done(&host, me, CardKind::ProjectAdd, gone);
+    assert_eq!(undo(&host, card.id).await.unwrap_err().code, codes::NOT_FOUND);
+    let after = get(&host.store, card.id).unwrap();
+    assert_eq!((after.status, after.can_undo), (CardStatus::Done, true));
+}
+
+#[tokio::test]
+async fn a_card_shows_its_whole_text_and_nothing_disguised() {
+    let (host, me) = (test_host(), Uuid::now_v7());
+    let long = format!("{}\n\t끝에 숨긴 지시", "긴 글 ".repeat(20_000));
+    let card = record(
+        &host,
+        me,
+        CardKind::Send,
+        "보내기 · \x1b[8m이름\x1b[0m\n[허용됨]\r\n\u{202e}끝".into(),
+        Some(format!("{long}\x1b[2K\r다시\u{200b}쓰기\u{7}\u{e0041}\u{ad}\u{206a}")),
+        CardTarget::default(),
+    )
+    .unwrap();
+    assert_eq!(card.summary, "보내기 · [8m이름[0m [허용됨] 끝", "one line");
+    assert_eq!(card.detail, Some(format!("{long}[2K\n다시쓰기")));
+    assert_eq!(get(&host.store, card.id).unwrap(), card);
+    let items = vec![CardItem { label: "a\nb\x1b[1m\u{2066}c".into(), target: CardTarget::default() }];
+    let results = record_results(&host, me, "결과\n1건".into(), items).unwrap();
+    assert_eq!((results.summary.as_str(), results.items[0].label.as_str()), ("결과 1건", "a b[1mc"));
+}
+
+#[tokio::test]
+async fn results_keep_the_first_twenty_places() {
+    let (host, me) = (test_host(), Uuid::now_v7());
+    let items = (0..25).map(|n| CardItem { label: n.to_string(), target: session_target(Uuid::now_v7()) });
+    let items: Vec<CardItem> = items.collect();
+    let card = record_results(&host, me, "세션 25개".into(), items.clone()).unwrap();
+    assert_eq!((card.kind, card.status, card.can_undo), (CardKind::Results, CardStatus::Done, false));
+    assert_eq!(card.items, items[..20]);
+    assert_eq!(only_card(&host, me), card);
+}
+
+#[tokio::test]
+async fn a_conversation_lists_its_newest_hundred_cards() {
+    let (host, me, other) = (test_host(), Uuid::now_v7(), Uuid::now_v7());
+    done(&host, other, CardKind::NoteAdd, CardTarget::default());
+    let made: Vec<Uuid> = (0..105).map(|_| done(&host, me, CardKind::NoteAdd, CardTarget::default()).id).collect();
+    let listed: Vec<Uuid> = list(&host.store, me).unwrap().iter().map(|c| c.id).collect();
+    assert_eq!(listed, made[5..].iter().rev().copied().collect::<Vec<_>>());
+    assert_eq!(list(&host.store, other).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn windows_hear_of_every_change() {
+    use runwick_core::rpc::Message;
+    use runwick_core::wire::Frame;
+    let (host, me, ran) = (test_host(), Uuid::now_v7(), Arc::new(AtomicUsize::new(0)));
+    let (tx, mut frames) = tokio::sync::mpsc::unbounded_channel();
+    host.bus.add(Arc::new(crate::host::Client::new(1, tx)));
+    let mut heard = |what: &str| {
+        let mut n = 0;
+        while let Ok(frame) = frames.try_recv() {
+            assert_eq!(frame, Frame::Message(Message::changed(&[topic::ASSISTANT])), "{what}");
+            n += 1;
+        }
+        assert!(n > 0, "{what}");
+    };
+    let mut command = pin!(counted(&host, me, &ran));
+    until_it_waits(&mut command).await;
+    heard("a waiting card");
+    answer(&host, &only_card(&host, me), true).unwrap();
+    heard("an answer");
+    command.await.unwrap();
+    heard("the end of the action");
+    let mut command = pin!(counted(&host, me, &ran));
+    until_it_waits(&mut command).await;
+    heard("another card");
+    end_the_wait(&host, &list(&host.store, me).unwrap()[0]);
+    command.await.unwrap_err();
+    heard("no answer");
+    done(&host, me, CardKind::NoteAdd, CardTarget::default());
+    heard("a recorded card");
+}

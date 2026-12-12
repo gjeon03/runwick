@@ -749,6 +749,18 @@ fn cancel(host: &Arc<Host>, id: Uuid) -> Result<Request, RpcError> {
     Ok(r)
 }
 
+/// Cancel everything that still waits to be delivered to `worker`.
+pub(crate) async fn cancel_queued(host: &Arc<Host>, worker: SessionId) -> Result<(), RpcError> {
+    exclusive(host, || {
+        let open = RequestQuery { worker_id: Some(worker), open_only: true, limit: 1000, ..Default::default() };
+        for r in db::list(&host.store, &open)?.iter().filter(|r| r.status == ReqStatus::Queued) {
+            cancel(host, r.id)?;
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// Workers a person is talking to directly whose run is still alive. A run that ended ends the
 /// direct conversation too (it is released, so nothing offers "다시 맡기기" for it).
 pub(crate) fn live_direct(host: &Arc<Host>) -> Result<Vec<SessionId>, RpcError> {

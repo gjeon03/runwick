@@ -103,6 +103,7 @@ pub async fn serve_at(home: &std::path::Path, sock: &std::path::Path) -> anyhow:
     sessions::boot(&host);
     records::boot(&host);
     collab::boot(&host);
+    assistant::boot(&host);
     backup::boot();
     sync::boot(&host);
     server::serve(host.clone(), router, listener).await;

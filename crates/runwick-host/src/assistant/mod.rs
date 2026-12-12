@@ -2,8 +2,10 @@
 //! assistant folder (guide files the person may edit) and the project record that points at it.
 //!
 //! - `gate`: who may call the `ctl` methods; `ctl`: those methods; `refs`: how they name places;
-//!   `guidance`: the launch guidance.
+//!   `cards`: what the assistant did and what the person has to allow; `guidance`: the launch
+//!   guidance.
 
+pub mod cards;
 mod ctl;
 pub mod gate;
 pub mod guidance;
@@ -15,12 +17,13 @@ use crate::router::Router;
 use crate::store::{Migration, Store, db_err, ts_to_sql};
 use crate::{collab, sessions};
 use runwick_core::api::assistant::{
-    AssistantFocus, AssistantGet, AssistantStart, AssistantState, Focus, StartAssistant,
+    AssistantCards, AssistantDecide, AssistantFocus, AssistantGet, AssistantStart, AssistantState, AssistantUndo,
+    Decide, Focus, StartAssistant,
 };
-use runwick_core::api::projects::{Project, Workspace};
+use runwick_core::api::projects::{ById, Project, Workspace};
 use runwick_core::api::sessions::{Session, SessionId, SessionInfo, StartSession};
 use runwick_core::paths;
-use runwick_core::rpc::{RpcError, topic};
+use runwick_core::rpc::{RpcError, codes, topic};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -34,6 +37,7 @@ pub const MIGRATIONS: &[Migration] = &[
     ),
     // Which sessions are the assistant. Local to this computer: never synced, see `is_assistant`.
     ("assistant_3_sessions", "CREATE TABLE assistant_sessions (session_id BLOB PRIMARY KEY);"),
+    ("assistant_4_cards", cards::MIGRATION),
 ];
 
 pub const ASSISTANT_NAME: &str = "Runwick 비서";
@@ -52,6 +56,7 @@ const CTL_COMMANDS: [&str; 7] = ["where", "projects", "sessions", "search", "rea
 pub struct Runtime {
     /// Where the person looks, as the last window to say so reported it.
     focus: Mutex<Focus>,
+    pub cards: cards::Pending,
 }
 
 impl Runtime {
@@ -71,7 +76,32 @@ pub fn register(r: &mut Router) {
         ctx.host.assistant.set_focus(p);
         Ok(())
     });
+    r.add::<AssistantCards, _, _>(|ctx: Ctx, p: ById| async move { cards::list(&ctx.host.store, p.id) });
+    r.add_guarded::<AssistantDecide, _, _, _, _>(person, |ctx: Ctx, (), p: Decide| async move {
+        cards::decide(&ctx.host, p)
+    });
+    r.add_guarded::<AssistantUndo, _, _, _, _>(person, |ctx: Ctx, (), p: ById| async move {
+        cards::undo(&ctx.host, p.id).await
+    });
     ctl::register(r);
+}
+
+/// Cards are answered and undone by the person. The router already refuses everything that is not
+/// a window; a process inside a managed terminal is an agent's whatever else it claims to be.
+fn person(ctx: &Ctx) -> Result<(), RpcError> {
+    if ctx.client.is_interactive() && collab::peer_session(&ctx.host, &ctx.client).is_none() {
+        return Ok(());
+    }
+    Err(RpcError::new(codes::DENIED, "Runwick 창에서만 할 수 있어요 / only from a Runwick window"))
+}
+
+/// Called once, before the host accepts connections.
+pub fn boot(host: &Host) {
+    match cards::settle_at_start(&host.store) {
+        Ok(0) => {}
+        Ok(count) => tracing::info!(count, "assistant: closed cards an earlier host left open"),
+        Err(e) => tracing::warn!("assistant: cannot close cards an earlier host left open: {}", e.message),
+    }
 }
 
 /// Whether this host started the session as the assistant, which is what lets it operate
@@ -322,7 +352,7 @@ mod tests {
     use runwick_core::api::host::HostInfo;
     use runwick_core::api::projects::ProjectKind;
 
-    fn test_host() -> Arc<Host> {
+    pub(super) fn test_host() -> Arc<Host> {
         let info = HostInfo {
             host_id: uuid::Uuid::now_v7(),
             device_name: "test".into(),

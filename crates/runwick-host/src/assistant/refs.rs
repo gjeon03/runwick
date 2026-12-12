@@ -230,7 +230,7 @@ fn tail(id: Uuid) -> String {
 }
 
 /// A name, title or path from the person's data as part of one terminal line.
-fn line(text: &str) -> String {
+pub(super) fn line(text: &str) -> String {
     runwick_core::nfc::hangul(&plain(text).replace(['\n', '\t'], " "))
 }
 
