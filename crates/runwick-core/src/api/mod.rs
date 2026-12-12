@@ -2,6 +2,7 @@
 //! for a new feature and keep its types inside its own file.
 
 pub mod activity;
+pub mod assistant;
 pub mod backup;
 pub mod collab;
 pub mod devices;

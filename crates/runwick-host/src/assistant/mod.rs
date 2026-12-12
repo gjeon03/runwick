@@ -1,10 +1,16 @@
 //! The assistant: a session that lives in a hidden system project. This module owns the
 //! assistant folder (guide files the person may edit) and the project record that points at it.
 
-use crate::host::Host;
+pub mod guidance;
+
+use crate::host::{Ctx, Host};
 use crate::projects::{DEFAULT_WORKSPACE_NAME, get_project, get_workspace};
-use crate::store::{Migration, db_err, ts_to_sql};
+use crate::router::Router;
+use crate::store::{Migration, Store, db_err, ts_to_sql};
+use crate::{collab, sessions};
+use runwick_core::api::assistant::{AssistantGet, AssistantStart, AssistantState, StartAssistant};
 use runwick_core::api::projects::{Project, Workspace};
+use runwick_core::api::sessions::{Session, SessionInfo, SessionQuery, StartSession};
 use runwick_core::paths;
 use runwick_core::rpc::{RpcError, topic};
 use rusqlite::{OptionalExtension, params};
@@ -12,8 +18,13 @@ use std::path::Path;
 use std::sync::Arc;
 use uuid::Uuid;
 
-pub const MIGRATIONS: &[Migration] =
-    &[("assistant_1_project_kind", "ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'normal';")];
+pub const MIGRATIONS: &[Migration] = &[
+    ("assistant_1_project_kind", "ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'normal';"),
+    (
+        "assistant_2_ownership",
+        "CREATE TABLE assistant_owned (session_id BLOB PRIMARY KEY, assistant_id BLOB NOT NULL);",
+    ),
+];
 
 pub const ASSISTANT_NAME: &str = "Runwick 비서";
 
@@ -25,6 +36,144 @@ const CLAUDE_MD: &str = "@AGENTS.md\n";
 
 /// `runwick ctl` commands the assistant may run without asking the CLI for permission.
 const CTL_COMMANDS: [&str; 7] = ["where", "projects", "sessions", "search", "read", "show", "wait"];
+
+pub fn register(r: &mut Router) {
+    r.add::<AssistantGet, _, _>(|ctx: Ctx, _: ()| async move { state(&ctx.host) });
+    r.add::<AssistantStart, _, _>(|ctx: Ctx, p: StartAssistant| async move { start(&ctx.host, p).await });
+}
+
+/// An assistant session lives in an assistant project and has no parent: a worker the
+/// assistant delegated into its own folder is an ordinary session.
+pub fn is_assistant(store: &Store, session: &Session) -> bool {
+    session.parent_id.is_none()
+        && store
+            .with(|c| {
+                c.query_row("SELECT kind FROM projects WHERE id = ?1", [session.project_id], |r| r.get::<_, String>(0))
+                    .optional()
+            })
+            .ok()
+            .flatten()
+            .is_some_and(|kind| kind == "assistant")
+}
+
+/// This computer's assistant project and workspace, if `ensure` has created them. Never creates.
+fn own_ids(store: &Store) -> Result<Option<(Uuid, Uuid)>, RpcError> {
+    let Ok(root) = paths::assistant_dir().canonicalize() else { return Ok(None) };
+    let root = root.to_string_lossy().to_string();
+    store
+        .with(|c| {
+            c.query_row(
+                "SELECT p.id, w.id FROM projects p JOIN workspaces w ON w.project_id = p.id
+                 WHERE p.root = ?1 AND p.kind = 'assistant' AND w.path = ?1 AND w.kind = 'default'
+                   AND w.remote_device_id IS NULL
+                 ORDER BY w.archived LIMIT 1",
+                [&root],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+        })
+        .map_err(db_err)
+}
+
+fn state(host: &Arc<Host>) -> Result<AssistantState, RpcError> {
+    let own = own_ids(&host.store)?;
+    let projects: Vec<Uuid> = host
+        .store
+        .with(|c| c.prepare("SELECT id FROM projects WHERE kind = 'assistant'")?.query_map([], |r| r.get(0))?.collect())
+        .map_err(db_err)?;
+    let mut conversations = Vec::new();
+    for project_id in projects {
+        let q = SessionQuery { project_id: Some(project_id), include_hidden: true, ..Default::default() };
+        conversations.extend(
+            sessions::session_infos(host, &q)?
+                .into_iter()
+                .filter(|i| i.session.parent_id.is_none() && i.session.tool.is_agent()),
+        );
+    }
+    conversations.sort_by_key(|i| std::cmp::Reverse((i.session.created_at, i.session.id)));
+    Ok(AssistantState { project_id: own.map(|o| o.0), workspace_id: own.map(|o| o.1), conversations })
+}
+
+async fn start(host: &Arc<Host>, p: StartAssistant) -> Result<SessionInfo, RpcError> {
+    if !p.tool.is_agent() {
+        return Err(RpcError::invalid("비서는 Claude Code나 Codex로만 시작할 수 있어요"));
+    }
+    // Checked before anything starts: a refused takeover must not leave a new session behind.
+    if let Some(from) = p.inherit_from {
+        let old = sessions::session_record(&host.store, from)?;
+        if !is_assistant(&host.store, &old) || old.origin_device.is_some() {
+            return Err(RpcError::invalid("이어받을 대화가 이 컴퓨터의 비서 대화가 아니에요"));
+        }
+    }
+    let (_, workspace) = ensure(host)?;
+    let info = sessions::start_session(
+        host.clone(),
+        StartSession {
+            workspace_id: workspace.id,
+            tool: p.tool,
+            title: Some("비서 대화".into()),
+            initial_prompt: None,
+            parent_id: None,
+            role: None,
+            cols: p.cols,
+            rows: p.rows,
+        },
+    )
+    .await?;
+    if let Some(from) = p.inherit_from {
+        take_over(&host.store, from, info.session.id).map_err(db_err)?;
+        host.bus.changed(&[topic::SESSIONS]);
+        collab::changed(host);
+    }
+    Ok(info)
+}
+
+/// A new conversation takes over what an older one still has open: its unfinished delegations,
+/// the workers running for it, what it owns, and the person's pause. All in one transaction, so
+/// no moved request can start before the pause covers it. The old conversation keeps running.
+fn take_over(store: &Store, old: Uuid, new: Uuid) -> rusqlite::Result<()> {
+    let open = collab::db::OPEN;
+    store.tx(|tx| {
+        // Workers first: they are found through the old conversation's open requests.
+        tx.execute(
+            &format!(
+                "UPDATE sessions SET parent_id = ?2
+                 WHERE parent_id = ?1
+                   AND (ended_at IS NULL
+                        OR id IN (SELECT worker_id FROM collab_requests WHERE parent_id = ?1 AND status IN {open}))"
+            ),
+            params![old, new],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO collab_holds (parent_id, since)
+             SELECT ?2, since FROM collab_holds WHERE parent_id = ?1",
+            params![old, new],
+        )?;
+        // (parent_id, idem_key) is unique: a moved request whose key the new conversation
+        // already used loses its key rather than failing the whole move.
+        tx.execute(
+            &format!(
+                "UPDATE collab_requests SET idem_key = NULL
+                 WHERE parent_id = ?1 AND status IN {open}
+                   AND idem_key IN (SELECT idem_key FROM collab_requests WHERE parent_id = ?2 AND idem_key IS NOT NULL)"
+            ),
+            params![old, new],
+        )?;
+        tx.execute(
+            &format!("UPDATE collab_requests SET parent_id = ?2 WHERE parent_id = ?1 AND status IN {open}"),
+            params![old, new],
+        )?;
+        tx.execute("UPDATE assistant_owned SET assistant_id = ?2 WHERE assistant_id = ?1", params![old, new])?;
+        tx.execute(
+            &format!(
+                "DELETE FROM collab_holds WHERE parent_id = ?1
+                 AND NOT EXISTS (SELECT 1 FROM collab_requests WHERE parent_id = ?1 AND status IN {open})"
+            ),
+            [old],
+        )?;
+        Ok(())
+    })
+}
 
 /// Make sure the assistant folder, its guide files and its project exist; return the project
 /// and its default workspace. Safe to call repeatedly.
@@ -173,6 +322,15 @@ mod tests {
     }
 
     #[test]
+    fn assistant_methods_are_for_windows_only() {
+        use runwick_core::rpc::Method;
+        assert!(crate::router::build().has(AssistantStart::NAME) && crate::router::build().has(AssistantGet::NAME));
+        for name in [AssistantStart::NAME, AssistantGet::NAME] {
+            assert!(!crate::router::allowed_without_window(name), "{name}");
+        }
+    }
+
+    #[test]
     fn ensure_creates_the_folder_guides_and_one_project() {
         let host = test_host();
         let tmp = tempfile::tempdir().unwrap();
@@ -288,5 +446,76 @@ mod tests {
         assert_eq!(ws2.id, ws.id);
         assert!(!ws2.archived);
         assert_eq!(ws2.project_id, a.id);
+    }
+
+    mod take_over_tests {
+        use super::*;
+
+        fn seed(store: &Store, ids: &[Uuid]) {
+            let (project, workspace) = (Uuid::new_v4(), Uuid::new_v4());
+            store
+                .with(|c| {
+                    c.execute("INSERT INTO projects (id, name, root, created_at) VALUES (?1, 'p', '/tmp', '2026-01-01T00:00:00Z')", [project])?;
+                    c.execute("INSERT INTO workspaces (id, project_id, name, path, kind, created_at) VALUES (?1, ?2, 'w', '/tmp', 'default', '2026-01-01T00:00:00Z')", params![workspace, project])?;
+                    for id in ids {
+                        c.execute("INSERT INTO sessions (id, project_id, workspace_id, title, tool, cwd, created_at) VALUES (?1, ?2, ?3, 's', 'claude', '/tmp', '2026-01-01T00:00:00Z')", params![id, project, workspace])?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        fn request(store: &Store, id: Uuid, parent: Uuid, worker: Uuid, key: Option<&str>, status: &str) {
+            store
+                .with(|c| {
+                    c.execute(
+                        "INSERT INTO collab_requests (id, parent_id, worker_id, title, tool, prompt, source, via, idem_key, status, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, 't', 'claude', 'p', 'agent', 'typed', ?4, ?5, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                        params![id, parent, worker, key, status],
+                    )
+                })
+                .unwrap();
+        }
+
+        fn parent_of(store: &Store, id: Uuid) -> Uuid {
+            store
+                .with(|c| c.query_row("SELECT parent_id FROM collab_requests WHERE id = ?1", [id], |r| r.get(0)))
+                .unwrap()
+        }
+
+        #[test]
+        fn the_move_cannot_fail_on_a_repeated_key() {
+            let store = Store::open_in_memory().unwrap();
+            let (old, new, w1, w2) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            seed(&store, &[old, new, w1, w2]);
+            let (moved, clash, blocker) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            request(&store, moved, old, w1, Some("same"), "queued");
+            request(&store, clash, old, w2, Some("again"), "running");
+            // The new conversation already used the key "again" (a CLI that started fast).
+            request(&store, blocker, new, w2, Some("again"), "queued");
+            take_over(&store, old, new).unwrap();
+            assert_eq!(parent_of(&store, moved), new);
+            assert_eq!(parent_of(&store, clash), new);
+            assert_eq!(parent_of(&store, blocker), new);
+        }
+
+        #[test]
+        fn a_pause_moves_with_the_work_and_only_a_pause() {
+            let store = Store::open_in_memory().unwrap();
+            let (old, new, w) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            seed(&store, &[old, new, w]);
+            request(&store, Uuid::new_v4(), old, w, None, "queued");
+            take_over(&store, old, new).unwrap();
+            let held: Vec<Uuid> = store
+                .with(|c| c.prepare("SELECT parent_id FROM collab_holds")?.query_map([], |r| r.get(0))?.collect())
+                .unwrap();
+            assert!(held.is_empty(), "no pause to carry over");
+            store.with(|c| c.execute("INSERT INTO collab_holds (parent_id, since) VALUES (?1, 'x')", [old])).unwrap();
+            take_over(&store, old, new).unwrap();
+            let held: Vec<Uuid> = store
+                .with(|c| c.prepare("SELECT parent_id FROM collab_holds")?.query_map([], |r| r.get(0))?.collect())
+                .unwrap();
+            assert_eq!(held, vec![new]);
+        }
     }
 }

@@ -56,7 +56,7 @@ fn standing_prefixes(path: &Path) -> String {
     STANDING_SUBCOMMANDS.iter().map(|sub| approval_prefix(path, sub)).collect::<Vec<_>>().join(", ")
 }
 
-fn launch_guidance(tool: Tool, enabled: bool) -> Option<String> {
+pub(crate) fn launch_guidance(tool: Tool, enabled: bool) -> Option<String> {
     if !enabled {
         return None;
     }
@@ -107,10 +107,15 @@ fn normalize(mut s: CollabSettings) -> CollabSettings {
     s
 }
 
-/// Install guidance for both new and resumed agent sessions while the setting is on.
+/// Install guidance for both new and resumed agent sessions. An assistant session gets its own
+/// text whatever the setting says; every other session follows the setting.
 pub fn install(host: &Arc<Host>) {
-    host.sessions
-        .set_guidance_hook(Arc::new(|host: &Host, s: &Session| launch_guidance(s.tool, load(&host.store).guidance)));
+    host.sessions.set_guidance_hook(Arc::new(|host: &Host, s: &Session| {
+        if crate::assistant::is_assistant(&host.store, s) {
+            return crate::assistant::guidance::text(s.tool);
+        }
+        launch_guidance(s.tool, load(&host.store).guidance)
+    }));
 }
 
 #[cfg(test)]

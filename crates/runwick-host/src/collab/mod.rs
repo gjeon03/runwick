@@ -7,9 +7,9 @@
 //! The same operations serve the app and the `runwick` agent command, so both see one state.
 
 mod changes;
-mod db;
+pub(crate) mod db;
 pub mod engine;
-mod guidance;
+pub(crate) mod guidance;
 mod identity;
 #[cfg(test)]
 mod read_tests;
@@ -172,7 +172,8 @@ fn rt(host: &Arc<Host>) -> Arc<Runtime> {
     engine::of(host)
 }
 
-fn changed(host: &Arc<Host>) {
+/// Tell windows the delegation state changed and wake the delivery loop.
+pub(crate) fn changed(host: &Arc<Host>) {
     host.bus.changed(&[topic::COLLAB]);
     rt(host).poke();
 }

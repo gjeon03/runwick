@@ -178,7 +178,8 @@ impl Manager {
         }
     }
 
-    fn guidance(&self, host: &Host, session: &Session) -> Option<String> {
+    /// Launch guidance this session would get now (`None` for none).
+    pub fn guidance(&self, host: &Host, session: &Session) -> Option<String> {
         let hook = self.guidance_hook.read().ok().and_then(|h| h.clone());
         hook.and_then(|f| f(host, session))
     }
@@ -258,10 +259,7 @@ impl Manager {
 }
 
 pub fn register(r: &mut Router) {
-    r.add::<SessionsList, _, _>(|ctx: Ctx, q: SessionQuery| async move {
-        let rows = record::list(&ctx.host.store, &q)?;
-        Ok(rows.into_iter().map(|s| info(&ctx.host, s)).collect())
-    });
+    r.add::<SessionsList, _, _>(|ctx: Ctx, q: SessionQuery| async move { session_infos(&ctx.host, &q) });
     r.add::<SessionsGet, _, _>(
         |ctx: Ctx, p: ById| async move { Ok(info(&ctx.host, record::get(&ctx.host.store, p.id)?)) },
     );
@@ -332,6 +330,11 @@ pub fn register(r: &mut Router) {
         record::get(&ctx.host.store, q.id)?;
         Ok(ctx.host.sessions.get(q.id).map(|rt| rt.lock().term.text(q.scrollback)).unwrap_or_default())
     });
+}
+
+/// Records plus runtime state matching a query, for other host features.
+pub fn session_infos(host: &Host, q: &SessionQuery) -> Result<Vec<SessionInfo>, RpcError> {
+    Ok(record::list(&host.store, q)?.into_iter().map(|s| info(host, s)).collect())
 }
 
 /// A session's record, for other host features.

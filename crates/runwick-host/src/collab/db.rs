@@ -111,7 +111,7 @@ fn tool_from(s: &str) -> Tool {
 }
 
 /// Statuses that are still going or waiting.
-const OPEN: &str = "('queued', 'delivered', 'running', 'needs_input', 'uncertain')";
+pub(crate) const OPEN: &str = "('queued', 'delivered', 'running', 'needs_input', 'uncertain')";
 
 fn from_row(r: &Row) -> rusqlite::Result<Request> {
     let result: Option<String> = r.get("result")?;

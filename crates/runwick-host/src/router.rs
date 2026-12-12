@@ -103,6 +103,7 @@ pub fn build() -> Router {
     crate::sync::register(&mut r);
     crate::backup::register(&mut r);
     crate::devices::register(&mut r);
+    crate::assistant::register(&mut r);
     r
 }
 
