@@ -92,11 +92,16 @@ pub(super) async fn start(ctx: Ctx, p: HandoffSession) -> Result<SessionInfo, Rp
     if source.continuation(source.live.as_ref()) != Some(Continuation::Handoff) {
         return Err(RpcError::invalid("실행이 끝나고 같은 대화를 재개할 수 없는 AI 세션의 기록을 넘길 수 있어요"));
     }
-    let (messages, pins) = crate::records::handoff_records(&ctx.host.store, p.id)?;
-    let prompt = text(&source.session, &messages, &pins);
     // Continuing the assistant's conversation gives the assistant. What a worker in its folder
     // said is not the assistant's, so continuing that gives an ordinary session.
     let assistant = crate::assistant::is_assistant(&ctx.host.store, &source.session);
+    let (messages, mut pins) = crate::records::handoff_records(&ctx.host.store, p.id)?;
+    // The sync repository can add or change a pin of any session, and a pin does not say which
+    // computer made it. The session that operates every project starts without them.
+    if assistant {
+        pins.clear();
+    }
+    let prompt = text(&source.session, &messages, &pins);
     start_session_from(
         ctx.host,
         StartSession {

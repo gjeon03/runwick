@@ -267,18 +267,22 @@ async fn handoff_refuses_non_windows_running_shell_empty_and_resumable_sessions(
     assert_eq!(crate::sessions::session_info(&empty.host, id).unwrap().session.source_session_id, None);
 }
 
-#[tokio::test]
-async fn handoff_runs_with_the_normal_environment_and_prompt() {
+/// Hand `id` off in a real folder with a `claude` that records what it gets: the new session,
+/// and then `HANDOFF_VALUE`, the folder and the arguments its CLI saw.
+async fn hand_off_to_a_recorder(
+    ctx: &Ctx,
+    router: &Router,
+    id: Uuid,
+    temp: &std::path::Path,
+) -> (SessionInfo, Vec<String>) {
     use crate::sessions::env::EnvOverlay;
     use std::os::unix::fs::PermissionsExt;
-    let (ctx, router, id, _) = fixture(Tool::Claude);
-    let temp = tempfile::tempdir().unwrap();
-    let bin = temp.path().join("claude");
-    let output = temp.path().join("argv");
+    let bin = temp.join("claude");
+    let output = temp.join("argv");
     std::fs::write(&bin, "#!/bin/sh\nprintf '%s\\0' \"$HANDOFF_VALUE\" \"$PWD\" \"$@\" > \"$HANDOFF_CAPTURE\"\n")
         .unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let dir = temp.path().to_str().unwrap().to_owned();
+    let dir = temp.to_str().unwrap().to_owned();
     ctx.host.store.with(|c| c.execute("UPDATE workspaces SET path = ?1", [&dir])).unwrap();
     let output_path = output.to_str().unwrap().to_owned();
     ctx.host.sessions.set_env_hook(Arc::new(move |_| EnvOverlay {
@@ -290,12 +294,8 @@ async fn handoff_runs_with_the_normal_environment_and_prompt() {
         ],
         unset: Vec::new(),
     }));
-    let (messages, pins) = crate::records::handoff_records(&ctx.host.store, id).unwrap();
-    let original = crate::sessions::session_record(&ctx.host.store, id).unwrap();
-    let prompt = text(&original, &messages, &pins);
-    let new = call::<SessionsHandoff>(&ctx, &router, request(id)).await.unwrap();
+    let new = call::<SessionsHandoff>(ctx, router, request(id)).await.unwrap();
     assert!(new.live.as_ref().unwrap().error.is_none(), "{:?}", new.live);
-    assert_eq!(new.session.env_version, 7);
     for _ in 0..200 {
         if ctx.host.sessions.live(&ctx.host, new.session.id).is_some_and(|l| l.phase == Phase::Exited) {
             break;
@@ -303,15 +303,39 @@ async fn handoff_runs_with_the_normal_environment_and_prompt() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     let bytes = std::fs::read(output).unwrap();
-    let argv: Vec<_> =
-        bytes.split(|b| *b == 0).filter(|b| !b.is_empty()).map(|b| std::str::from_utf8(b).unwrap()).collect();
+    let seen = bytes.split(|b| *b == 0).filter(|b| !b.is_empty());
+    (new, seen.map(|b| String::from_utf8(b.to_vec()).unwrap()).collect())
+}
+
+#[tokio::test]
+async fn handoff_runs_with_the_normal_environment_and_prompt() {
+    let (ctx, router, id, _) = fixture(Tool::Claude);
+    let temp = tempfile::tempdir().unwrap();
+    let (messages, pins) = crate::records::handoff_records(&ctx.host.store, id).unwrap();
+    let original = crate::sessions::session_record(&ctx.host.store, id).unwrap();
+    let prompt = text(&original, &messages, &pins);
+    assert!(prompt.contains("핀 내용"));
+    let (new, argv) = hand_off_to_a_recorder(&ctx, &router, id, temp.path()).await;
+    assert_eq!(new.session.env_version, 7);
     assert_eq!(argv[0], "configured");
-    assert_eq!(std::path::Path::new(argv[1]).canonicalize().unwrap(), temp.path().canonicalize().unwrap());
-    assert_eq!(argv.last(), Some(&prompt.as_str()));
+    assert_eq!(std::path::Path::new(&argv[1]).canonicalize().unwrap(), temp.path().canonicalize().unwrap());
+    assert_eq!(argv.last(), Some(&prompt));
     assert_eq!(argv.len(), 6);
     assert_eq!(argv[4], "--");
     assert_eq!(
         call::<runwick_core::api::sessions::SessionsGet>(&ctx, &router, ById { id }).await.unwrap().session,
         original
     );
+}
+
+#[tokio::test]
+async fn the_assistants_conversation_is_handed_off_without_pins() {
+    let (ctx, router, id, _) = fixture(Tool::Claude);
+    ctx.host.store.tx(|tx| crate::assistant::mark(tx, id)).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let (new, argv) = hand_off_to_a_recorder(&ctx, &router, id, temp.path()).await;
+    assert!(crate::assistant::is_assistant(&ctx.host.store, &new.session));
+    let prompt = argv.last().unwrap();
+    assert!(prompt.contains("처음 요청"), "{prompt}");
+    assert!(!prompt.contains("## 핀") && !prompt.contains("핀 내용"), "{prompt}");
 }
