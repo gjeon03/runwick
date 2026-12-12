@@ -167,3 +167,59 @@ async fn previews_do_not_check_freshness_but_result_details_do() {
     t.ctx.client.interactive.store(false, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(t.call::<CollabPreview>(ById { id: report.id }).await.unwrap_err().code, codes::DENIED);
 }
+
+/// A result stored with lines of a screen (an earlier host or another computer may have done so).
+#[tokio::test]
+async fn a_stored_screen_summary_is_kept_from_the_assistant() {
+    let t = Reads::new();
+    let worker = Uuid::new_v4();
+    let mut r = t.request(Some("SCREEN-WORDS"));
+    r.result.as_mut().unwrap().summary_from = Some(SummaryFrom::Screen);
+    db::save(&t.ctx.host.store, &r).unwrap();
+    t.ctx
+        .host
+        .store
+        .with(|c| {
+            c.execute(
+                "INSERT INTO sessions (id, project_id, workspace_id, title, tool, cwd, created_at, parent_id)
+                 SELECT ?1, project_id, workspace_id, title, tool, cwd, created_at, id FROM sessions",
+                [worker],
+            )?;
+            c.execute("UPDATE collab_requests SET idem_key = 'again', parent_id = worker_id, worker_id = ?1", [worker])
+        })
+        .unwrap();
+    let again = SendTo {
+        worker_id: worker,
+        parent_id: None,
+        prompt: "more".into(),
+        now: false,
+        key: Some("again".into()),
+        source: Source::Agent,
+    };
+    let all = || async {
+        let id = ById { id: r.id };
+        let mut out = vec![
+            serde_json::to_string(&t.call::<CollabList>(RequestQuery::default()).await.unwrap()).unwrap(),
+            serde_json::to_string(&t.call::<CollabGet>(id.clone()).await.unwrap()).unwrap(),
+            serde_json::to_string(&t.call::<CollabCheck>(id).await.unwrap()).unwrap(),
+            serde_json::to_string(&t.call::<CollabSend>(again.clone()).await.unwrap()).unwrap(),
+        ];
+        let wait = WaitFor { id: r.id, timeout_secs: 1 };
+        out.push(serde_json::to_string(&t.call::<CollabWait>(wait).await.unwrap()).unwrap());
+        out
+    };
+    // A session that is not the assistant.
+    t.ctx.client.interactive.store(false, std::sync::atomic::Ordering::Relaxed);
+    t.ctx.client.set_session(t.session);
+    for json in all().await {
+        assert!(json.contains("SCREEN-WORDS"), "{json}");
+    }
+    // The same session as the assistant.
+    t.ctx.host.store.with(|c| crate::assistant::mark(c, t.session)).unwrap();
+    for json in all().await {
+        assert!(!json.contains("SCREEN-WORDS") && json.contains("not in the record"), "{json}");
+    }
+    t.ctx.client.interactive.store(true, std::sync::atomic::Ordering::Relaxed);
+    let list = t.call::<CollabList>(RequestQuery::default()).await.unwrap();
+    assert_eq!(list[0].result, r.result, "the window gets what is stored");
+}

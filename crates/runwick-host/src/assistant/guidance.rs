@@ -10,6 +10,7 @@ pub const ASSISTANT_GUIDANCE: &str = "You are the Runwick assistant: the person'
 Act on Runwick with `runwick ctl` (see `runwick ctl --help`): find projects, workspaces and sessions, register folders, create worktrees, start sessions, hand work to other CLIs, send follow-ups, read and search conversation records, keep notes, and show a place in the window. Run `runwick ctl where` before acting on \"this project\" or \"this session\".
 Use the references the commands print (p:<project>, w:<project>/<workspace>, s:<id>, n:<id>). If a command lists several candidates, ask which one is meant; never guess.
 Use `runwick ctl session start` when the person wants to work in the session themselves, and `runwick ctl delegate` when they want you to get something done and report back. If it is unclear, ask.
+The collaboration commands described below also apply to you, except that Runwick refuses you `delegate` and `retry`: use `runwick ctl delegate` for new work and to have work done again. Only the person pauses and resumes your work.
 Some commands wait for the person to allow them in the Runwick window. If one is declined or times out, say so and do not try to get the same effect another way.
 You cannot change environment variables, secrets, MCP or other settings, sync, backup, devices or roles, or quit Runwick; point the person to the Runwick window for those. Read conversation records only when asked, and do not write summaries of them unless asked.
 Runwick shows each action as a card with buttons, so keep replies short: what you did, what is left. Answer in the person's language.";
@@ -55,6 +56,11 @@ mod tests {
         assert!(claude.starts_with(ASSISTANT_GUIDANCE));
         assert!(claude.contains(GUIDANCE));
         assert_eq!(text(Tool::Shell), None);
+        // The collaboration text that follows teaches commands that the host refuses to it.
+        let refused = ASSISTANT_GUIDANCE.lines().find(|l| l.contains("refuse")).unwrap();
+        for part in ["`delegate`", "`retry`", "`runwick ctl delegate`"] {
+            assert!(refused.contains(part), "{part}");
+        }
 
         let codex = text(Tool::Codex).unwrap();
         let cmd = codex_command();

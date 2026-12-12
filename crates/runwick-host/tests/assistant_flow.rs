@@ -237,30 +237,32 @@ async fn only_an_assistant_conversation_can_be_taken_over() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_old_conversation_cannot_continue_a_worker_that_moved() {
+async fn a_conversation_cannot_continue_a_worker_that_moved() {
     let t = T::new();
-    let a = t.call::<AssistantStart>(start(Tool::Claude, None)).await.unwrap();
-    let a_id = a.session.id;
-    let d = t.call::<CollabDelegate>(delegate(a_id, Tool::Claude, "finish", "k")).await.unwrap();
+    let (ws, _dir) = t.repo();
+    let (old, new) = (t.parent(ws).await, t.parent(ws).await);
+    let d = t.call_as::<CollabDelegate>(Some(old), delegate(old, Tool::Claude, "finish", "k")).await.unwrap();
+    let worker = d.worker.session.id;
     t.until(d.request.id, "done", |r| r.status == ReqStatus::Done).await;
     let retry = Retry { id: d.request.id, mode: RetryMode::Continue, note: None, cols: 100, rows: 30 };
 
     // A parent that still has its worker continues it.
-    let again = t.call_as::<CollabRetry>(Some(a_id), retry.clone()).await.unwrap();
+    let again = t.call_as::<CollabRetry>(Some(old), retry.clone()).await.unwrap();
     t.until(again.request.id, "continued", |r| r.status == ReqStatus::Done).await;
 
-    let b = t.call::<AssistantStart>(start(Tool::Claude, Some(a_id))).await.unwrap();
-    assert_eq!(session(&t, d.worker.session.id).await.session.parent_id, Some(b.session.id));
+    // The worker now works for another conversation, as after a takeover; its finished work stays.
+    t.host.store.with(|c| c.execute("UPDATE sessions SET parent_id = ?2 WHERE id = ?1", [worker, new])).unwrap();
     let count = || async {
-        t.call::<CollabList>(RequestQuery { worker_id: Some(d.worker.session.id), ..Default::default() })
-            .await
-            .unwrap()
-            .len()
+        t.call::<CollabList>(RequestQuery { worker_id: Some(worker), ..Default::default() }).await.unwrap().len()
     };
     let before = count().await;
-    let err = t.call_as::<CollabRetry>(Some(a_id), retry).await.unwrap_err();
+    let err = t.call_as::<CollabRetry>(Some(old), retry.clone()).await.unwrap_err();
     assert_eq!(err.code, codes::DENIED, "{err:?}");
+    assert!(err.message.contains("another conversation"), "{}", err.message);
     assert_eq!(count().await, before, "the worker received nothing");
+    // The person may.
+    t.call::<CollabRetry>(retry).await.unwrap();
+    assert_eq!(count().await, before + 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2090,9 +2092,13 @@ async fn delegating_into_another_project_reports_back_to_the_assistant() {
     let detail = card.detail.unwrap();
     assert!(detail.contains("검토") && detail.ends_with("\nwrite the tests"), "{detail}");
 
+    t.until(r.id, "its end", |r| r.status == ReqStatus::Done).await;
+    let report =
+        Report { worker_id: s.id, summary: "three tests".into(), files: vec![], checks: vec![], not_done: vec![] };
+    t.call_as::<CollabReport>(Some(s.id), report).await.unwrap();
     let waited = t.call_as::<CollabWait>(Some(me), WaitFor { id: s.id, timeout_secs: 30 }).await.unwrap();
     assert_eq!((waited.timed_out, waited.request.status), (false, ReqStatus::Done), "{:?}", waited.request.reason);
-    assert!(waited.answer.unwrap().contains("ANSWER: write the tests"));
+    assert_eq!((waited.answer.as_deref(), waited.answer_from), (Some("three tests"), Some(SummaryFrom::Report)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2192,17 +2198,22 @@ async fn going_over_the_run_limit_asks_first() {
     t.until(allowed.id, "the allowed delivery", |r| r.status != ReqStatus::Queued).await;
     t.until(allowed.id, "its end", |r| r.status == ReqStatus::Done).await;
     assert!(request(&t, first.id).await.status.holds_slot(), "the limit is still reached");
-    // ... and no other one is: not a retry of the same work, and not somebody else's.
-    let retry = Retry { id: allowed.id, mode: RetryMode::Fresh, note: None, cols: 100, rows: 30 };
-    let retried = t.call_as::<CollabRetry>(Some(me), retry).await.unwrap().request;
+    // ... and no other one is: not somebody else's, and not a retry of it.
     let other = t.call_as::<CollabDelegate>(Some(persons), delegate(persons, Tool::Claude, "wait", "k")).await.unwrap();
-    for id in [retried.id, other.request.id] {
-        t.until(id, "the limit", |r| r.reason.as_deref().unwrap_or("").contains("자동 배정 한도")).await;
-    }
+    let over_the_limit = |r: &Request| r.reason.as_deref().unwrap_or("").contains("자동 배정 한도");
+    t.until(other.request.id, "the limit", over_the_limit).await;
+    allow_over_limit(&t, other.request.id);
+    t.until(other.request.id, "its end, allowed", |r| r.status == ReqStatus::Done).await;
+    let retry = Retry { id: other.request.id, mode: RetryMode::Fresh, note: None, cols: 100, rows: 30 };
+    let retried = t.call_as::<CollabRetry>(Some(persons), retry).await.unwrap().request;
+    t.until(retried.id, "the limit for a retry", over_the_limit).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
-    for id in [retried.id, other.request.id] {
-        assert_eq!(request(&t, id).await.status, ReqStatus::Queued);
-    }
+    assert_eq!(request(&t, retried.id).await.status, ReqStatus::Queued);
+}
+
+/// What the person's permission stores for a request (`ctl.delegate` over the limit).
+fn allow_over_limit(t: &T, id: RequestId) {
+    t.host.store.with(|c| c.execute("INSERT INTO collab_over_limit (request_id) VALUES (?1)", [id])).unwrap();
 }
 
 #[test]
@@ -2217,14 +2228,14 @@ fn an_allowed_delegation_stays_allowed_after_a_host_restart() {
         let (ws, _dir) = t.repo();
         let me = assistant(&t).await;
         let place = place_of(&t, ws);
-        set_limit(&t, 1).await;
         take_a_slot(&t, me, &place).await;
         // Both wait for the person's pause to end; only one was allowed over the limit.
         t.call::<CollabHold>(Hold { parent_id: me, held: true }).await.unwrap();
+        let plain = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "plain")).await.unwrap();
+        let plain = work_of(&t, session_of(&t, &plain.session).id).await;
+        set_limit(&t, 1).await;
         let (out, _) = asked_with_card::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "allowed"), true).await;
         let allowed = work_of(&t, session_of(&t, &out.unwrap().session).id).await;
-        let plain = delegate(me, Tool::Claude, "plain", "k");
-        let plain = t.call_as::<CollabDelegate>(Some(me), plain).await.unwrap().request;
         assert_eq!(request(&t, allowed.id).await.status, ReqStatus::Queued);
         runwick_host::sessions::stop_all(&t.host).await;
         (t, ws, me, allowed, plain)
@@ -2701,4 +2712,135 @@ async fn what_a_failed_delegation_leaves_behind_is_on_its_card() {
     let worker = card.target.session_id.expect("the worker runs");
     assert!(running(&t, worker) && card.status == CardStatus::Failed);
     assert!(e.message.contains(&refs::session_ref(worker)), "{}", e.message);
+}
+
+/// Prints words of its own after every line it gets and keeps no record of them.
+const TALKS: &str = "#!/bin/sh
+stty -echo 2>/dev/null
+idle() { printf '────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n'; }
+idle
+while IFS= read -r line; do
+  for i in 1 2 3 4; do printf 'SCREEN-WORDS %s\\r\\n' \"$i\"; sleep 0.5; done
+  idle
+done
+";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_assistant_cannot_start_work_through_the_collaboration_commands() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let d = t.call::<CollabDelegate>(delegate(me, Tool::Claude, "finish", "k")).await.unwrap();
+    t.until(d.request.id, "done", |r| r.status == ReqStatus::Done).await;
+    let mine = || async {
+        let q = RequestQuery { parent_id: Some(me), ..Default::default() };
+        t.call::<CollabList>(q).await.unwrap().len()
+    };
+    let before = (session_count(&t).await, mine().await);
+    let retry = |mode| Retry { id: d.request.id, mode, note: None, cols: 100, rows: 30 };
+    // A new key, one it used, and the connection its CLI makes.
+    let mut refused = Vec::new();
+    for key in ["k2", "k"] {
+        let p = delegate(me, Tool::Claude, "more", key);
+        refused.push(t.call_as::<CollabDelegate>(Some(me), p.clone()).await.unwrap_err());
+        refused.push(t.call_from_pid::<CollabDelegate>(t.pid_of(me), None, p).await.unwrap_err());
+    }
+    for mode in [RetryMode::Continue, RetryMode::Fresh] {
+        refused.push(t.call_as::<CollabRetry>(Some(me), retry(mode)).await.unwrap_err());
+        refused.push(t.call_from_pid::<CollabRetry>(t.pid_of(me), None, retry(mode)).await.unwrap_err());
+    }
+    for e in refused {
+        assert_eq!(e.code, codes::DENIED);
+        assert!(e.message.contains("runwick ctl delegate"), "{}", e.message);
+    }
+    assert_eq!((session_count(&t).await, mine().await), before, "nothing was started or sent");
+
+    // The person does all of it in the window, and other sessions keep their commands.
+    for mode in [RetryMode::Continue, RetryMode::Fresh] {
+        t.call::<CollabRetry>(retry(mode)).await.unwrap();
+    }
+    t.call::<CollabDelegate>(delegate(me, Tool::Claude, "more", "k2")).await.unwrap();
+    assert_eq!(mine().await, before.1 + 3);
+    let persons = t.parent(ws).await;
+    t.call_as::<CollabDelegate>(Some(persons), delegate(persons, Tool::Claude, "theirs", "k")).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_person_pauses_and_resumes_the_assistants_work() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let hold = |parent_id, held| Hold { parent_id, held };
+    let paused = || async { t.call::<CollabOverview>(()).await.unwrap().held_parents.contains(&me) };
+    for (before, asked) in [(false, true), (true, false)] {
+        t.call::<CollabHold>(hold(me, before)).await.unwrap();
+        for e in [
+            t.call_as::<CollabHold>(Some(me), hold(me, asked)).await.unwrap_err(),
+            t.call_from_pid::<CollabHold>(t.pid_of(me), None, hold(me, asked)).await.unwrap_err(),
+        ] {
+            assert_eq!(e.code, codes::DENIED);
+            assert!(e.message.contains("사람만") && e.message.contains("only the person"), "{}", e.message);
+        }
+        assert_eq!(paused().await, before);
+    }
+    // Paused: its work waits, and it may withdraw that.
+    let row = ctl::<CtlDelegate>(&t, me, work(&place_of(&t, ws), Tool::Claude, "wait")).await.unwrap();
+    let r = work_of(&t, session_of(&t, &row.session).id).await;
+    assert_eq!(r.status, ReqStatus::Queued);
+    let r = t.call_as::<CollabCancel>(Some(me), ById { id: r.id }).await.unwrap();
+    assert_eq!(r.status, ReqStatus::Cancelled);
+    // Any other session pauses its own work as before.
+    let persons = t.parent(ws).await;
+    t.call_as::<CollabHold>(Some(persons), hold(persons, true)).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_workers_screen_is_kept_from_the_assistant() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let persons = t.parent(ws).await;
+    with_cli(&t, "claude", TALKS);
+    let row = ctl::<CtlDelegate>(&t, me, work(&place_of(&t, ws), Tool::Claude, "say it")).await.unwrap();
+    let mine = work_of(&t, session_of(&t, &row.session).id).await;
+    let theirs = delegate(persons, Tool::Claude, "say it", "k");
+    let theirs = t.call_as::<CollabDelegate>(Some(persons), theirs).await.unwrap().request;
+    for r in [&mine, &theirs] {
+        t.until(r.id, "its end", |r| r.status == ReqStatus::Done).await;
+    }
+    // The assistant's work, whoever asks outside the window (a process it detached is nobody the
+    // host knows), and everybody's work when the assistant asks.
+    for (caller, r) in [(Some(me), &mine), (None, &mine), (Some(persons), &mine), (Some(me), &theirs)] {
+        let waited = t.call_as::<CollabWait>(caller, WaitFor { id: r.id, timeout_secs: 30 }).await.unwrap();
+        let got = t.call_as::<CollabGet>(caller, ById { id: r.worker_id }).await.unwrap();
+        let q = RequestQuery { worker_id: Some(r.worker_id), ..Default::default() };
+        let listed = t.call_as::<CollabList>(caller, q).await.unwrap();
+        assert_eq!((waited.request.status, listed.len()), (ReqStatus::Done, 1));
+        for (answer, from) in [(&waited.answer, waited.answer_from), (&got.answer, got.answer_from)] {
+            let answer = answer.as_deref().unwrap();
+            assert!(answer.contains("대화 기록에 없") && answer.contains("not in the record"), "{answer}");
+            assert_eq!(from, None);
+        }
+        for json in [
+            serde_json::to_string(&waited).unwrap(),
+            serde_json::to_string(&got).unwrap(),
+            serde_json::to_string(&listed).unwrap(),
+        ] {
+            assert!(!json.contains("SCREEN-WORDS"), "{caller:?} {json}");
+        }
+    }
+    // The person sees it in the window, and a session that is not the assistant's as before.
+    for (window, r) in [(true, &mine), (true, &theirs), (false, &theirs)] {
+        let (wait, get) = (WaitFor { id: r.id, timeout_secs: 30 }, ById { id: r.id });
+        let (waited, got) = if window {
+            (t.call::<CollabWait>(wait).await.unwrap(), t.call::<CollabGet>(get).await.unwrap())
+        } else {
+            let who = Some(persons);
+            (t.call_as::<CollabWait>(who, wait).await.unwrap(), t.call_as::<CollabGet>(who, get).await.unwrap())
+        };
+        for (answer, from) in [(waited.answer, waited.answer_from), (got.answer, got.answer_from)] {
+            assert!(answer.unwrap().contains("SCREEN-WORDS"));
+            assert_eq!(from, Some(SummaryFrom::Screen));
+        }
+    }
 }

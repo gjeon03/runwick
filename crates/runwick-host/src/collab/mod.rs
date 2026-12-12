@@ -60,31 +60,53 @@ pub fn register(r: &mut Router) {
     r.add::<CollabDelegate, _, _>(|ctx: Ctx, p: Delegate| async move {
         delegate_as(&ctx.host, identity::caller(&ctx.host, &ctx.client), p).await
     });
+    // Requests and answers leave for anybody but the window only through `without_screen` and
+    // `known_answer`, which keep a worker's screen from the assistant. (`delegate` and `retry`,
+    // which also return requests, are closed to it.)
     r.add::<CollabSend, _, _>(|ctx: Ctx, p: SendTo| async move {
-        send(&ctx.host, identity::caller(&ctx.host, &ctx.client), p)
+        let caller = identity::caller(&ctx.host, &ctx.client);
+        without_screen(&ctx.host, caller, send(&ctx.host, caller, p)?)
     });
-    r.add::<CollabWait, _, _>(|ctx: Ctx, p: WaitFor| async move { wait(&ctx.host, p).await });
-    r.add::<CollabGet, _, _>(|ctx: Ctx, p: ById| async move { view(&ctx.host, p.id).await });
+    r.add::<CollabWait, _, _>(|ctx: Ctx, p: WaitFor| async move {
+        let caller = identity::caller(&ctx.host, &ctx.client);
+        let w = wait(&ctx.host, p).await?;
+        let (answer, answer_from) = known_answer(&ctx.host, caller, &w.request, (w.answer, w.answer_from))?;
+        Ok(Waited { request: without_screen(&ctx.host, caller, w.request)?, answer, answer_from, ..w })
+    });
+    r.add::<CollabGet, _, _>(|ctx: Ctx, p: ById| async move {
+        let caller = identity::caller(&ctx.host, &ctx.client);
+        let v = view(&ctx.host, p.id).await?;
+        let (answer, answer_from) = known_answer(&ctx.host, caller, &v.request, (v.answer, v.answer_from))?;
+        Ok(RequestView { request: without_screen(&ctx.host, caller, v.request)?, answer, answer_from, ..v })
+    });
     r.add::<CollabPreview, _, _>(|ctx: Ctx, p: ById| async move {
         person_only(identity::caller(&ctx.host, &ctx.client))?;
         let request = resolve(&ctx.host, p.id)?;
         Ok(answer(&ctx.host, &request).0.map(|text| excerpt(&text, 120)))
     });
-    r.add::<CollabList, _, _>(|ctx: Ctx, q: RequestQuery| async move { db::list(&ctx.host.store, &q) });
+    r.add::<CollabList, _, _>(|ctx: Ctx, q: RequestQuery| async move {
+        let caller = identity::caller(&ctx.host, &ctx.client);
+        let list = db::list(&ctx.host.store, &q)?;
+        list.into_iter().map(|r| without_screen(&ctx.host, caller, r)).collect()
+    });
     r.add::<CollabReport, _, _>(|ctx: Ctx, p: Report| async move {
-        report(&ctx.host, identity::caller(&ctx.host, &ctx.client), p).await
+        let caller = identity::caller(&ctx.host, &ctx.client);
+        without_screen(&ctx.host, caller, report(&ctx.host, caller, p).await?)
     });
     r.add::<CollabCancel, _, _>(|ctx: Ctx, p: ById| async move {
         let caller = identity::caller(&ctx.host, &ctx.client);
-        exclusive(&ctx.host, || {
+        let r = exclusive(&ctx.host, || {
             let r = db::get(&ctx.host.store, p.id)?;
             person_or_owner(caller, r.parent_id)?;
             cancel(&ctx.host, p.id)
         })
-        .await
+        .await?;
+        without_screen(&ctx.host, caller, r)
     });
     r.add::<CollabHold, _, _>(|ctx: Ctx, p: Hold| async move {
-        person_or_owner(identity::caller(&ctx.host, &ctx.client), Some(p.parent_id))?;
+        let caller = identity::caller(&ctx.host, &ctx.client);
+        not_the_assistant(&ctx.host, caller, HOLD_IS_THE_PERSONS)?;
+        person_or_owner(caller, Some(p.parent_id))?;
         exclusive(&ctx.host, || db::set_hold(&ctx.host.store, p.parent_id, p.held)).await?;
         changed(&ctx.host);
         Ok(())
@@ -115,9 +137,10 @@ pub fn register(r: &mut Router) {
         retry(&ctx.host, identity::caller(&ctx.host, &ctx.client), p).await
     });
     r.add::<CollabCheck, _, _>(|ctx: Ctx, p: ById| async move {
+        let caller = identity::caller(&ctx.host, &ctx.client);
         let r = db::get(&ctx.host.store, p.id)?;
-        person_or_owner(identity::caller(&ctx.host, &ctx.client), r.parent_id)?;
-        check(&ctx.host, p.id).await
+        person_or_owner(caller, r.parent_id)?;
+        without_screen(&ctx.host, caller, check(&ctx.host, p.id).await?)
     });
     r.add::<CollabOverview, _, _>(|ctx: Ctx, _: ()| async move { overview(&ctx.host) });
     r.add::<CollabSettingsGet, _, _>(|ctx: Ctx, _: ()| async move { Ok(guidance::load(&ctx.host.store)) });
@@ -178,6 +201,65 @@ fn person_or_owner(caller: Caller, owner: Option<SessionId>) -> Result<Source, R
         Caller::Session(_) => Err(denied("자기가 맡긴 일만 바꿀 수 있어요 / only work you delegated")),
         Caller::Unverified => Err(denied(UNVERIFIED)),
     }
+}
+
+const DELEGATE_WITH_CTL: &str = "비서는 이 명령으로 일을 맡길 수 없어요. runwick ctl delegate를 쓰세요 / the assistant cannot give work with this command; use runwick ctl delegate";
+const HOLD_IS_THE_PERSONS: &str =
+    "비서의 새 배정은 사람만 보류하거나 재개할 수 있어요 / only the person can pause or resume the assistant's work";
+
+/// Whether the caller is an assistant conversation.
+fn is_the_assistant(host: &Host, caller: Caller) -> Result<bool, RpcError> {
+    let Caller::Session(me) = caller else {
+        return Ok(false);
+    };
+    Ok(crate::assistant::is_assistant(&host.store, &crate::sessions::session_record(&host.store, me)?))
+}
+
+/// The assistant starts work with `ctl`, where its run limit holds and the person sees a card and
+/// may be asked: what would do the same without them is refused to it. A window that acts on the
+/// assistant's work is the person and passes.
+fn not_the_assistant(host: &Host, caller: Caller, message: &str) -> Result<(), RpcError> {
+    if is_the_assistant(host, caller)? { Err(denied(message)) } else { Ok(()) }
+}
+
+const NOT_IN_THE_RECORD: &str = "답이 대화 기록에 없어요. 사람은 Runwick 창에서 작업자 화면을 볼 수 있어요 / the answer is not in the record; the person can see the worker's screen in the Runwick window";
+
+/// Whether lines of the worker's screen are kept from `caller`. A screen shows more than answers
+/// (permission questions, secrets a command printed), and the assistant can act on every project:
+/// it gets records and reports only. So does everybody outside the window who asks about its work,
+/// since a process the assistant detached from its terminal is nobody the host knows.
+fn keeps_the_screen(host: &Host, caller: Caller, r: &Request) -> Result<bool, RpcError> {
+    if caller == Caller::Window {
+        return Ok(false);
+    }
+    Ok(is_the_assistant(host, caller)?
+        || r.parent_id.is_some_and(|parent| {
+            crate::sessions::session_record(&host.store, parent)
+                .is_ok_and(|s| crate::assistant::is_assistant(&host.store, &s))
+        }))
+}
+
+/// An answer as `caller` may see it.
+fn known_answer(
+    host: &Host,
+    caller: Caller,
+    r: &Request,
+    (answer, from): (Option<String>, Option<SummaryFrom>),
+) -> Result<(Option<String>, Option<SummaryFrom>), RpcError> {
+    if from == Some(SummaryFrom::Screen) && keeps_the_screen(host, caller, r)? {
+        return Ok((Some(NOT_IN_THE_RECORD.into()), None));
+    }
+    Ok((answer, from))
+}
+
+/// A request as `caller` may see it: its stored summary follows the same rule as an answer.
+fn without_screen(host: &Host, caller: Caller, mut r: Request) -> Result<Request, RpcError> {
+    if let Some(mut result) = r.result.take() {
+        let stored = (result.summary.take(), result.summary_from);
+        (result.summary, result.summary_from) = known_answer(host, caller, &r, stored)?;
+        r.result = Some(result);
+    }
+    Ok(r)
 }
 
 /// Start the delivery loop (called once after the host starts).
@@ -439,8 +521,9 @@ fn filled(text: Option<&str>) -> Option<&str> {
 
 /// A delegation from `caller`: a window delegates as the person (to the parent it names, if
 /// any); a verified session delegates as its agent and becomes the parent, whatever the request
-/// says; anyone else is refused.
+/// says, unless it is the assistant; anyone else is refused.
 async fn delegate_as(host: &Arc<Host>, caller: Caller, mut p: Delegate) -> Result<Delegated, RpcError> {
+    not_the_assistant(host, caller, DELEGATE_WITH_CTL)?;
     match caller {
         Caller::Window => p.source = Source::Person,
         Caller::Session(me) => {
@@ -873,8 +956,10 @@ fn direct(host: &Arc<Host>, p: Direct) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// A new attempt of earlier work: by the person, or by the agent of the session that owns it.
+/// A new attempt of earlier work: by the person, or by the agent of the session that owns it
+/// (not the assistant).
 async fn retry(host: &Arc<Host>, caller: Caller, p: Retry) -> Result<Delegated, RpcError> {
+    not_the_assistant(host, caller, DELEGATE_WITH_CTL)?;
     let prev = db::get(&host.store, p.id)?;
     let source = person_or_owner(caller, prev.parent_id)?;
     if p.mode == RetryMode::Continue
