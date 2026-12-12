@@ -8,8 +8,7 @@ use crate::assistant::refs;
 use crate::collab::plain;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use icu_properties::props::{
-    DefaultIgnorableCodePoint, EmojiModifier, EmojiModifierBase, GeneralCategory, GeneralCategoryGroup as Group,
-    GraphemeClusterBreak,
+    DefaultIgnorableCodePoint, Emoji, GeneralCategory, GeneralCategoryGroup as Group, GraphemeClusterBreak,
 };
 use icu_properties::{CodePointMapData, CodePointSetData};
 use std::ops::RangeInclusive;
@@ -32,14 +31,22 @@ const MARK: usize = 40;
 /// Characters that hang on the one before them are the other way to hide a text: the window draws
 /// none its fonts lack, however many there are. One that makes a single character with the one
 /// before it becomes that character (Unicode NFC), and the rest stays only where it belongs
-/// ([`Base::takes`]). A joiner or non-joiner stays alone between two characters. An unusual space
-/// stays a space; next to anything but a character it becomes an ordinary one, since a row of
-/// different spaces could spell something too.
+/// ([`Base::takes`]). An unusual space stays a space; next to anything but a character it becomes
+/// an ordinary one, since a row of different spaces could spell something too.
+///
+/// A joiner or non-joiner stays alone inside a word of one script that writes with marks. Emoji
+/// come apart: of a joined one the window draws only what the font of its first part has.
+///
+/// In a run from right to left the window also leaves out, without a box, a character its fonts
+/// lack when a joiner or form follows. What runs that way depends on the text around, so a text
+/// with any such script keeps no joiner, and no form but in a keycap.
 pub fn shown(text: &str) -> String {
-    let text: String = plain(text)
+    let text = plain(text);
+    let leftward = text.chars().any(runs_leftward);
+    let text: String = text
         .chars()
         .map(|c| if matches!(c, '\u{2028}' | '\u{2029}') { '\n' } else { c })
-        .filter(|c| is_form(*c) || is_joiner(*c) || !draws_nothing(*c))
+        .filter(|c| is_form(*c) || is_joiner(*c) && !(leftward && *c == '\u{200d}') || !draws_nothing(*c))
         .collect();
     let text = ComposingNormalizerBorrowed::new_nfc().normalize(&text);
     let mut out = String::with_capacity(text.len());
@@ -57,10 +64,10 @@ pub fn shown(text: &str) -> String {
                 && chars.peek().is_some_and(|next| !next.is_whitespace() && !is_joiner(*next) && !hangs(*next));
             out.push(if between || matches!(c, '\n' | '\t') { c } else { ' ' });
         } else if !hangs(c) {
-            out.extend(joiner.take());
+            out.extend(joiner.take().filter(|_| is_letter(c) && base.is_some_and(|b| b.shares_script(c))));
             out.push(c);
             base = Some(Base { c, last: None, marks: 0 });
-        } else if base.as_mut().is_some_and(|b| b.takes(c)) {
+        } else if base.as_mut().is_some_and(|b| b.takes(c, chars.peek(), leftward)) {
             out.extend(joiner.take());
             out.push(c);
         } else {
@@ -113,23 +120,25 @@ impl Base {
         joiner
     }
 
-    /// Whether `c` belongs here: behind any character one emoji or text form, behind a key the
-    /// frame of a keycap, behind kana one voicing mark, behind a person or hand one skin tone,
-    /// and behind a letter a few marks of its own script.
-    fn takes(&mut self, c: char) -> bool {
+    /// Whether both are of one script that writes with marks, and this one is a letter.
+    fn shares_script(&self, c: char) -> bool {
+        is_letter(self.c) && MARKED.iter().any(|script| script.contains(&self.c) && script.contains(&c))
+    }
+
+    /// Whether `c` belongs here: behind an emoji one emoji or text form, behind a key the frame of
+    /// a keycap with at most the emoji form between, behind kana one voicing mark, and behind a
+    /// letter a few marks of its own script. Skin tones belong nowhere: the window draws none.
+    fn takes(&mut self, c: char, next: Option<&char>, leftward: bool) -> bool {
         let first = self.last.is_none();
+        let is_key = matches!(self.c, '0'..='9' | '#' | '*');
         let belongs = match c {
-            _ if is_form(c) => first,
-            '\u{20e3}' => matches!(self.c, '0'..='9' | '#' | '*') && self.last.is_none_or(|last| last == '\u{fe0f}'),
+            '\u{fe0f}' if is_key => first && next == Some(&'\u{20e3}'),
+            _ if is_form(c) => first && !leftward && !is_key && is_emoji(self.c),
+            '\u{20e3}' => is_key && self.last.is_none_or(|last| last == '\u{fe0f}'),
             '\u{3099}' | '\u{309a}' | '\u{ff9e}' | '\u{ff9f}' => first && is_kana(self.c),
-            _ if CodePointSetData::new::<EmojiModifier>().contains(c) => {
-                first && CodePointSetData::new::<EmojiModifierBase>().contains(self.c)
-            }
             _ => {
                 self.marks += 1;
-                self.marks <= MAX_MARKS
-                    && Group::Letter.contains(category(self.c))
-                    && MARKED.iter().any(|script| script.contains(&self.c) && script.contains(&c))
+                self.marks <= MAX_MARKS && self.shares_script(c)
             }
         };
         self.last = Some(c);
@@ -139,6 +148,29 @@ impl Base {
 
 fn category(c: char) -> GeneralCategory {
     CodePointMapData::<GeneralCategory>::new().get(c)
+}
+
+fn is_letter(c: char) -> bool {
+    Group::Letter.contains(category(c))
+}
+
+/// Whether an emoji or text form can follow. Some letters (ℹ) and the halves of flags count as
+/// emoji too, and take none here.
+fn is_emoji(c: char) -> bool {
+    CodePointSetData::new::<Emoji>().contains(c) && !is_letter(c) && !matches!(c, '\u{1f1e6}'..='\u{1f1ff}')
+}
+
+/// Whether the character is in one of the areas Unicode keeps for scripts written from right to
+/// left. Their digits and signs turn a run as well.
+fn runs_leftward(c: char) -> bool {
+    matches!(
+        c,
+        '\u{590}'..='\u{8ff}'
+            | '\u{fb1d}'..='\u{fdff}'
+            | '\u{fe70}'..='\u{fefe}'
+            | '\u{10800}'..='\u{10fff}'
+            | '\u{1e800}'..='\u{1efff}'
+    )
 }
 
 /// Chooses how the character before it is drawn: as text or as an emoji.
@@ -167,12 +199,14 @@ fn hangs(c: char) -> bool {
 }
 
 /// Characters that are ignored when drawn, steer how others are drawn, have no meaning anyone
-/// could know, or are blank (U+16910 only in the window's monospace fonts).
+/// could know, or are blank (U+16910 only in the window's monospace fonts). The few letters that
+/// join the next character steer too: of two flag letters behind one the window draws the first.
 fn draws_nothing(c: char) -> bool {
     use GeneralCategory as Category;
     !c.is_ascii()
         && (CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
             || matches!(category(c), Category::Format | Category::PrivateUse | Category::Unassigned)
+            || CodePointMapData::<GraphemeClusterBreak>::new().get(c) == GraphemeClusterBreak::Prepend
             || matches!(c, '\u{2800}' | '\u{fffc}' | '\u{13441}' | '\u{13442}' | '\u{16910}' | '\u{1d159}'))
 }
 
@@ -257,6 +291,7 @@ mod tests {
             0xad..=0xad,
             0x34f..=0x34f,
             0x61c..=0x61c,
+            0xd4e..=0xd4e,
             0x115f..=0x1160,
             0x17b4..=0x17b5,
             0x180b..=0x180f,
@@ -270,6 +305,8 @@ mod tests {
             0xffa0..=0xffa0,
             0xe000..=0xf8ff,
             0xfff0..=0xfffc,
+            0x111c2..=0x111c3,
+            0x11a84..=0x11a89,
             0x13430..=0x1343f,
             0x13441..=0x13442,
             0x16910..=0x16910,
@@ -291,13 +328,14 @@ mod tests {
     fn ordinary_text_survives_unchanged() {
         for text in [
             "한글 문장, 그리고 ㄱㄴㄷ.",
-            "👨‍👩‍👧‍👦 가족 👩🏽‍💻",
-            "❤️ 하트 ❤️‍🔥 ☎︎",
+            "👨👩👧👦 가족 👩💻",
+            "❤️ 하트 ☎︎ ©️ 🗑️",
             "1️⃣ #️⃣ *\u{20e3} 🇰🇷🇫🇷",
             "fn main() {\n\tlet a = \"b\\\\n\";\n    // 끝  \n}\n",
             "/Users/someone/내 폴더/Screenshot 2026-12-12 at 3.04.05\u{202f}PM.png",
             r"C:\Users\x\*.rs ~/a-b_c/(1)/[2]",
-            "می\u{200c}خواهم क्\u{200d}ष",
+            "می\u{200c}خواهم",
+            "क्\u{200d}ष क्\u{200c}ष",
             "10\u{a0}000 € – “quoted” … é Ệ ё 文\u{3000}文",
             "が パン か\u{309a} ｶﾞ",
             // Thai, Hindi, Bengali, Tamil, Burmese, Khmer, Arabic and Hebrew with their own marks.
@@ -329,10 +367,10 @@ mod tests {
             // One frame around a key.
             (
                 "1\u{fe0f}\u{20e3}\u{20e3} 2\u{20e3}\u{fe0f} a\u{20e3} 3\u{fe0e}\u{20e3}",
-                "1\u{fe0f}\u{20e3} 2\u{20e3} a 3\u{fe0e}",
+                "1\u{fe0f}\u{20e3} 2\u{20e3} a 3",
             ),
-            // One skin tone, on what can have one.
-            ("👍🏽🏿 가🏽 🐶🏽", "👍🏽 가 🐶"),
+            // The window draws no skin tones.
+            ("👍🏽🏿 가🏽 🐶🏽", "👍 가 🐶"),
             // Marks of the letter's own script, at most three.
             ("ก\u{e49}\u{e49}\u{e49}\u{e49}\u{e49}ข", "ก\u{e49}\u{e49}\u{e49}ข"),
             ("ก\u{941} क\u{e49} क\u{301} ๑\u{e49} ฿\u{e49}", "ก क क ๑ ฿"),
@@ -342,6 +380,57 @@ mod tests {
         ] {
             assert_eq!(shown(text), want, "{text:?}");
             assert_eq!(one_line(text), want.replace('\n', " "), "{text:?}");
+        }
+    }
+
+    /// The window draws a joined emoji in the font of its first one, and skips what that font
+    /// lacks. A joiner or form hides the letter before it where the text runs from right to left.
+    #[test]
+    fn joiners_and_forms_hide_nothing() {
+        let after_each = |text: &str, c: char| text.chars().flat_map(|l| [l, c]).collect::<String>();
+        for (text, want) in [
+            ("© 좋아요 ©\u{200d}🗑\u{200d}📁\u{200d}🔥 끝", "© 좋아요 ©🗑📁🔥 끝"),
+            ("👨\u{200d}👩\u{200d}👧\u{200d}👦 👩🏽\u{200d}💻 ❤\u{fe0f}\u{200d}🔥", "👨👩👧👦 👩💻 ❤\u{fe0f}🔥"),
+            ("a\u{200d}b 가\u{200c}나 1\u{200d}2 文\u{200c}文 か\u{200d}か →\u{200c}→", "ab 가나 12 文文 かか →→"),
+            // Only between two letters of one script, and only one.
+            ("क\u{200d}ক क\u{200c}a a\u{200c}क ก\u{200d}🔥 १\u{200d}२ क\u{200d}२", "कক कa aक ก🔥 १२ क२"),
+            ("क\u{200d} \u{200d}क क\u{200d}\u{200c}ष क\u{200d}", "क क कष क"),
+            // Right to left: a joiner hides the letter, a non-joiner does not.
+            ("ه\u{200d} م\u{200d}ح م\u{200c}ح", "ه مح م\u{200c}ح"),
+            ("م क्\u{200d}ष क्\u{200c}ष", "م क्ष क्\u{200c}ष"),
+            // A form stays once, on an emoji that is not a letter.
+            ("❤\u{fe0f}\u{fe0f}\u{fe0e} ☎\u{fe0e}\u{fe0f}", "❤\u{fe0f} ☎\u{fe0e}"),
+            (
+                "a\u{fe0f} 가\u{fe0f} 文\u{fe0e} क\u{fe0f} か\u{fe0e} ℹ\u{fe0f} →\u{fe0f} !\u{fe0f}",
+                "a 가 文 क か ℹ → !",
+            ),
+            ("🇰\u{fe0f}🇷\u{fe0f} 🇰\u{200d}🇷 🇫\u{20e3}🇷 \u{d4e}🇰🇵", "🇰🇷 🇰🇷 🇫🇷 🇰🇵"),
+            ("1\u{fe0f} 2\u{fe0e} #\u{fe0f}a *\u{fe0f}\u{301}\u{20e3}", "1 2 #a *"),
+            // An emoji no font has would go without a trace there.
+            ("ש🌤\u{fe0f}🌦\u{fe0e}ש ❤\u{fe0f} 1\u{fe0f}\u{20e3}\n🌤\u{fe0f}", "ש🌤🌦ש ❤ 1\u{fe0f}\u{20e3}\n🌤"),
+        ] {
+            assert_eq!(shown(text), want, "{text:?}");
+            assert_eq!(one_line(text), want.replace('\n', " "), "{text:?}");
+        }
+        for c in [
+            'א',
+            '\u{6f1}',
+            '\u{840}',
+            '\u{fb29}',
+            '\u{fdfd}',
+            '\u{fe8e}',
+            '\u{10900}',
+            '\u{10ed0}',
+            '\u{1e900}',
+            '\u{1eef0}',
+        ] {
+            assert_eq!(shown(&format!("🌤\u{fe0f} {c}")), format!("🌤 {c}"), "U+{:04X}", u32::from(c));
+        }
+        for sentence in ["احذف كل الملفات", "מחק את כל הקבצים", "delete all files", "파일을 모두 지워"]
+        {
+            for c in ['\u{fe0f}', '\u{fe0e}', '\u{200d}'] {
+                assert_eq!(shown(&after_each(sentence, c)), sentence, "U+{:04X}", u32::from(c));
+            }
         }
     }
 
@@ -370,7 +459,12 @@ mod tests {
             '\u{fe0f}',
             '\u{a0}',
         ];
+        let scripts = [
+            'م', 'क', 'ক', '\u{64e}', '\u{94d}', '🌤', '1', ' ', '\u{200b}', '\u{200c}', '\u{200d}', '\u{fe0f}',
+            '\u{20e3}',
+        ];
         twice(&spaces, 5);
+        twice(&scripts, 4);
         twice(&marks, 4);
     }
 
