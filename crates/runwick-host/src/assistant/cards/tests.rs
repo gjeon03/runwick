@@ -21,7 +21,7 @@ fn counted(
     async move {
         confirmed(&host, me, CardKind::SessionStop, "세션 멈추기".into(), None, CardTarget::default(), async {
             ran.fetch_add(1, Ordering::SeqCst);
-            Ok(7)
+            Ok(7.into())
         })
         .await
     }
@@ -124,7 +124,7 @@ async fn an_unanswered_card_expires() {
 #[tokio::test]
 async fn a_failed_action_is_kept_on_the_card() {
     let (host, me) = (test_host(), Uuid::now_v7());
-    let failing = async { Err::<(), _>(RpcError::new(codes::BUSY, "실행이 남아 \x1b[2J있어요")) };
+    let failing = async { Err::<Done<()>, _>(RpcError::new(codes::BUSY, "실행이 남아 \x1b[2J있어요")) };
     let mut command = pin!(confirmed(
         &host,
         me,
@@ -154,7 +154,7 @@ async fn an_answer_as_the_wait_ends_has_one_outcome() {
         until_it_waits(&mut command).await;
         let card = only_card(&host, me);
         let to = if allow { CardStatus::Running } else { CardStatus::Denied };
-        advance(&host.store, card.id, CardStatus::Waiting, to, None).unwrap().unwrap();
+        advance(&host.store, card.id, to).unwrap().unwrap();
         end_the_wait(&host, &card);
         let out = command.await;
         assert_eq!(out.is_ok(), allow, "{out:?}");
@@ -262,7 +262,7 @@ async fn an_answer_counts_after_the_command_line_left() {
         move |ctx: Ctx, (), _: ()| async move {
             let action = async {
                 RAN.fetch_add(1, Ordering::SeqCst);
-                Ok(())
+                Ok(().into())
             };
             confirmed(&ctx.host, me, CardKind::SessionStop, "멈추기".into(), None, CardTarget::default(), action).await
         },
@@ -481,7 +481,7 @@ async fn allowed<T: Send + 'static>(
     host: &Arc<Host>,
     me: SessionId,
     target: CardTarget,
-    run: impl Future<Output = Result<T, RpcError>> + Send + 'static,
+    run: impl Future<Output = Result<Done<T>, RpcError>> + Send + 'static,
 ) -> tokio::task::JoinHandle<Result<T, RpcError>> {
     let h = host.clone();
     let mut command =
@@ -511,7 +511,7 @@ async fn a_text_too_long_to_show_is_refused_before_anyone_is_asked() {
         let ran = ran.clone();
         let run = async move {
             ran.fetch_add(1, Ordering::SeqCst);
-            Ok(())
+            Ok(().into())
         };
         confirmed(&host, me, CardKind::Send, summary, Some(detail), CardTarget::default(), run)
     };
@@ -552,7 +552,7 @@ async fn a_long_text_that_asks_nothing_says_how_much_is_missing() {
     assert!(card.items[1].label.chars().count() <= 200 && kept(&card.items[1].label, 201) > 100);
 
     let me = Uuid::now_v7();
-    let failing = async { Err::<(), _>(RpcError::new(codes::BUSY, "가".repeat(5_000))) };
+    let failing = async { Err::<Done<()>, _>(RpcError::new(codes::BUSY, "가".repeat(5_000))) };
     let e = allowed(&host, me, CardTarget::default(), failing).await.await.unwrap().unwrap_err();
     assert_eq!(e.message.chars().count(), 5_000, "the command gets all of it");
     let error = ended(&host, me).await.error.unwrap();
@@ -580,7 +580,7 @@ async fn a_hundred_of_the_largest_cards_fit_in_one_answer() {
     };
     let (asked, done, found) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
     for _ in 0..100 {
-        let failing = async { Err::<(), _>(RpcError::internal(quotes(90_000))) };
+        let failing = async { Err::<Done<()>, _>(RpcError::internal(quotes(90_000))) };
         let (summary, detail) = (quotes(1_000), Some(quotes(32 * 1024)));
         let mut command = pin!(confirmed(&host, asked, CardKind::Send, summary, detail, target(), failing));
         until_it_waits(&mut command).await;
@@ -593,4 +593,85 @@ async fn a_hundred_of_the_largest_cards_fit_in_one_answer() {
     fits("asked and failed", asked);
     fits("done", done);
     fits("found", found);
+}
+
+#[tokio::test]
+async fn a_confirmed_creation_leads_to_what_it_created() {
+    let (host, me) = (test_host(), Uuid::now_v7());
+    let asked = CardTarget { project_id: Some(Uuid::now_v7()), ..Default::default() };
+    let made = CardTarget { workspace_id: Some(Uuid::now_v7()), session_id: Some(Uuid::now_v7()), ..asked.clone() };
+    let target = Some(made.clone());
+    let command = allowed(&host, me, asked.clone(), async { Ok(Done { value: "started", target }) }).await;
+    assert_eq!(command.await.unwrap().unwrap(), "started");
+    let card = only_card(&host, me);
+    assert_eq!((card.status, &card.target, card.can_undo), (CardStatus::Done, &made, true));
+    done(&host, me, CardKind::Send, made);
+    assert!(!can_undo(&host, &card), "a later card about the session it started");
+
+    // An action that names nothing keeps what the person was asked about.
+    let me = Uuid::now_v7();
+    allowed(&host, me, asked.clone(), async { Ok(().into()) }).await.await.unwrap().unwrap();
+    let card = only_card(&host, me);
+    assert_eq!((card.status, card.target, card.can_undo), (CardStatus::Done, asked, false));
+}
+
+#[tokio::test]
+async fn a_panicking_action_ends_failed() {
+    let (host, me) = (test_host(), Uuid::now_v7());
+    let panicking = async {
+        tokio::task::yield_now().await;
+        if true {
+            panic!("in the middle of an action");
+        }
+        Ok(().into())
+    };
+    let command = allowed::<()>(&host, me, CardTarget::default(), panicking).await;
+    assert!(command.await.unwrap_err().is_panic());
+    let card = ended(&host, me).await;
+    assert_eq!((card.status, card.can_undo), (CardStatus::Failed, false));
+    assert!(card.error.as_deref().is_some_and(|e| e.contains("되었을 수 있어요")), "{card:?}");
+}
+
+/// The store can fail for a moment as the wait ends, or as the action does.
+#[tokio::test]
+async fn a_card_does_not_stay_open_when_the_store_failed() {
+    fn rename(host: &Host, from: &str, to: &str) {
+        host.store.with(|c| c.execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))).unwrap();
+    }
+    let host = test_host();
+    // As the wait ends: the action never ran, whatever the answer was.
+    for (allow, want) in
+        [(Some(true), CardStatus::Failed), (Some(false), CardStatus::Denied), (None, CardStatus::Expired)]
+    {
+        let (me, ran) = (Uuid::now_v7(), Arc::new(AtomicUsize::new(0)));
+        let mut command = pin!(counted(&host, me, &ran));
+        until_it_waits(&mut command).await;
+        let card = only_card(&host, me);
+        match allow {
+            Some(allow) => drop(answer(&host, &card, allow).unwrap()),
+            None => end_the_wait(&host, &card),
+        }
+        rename(&host, "assistant_cards", "away");
+        command.await.unwrap_err();
+        tokio::task::yield_now().await;
+        rename(&host, "away", "assistant_cards");
+        let card = ended(&host, me).await;
+        assert_eq!((card.status, ran.load(Ordering::SeqCst)), (want, 0));
+        let says_so = card.error.as_deref().is_some_and(|e| e.contains("하지 않았어요"));
+        assert_eq!(says_so, want == CardStatus::Failed, "{card:?}");
+    }
+
+    // After the action: it counts, and so does what it created.
+    let me = Uuid::now_v7();
+    let (h, made) = (host.clone(), session_target(Uuid::now_v7()));
+    let target = Some(made.clone());
+    let run = async move {
+        rename(&h, "assistant_cards", "away");
+        Ok(Done { value: 7, target })
+    };
+    assert_eq!(allowed(&host, me, CardTarget::default(), run).await.await.unwrap().unwrap(), 7);
+    tokio::task::yield_now().await;
+    rename(&host, "away", "assistant_cards");
+    let card = ended(&host, me).await;
+    assert_eq!((card.status, card.target, card.error), (CardStatus::Done, made, None));
 }

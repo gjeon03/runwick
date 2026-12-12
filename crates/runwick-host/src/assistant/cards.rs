@@ -10,6 +10,8 @@
 //!   an action runs only after the stored status went from waiting to running;
 //! - a card shows the whole text it asks about, without characters that could disguise it
 //!   (`text`). What is too long to show is not asked.
+//!
+//! Once allowed, a card always ends: done, or failed with what is known of its action.
 
 use crate::collab;
 use crate::host::Host;
@@ -44,6 +46,8 @@ pub const UNDO_WINDOW: Duration = Duration::from_secs(600);
 
 const MAX_LISTED: u32 = 100;
 const MAX_ITEMS: usize = 20;
+/// How long to wait before saving again how an action ended, when the store refused it.
+const SAVE_AGAIN: Duration = Duration::from_secs(1);
 
 /// The text columns come last: looking for later cards then never reads them.
 pub(super) const MIGRATION: &str = "CREATE TABLE assistant_cards (
@@ -116,6 +120,46 @@ impl Drop for Waiter<'_> {
     }
 }
 
+/// What an allowed action returns.
+pub struct Done<T> {
+    pub value: T,
+    /// Where its card leads from now on, for an action that created that place. `None` keeps the
+    /// target the person was asked with.
+    pub target: Option<CardTarget>,
+}
+
+impl<T> From<T> for Done<T> {
+    fn from(value: T) -> Self {
+        Self { value, target: None }
+    }
+}
+
+/// How an allowed card ends.
+struct End {
+    status: CardStatus,
+    error: Option<String>,
+    /// Replaces the card's target.
+    target: Option<CardTarget>,
+}
+
+impl End {
+    fn failed(error: &str) -> Self {
+        Self { status: CardStatus::Failed, error: Some(error.into()), target: None }
+    }
+}
+
+/// Closes the card of an action that stops without a result: it panicked, or the host drops it.
+struct Unfinished<'a> {
+    host: &'a Arc<Host>,
+    card: Uuid,
+}
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        end_later(self.host.clone(), self.card, End::failed("하다가 멈췄어요. 일부는 되었을 수 있어요"));
+    }
+}
+
 /// Leave a card for something the assistant just did. A text too long for a card is shortened
 /// there, and says so.
 pub fn record(
@@ -147,7 +191,7 @@ pub async fn confirmed<T>(
     summary: String,
     detail: Option<String>,
     target: CardTarget,
-    run: impl Future<Output = Result<T, RpcError>> + Send,
+    run: impl Future<Output = Result<Done<T>, RpcError>> + Send,
 ) -> Result<T, RpcError> {
     let pending = &host.assistant.cards;
     let card = new_card(me, kind, CardStatus::Waiting, summary, detail, target, Vec::new());
@@ -161,7 +205,10 @@ pub async fn confirmed<T>(
     let id = add(host, card)?.id;
     let _ = tokio::time::timeout(pending.wait(), &mut waiter.told).await;
     // Told or not: the wait may have ended at the very moment the person answered.
-    let status = end_wait(&host.store, id)?;
+    let status = end_wait(&host.store, id).inspect_err(|_| {
+        // Allowed or not, it is not done now.
+        end_later(host.clone(), id, End::failed("답을 확인하지 못해 하지 않았어요"));
+    })?;
     drop(waiter);
     match status {
         CardStatus::Running => {}
@@ -171,17 +218,35 @@ pub async fn confirmed<T>(
             return Err(declined("5분 안에 답이 없어 하지 않았어요 / no answer within 5 minutes"));
         }
     }
+    let unfinished = Unfinished { host, card: id };
     let out = run.await;
-    let (to, error) = match &out {
-        Ok(_) => (CardStatus::Done, None),
-        Err(e) => (CardStatus::Failed, Some(e.message.as_str())),
+    std::mem::forget(unfinished);
+    let end = match &out {
+        Ok(done) => End { status: CardStatus::Done, error: None, target: done.target.clone() },
+        Err(e) => End::failed(&e.message),
     };
     // The action happened either way, so its own result is what the command gets.
-    if let Err(e) = advance(&host.store, id, CardStatus::Running, to, error) {
-        tracing::warn!(card = %id, "assistant: cannot save how an action ended: {}", e.message);
+    if save_end(host, id, &end).is_err() {
+        end_later(host.clone(), id, end);
     }
-    changed(host);
-    out
+    out.map(|done| done.value)
+}
+
+/// Save how a card ended in a task of its own, again and again while the store refuses. Not where
+/// the action stopped: that may be a panic, and a second one there would end the host.
+fn end_later(host: Arc<Host>, id: Uuid, end: End) {
+    // Without a runtime the host is stopping; `settle_at_start` closes the card then.
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+    runtime.spawn(async move {
+        let mut told = false;
+        // The wait is over too, when it is the end of the wait that could not be saved.
+        while let Err(e) = end_wait(&host.store, id).and_then(|_| save_end(&host, id, &end)) {
+            if !std::mem::replace(&mut told, true) {
+                tracing::warn!(card = %id, "assistant: cannot save how an action ended, trying again: {}", e.message);
+            }
+            tokio::time::sleep(SAVE_AGAIN).await;
+        }
+    });
 }
 
 /// The person's answer (windows only). It counts once, and only while the command still waits.
@@ -194,7 +259,7 @@ pub fn decide(host: &Host, p: Decide) -> Result<Card, RpcError> {
         (true, true) => CardStatus::Running,
         (true, false) => CardStatus::Denied,
     };
-    let moved = advance(&host.store, p.card_id, CardStatus::Waiting, to, None)?;
+    let moved = advance(&host.store, p.card_id, to)?;
     if moved.is_some() {
         if let Some(command) = pending.waiting().remove(&p.card_id) {
             let _ = command.send(());
@@ -372,22 +437,14 @@ fn add(host: &Host, card: Card) -> Result<Card, RpcError> {
     get(&host.store, card.id)
 }
 
-/// Move a card on from status `from`, in one step. `None` when it is not (or no longer) there.
-fn advance(
-    store: &Store,
-    id: Uuid,
-    from: CardStatus,
-    to: CardStatus,
-    error: Option<&str>,
-) -> Result<Option<Card>, RpcError> {
-    let error = error.map(|e| shorten(one_line(e), MAX_LINE, one));
+/// Move a waiting card on, in one step. `None` when it does not wait (any more).
+fn advance(store: &Store, id: Uuid, to: CardStatus) -> Result<Option<Card>, RpcError> {
     let answered = matches!(to, CardStatus::Running | CardStatus::Denied).then(|| ts_to_sql(&runwick_core::now()));
     store
         .tx(|tx| {
             let moved = tx.execute(
-                "UPDATE assistant_cards SET status = ?3, error = ?4, decided_at = COALESCE(?5, decided_at)
-                 WHERE id = ?1 AND status = ?2",
-                params![id, name(from), name(to), error, answered],
+                "UPDATE assistant_cards SET status = ?3, decided_at = ?4 WHERE id = ?1 AND status = ?2",
+                params![id, name(CardStatus::Waiting), name(to), answered],
             )?;
             if moved == 1 { find(tx, id) } else { Ok(None) }
         })
@@ -405,6 +462,35 @@ fn end_wait(store: &Store, id: Uuid) -> Result<CardStatus, RpcError> {
             tx.query_row("SELECT status FROM assistant_cards WHERE id = ?1", [id], |r| named(r, 0))
         })
         .map_err(db_err)
+}
+
+/// Store how a running card ended. Nothing happens to one that does not run.
+fn save_end(host: &Host, id: Uuid, end: &End) -> Result<(), RpcError> {
+    let error = end.error.as_deref().map(|e| shorten(one_line(e), MAX_LINE, one));
+    let to = end.target.clone().unwrap_or_default();
+    host.store
+        .with(|c| {
+            c.execute(
+                "UPDATE assistant_cards SET status = ?3, error = ?4,
+                    project_id = iif(?5, ?6, project_id), workspace_id = iif(?5, ?7, workspace_id),
+                    session_id = iif(?5, ?8, session_id), note_id = iif(?5, ?9, note_id)
+                 WHERE id = ?1 AND status = ?2",
+                params![
+                    id,
+                    name(CardStatus::Running),
+                    name(end.status),
+                    error,
+                    end.target.is_some(),
+                    to.project_id,
+                    to.workspace_id,
+                    to.session_id,
+                    to.note_id,
+                ],
+            )
+        })
+        .map_err(db_err)?;
+    changed(host);
+    Ok(())
 }
 
 fn get(store: &Store, id: Uuid) -> Result<Card, RpcError> {

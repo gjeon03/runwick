@@ -815,7 +815,7 @@ async fn ask(t: &T, me: SessionId) -> (tokio::task::JoinHandle<Result<&'static s
     let host = t.host.clone();
     let command = tokio::spawn(async move {
         let (what, target) = ("세션 멈추기 · 대표".to_string(), CardTarget::default());
-        cards::confirmed(&host, me, CardKind::SessionStop, what, None, target, async { Ok("stopped") }).await
+        cards::confirmed(&host, me, CardKind::SessionStop, what, None, target, async { Ok("stopped".into()) }).await
     });
     for _ in 0..100 {
         if let Some(card) = t.call::<AssistantCards>(ById { id: me }).await.unwrap().pop() {
