@@ -208,8 +208,11 @@ async fn a_stored_screen_summary_is_kept_from_the_assistant() {
         out.push(serde_json::to_string(&t.call::<CollabWait>(wait).await.unwrap()).unwrap());
         out
     };
-    // A session that is not the assistant.
+    // Nobody the host knows, about the work of a session that is not the assistant.
     t.ctx.client.interactive.store(false, std::sync::atomic::Ordering::Relaxed);
+    let list = serde_json::to_string(&t.call::<CollabList>(RequestQuery::default()).await.unwrap()).unwrap();
+    assert!(!list.contains("SCREEN-WORDS") && list.contains("not in the record"), "{list}");
+    // That session itself.
     t.ctx.client.set_session(t.session);
     for json in all().await {
         assert!(json.contains("SCREEN-WORDS"), "{json}");

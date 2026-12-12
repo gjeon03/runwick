@@ -2817,9 +2817,10 @@ async fn a_workers_screen_is_kept_from_the_assistant() {
     for r in [&mine, &theirs] {
         t.until(r.id, "its end", |r| r.status == ReqStatus::Done).await;
     }
-    // The assistant's work, whoever asks outside the window (a process it detached is nobody the
-    // host knows), and everybody's work when the assistant asks.
-    for (caller, r) in [(Some(me), &mine), (None, &mine), (Some(persons), &mine), (Some(me), &theirs)] {
+    // The assistant's work, whoever asks outside the window, and everybody's work when the
+    // assistant asks or a caller the host does not know, which may be a process it detached.
+    for (caller, r) in [(Some(me), &mine), (Some(persons), &mine), (Some(me), &theirs), (None, &mine), (None, &theirs)]
+    {
         let waited = t.call_as::<CollabWait>(caller, WaitFor { id: r.id, timeout_secs: 30 }).await.unwrap();
         let got = t.call_as::<CollabGet>(caller, ById { id: r.worker_id }).await.unwrap();
         let q = RequestQuery { worker_id: Some(r.worker_id), ..Default::default() };

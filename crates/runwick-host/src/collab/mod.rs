@@ -61,8 +61,8 @@ pub fn register(r: &mut Router) {
         delegate_as(&ctx.host, identity::caller(&ctx.host, &ctx.client), p).await
     });
     // Requests and answers leave for anybody but the window only through `without_screen` and
-    // `known_answer`, which keep a worker's screen from the assistant. (`delegate` and `retry`,
-    // which also return requests, are closed to it.)
+    // `known_answer`, which keep a worker's screen from the assistant and from callers nobody
+    // knows. (`delegate` and `retry`, which also return requests, are closed to both.)
     r.add::<CollabSend, _, _>(|ctx: Ctx, p: SendTo| async move {
         let caller = identity::caller(&ctx.host, &ctx.client);
         without_screen(&ctx.host, caller, send(&ctx.host, caller, p)?)
@@ -226,17 +226,19 @@ const NOT_IN_THE_RECORD: &str = "답이 대화 기록에 없어요. 사람은 Ru
 
 /// Whether lines of the worker's screen are kept from `caller`. A screen shows more than answers
 /// (permission questions, secrets a command printed), and the assistant can act on every project:
-/// it gets records and reports only. So does everybody outside the window who asks about its work,
-/// since a process the assistant detached from its terminal is nobody the host knows.
+/// it gets records and reports only, and so does any other session that asks about its work. A
+/// caller the host does not know never gets a screen, whoever the work belongs to: it may be a
+/// process the assistant detached from its terminal.
 fn keeps_the_screen(host: &Host, caller: Caller, r: &Request) -> Result<bool, RpcError> {
-    if caller == Caller::Window {
-        return Ok(false);
+    match caller {
+        Caller::Window => Ok(false),
+        Caller::Unverified => Ok(true),
+        Caller::Session(_) => Ok(is_the_assistant(host, caller)?
+            || r.parent_id.is_some_and(|parent| {
+                crate::sessions::session_record(&host.store, parent)
+                    .is_ok_and(|s| crate::assistant::is_assistant(&host.store, &s))
+            })),
     }
-    Ok(is_the_assistant(host, caller)?
-        || r.parent_id.is_some_and(|parent| {
-            crate::sessions::session_record(&host.store, parent)
-                .is_ok_and(|s| crate::assistant::is_assistant(&host.store, &s))
-        }))
 }
 
 /// An answer as `caller` may see it.
