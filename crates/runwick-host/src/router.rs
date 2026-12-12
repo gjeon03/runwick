@@ -17,12 +17,16 @@ pub struct Router {
 }
 
 impl Router {
+    /// Register a method anyone [`Self::dispatch`] lets through may call. Not for a `ctl` method:
+    /// those reach every project, so registering one without the assistant's gate is a
+    /// programming error.
     pub fn add<M, F, Fut>(&mut self, f: F)
     where
         M: Method,
         F: Fn(Ctx, M::Params) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<M::Output, RpcError>> + Send + 'static,
     {
+        assert!(!M::NAME.starts_with("ctl."), "{} must be registered through assistant::gate::add", M::NAME);
         self.add_guarded::<M, _, _, _, _>(|_: &Ctx| Ok(()), move |ctx, (), params| f(ctx, params));
     }
 
@@ -201,6 +205,12 @@ mod window_tests {
             assert!(!allowed_without_window(m), "{m}");
             assert!(r.has(m), "window-only method does not exist: {m}");
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "ctl.where must be registered through assistant::gate::add")]
+    fn a_ctl_method_cannot_be_registered_without_the_gate() {
+        Router::default().add::<CtlWhere, _, _>(|_: Ctx, _: ()| async move { Err(RpcError::internal("never called")) });
     }
 
     #[tokio::test]

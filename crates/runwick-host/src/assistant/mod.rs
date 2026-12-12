@@ -18,10 +18,10 @@ use runwick_core::api::assistant::{
     AssistantFocus, AssistantGet, AssistantStart, AssistantState, Focus, StartAssistant,
 };
 use runwick_core::api::projects::{Project, Workspace};
-use runwick_core::api::sessions::{Session, SessionInfo, SessionQuery, StartSession};
+use runwick_core::api::sessions::{Session, SessionId, SessionInfo, StartSession};
 use runwick_core::paths;
 use runwick_core::rpc::{RpcError, topic};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -32,6 +32,8 @@ pub const MIGRATIONS: &[Migration] = &[
         "assistant_2_ownership",
         "CREATE TABLE assistant_owned (session_id BLOB PRIMARY KEY, assistant_id BLOB NOT NULL);",
     ),
+    // Which sessions are the assistant. Local to this computer: never synced, see `is_assistant`.
+    ("assistant_3_sessions", "CREATE TABLE assistant_sessions (session_id BLOB PRIMARY KEY);"),
 ];
 
 pub const ASSISTANT_NAME: &str = "Runwick 비서";
@@ -72,18 +74,29 @@ pub fn register(r: &mut Router) {
     ctl::register(r);
 }
 
-/// An assistant session lives in an assistant project and has no parent: a worker the
-/// assistant delegated into its own folder is an ordinary session.
+/// Whether this host started the session as the assistant, which is what lets it operate
+/// Runwick (`gate`). Where a session runs says nothing: a project's kind can come from the sync
+/// repository, and workers and other sessions run in the assistant's folder too. A record that
+/// cannot be read means no.
 pub fn is_assistant(store: &Store, session: &Session) -> bool {
     session.parent_id.is_none()
         && store
             .with(|c| {
-                c.query_row("SELECT kind FROM projects WHERE id = ?1", [session.project_id], |r| r.get::<_, String>(0))
-                    .optional()
+                c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM assistant_sessions WHERE session_id = ?1)",
+                    [session.id],
+                    |r| r.get(0),
+                )
             })
-            .ok()
-            .flatten()
-            .is_some_and(|kind| kind == "assistant")
+            .unwrap_or(false)
+}
+
+/// Make a new session the assistant, inside the transaction that records it. Only
+/// `sessions::record::insert` calls this, for `start` below and for the hand-off of a
+/// conversation that is the assistant itself.
+pub(crate) fn mark(tx: &Connection, session: SessionId) -> rusqlite::Result<()> {
+    tx.execute("INSERT INTO assistant_sessions (session_id) VALUES (?1)", [session])?;
+    Ok(())
 }
 
 /// This computer's assistant project and workspace, if `ensure` has created them. Never creates.
@@ -107,19 +120,24 @@ fn own_ids(store: &Store) -> Result<Option<(Uuid, Uuid)>, RpcError> {
 
 fn state(host: &Arc<Host>) -> Result<AssistantState, RpcError> {
     let own = own_ids(&host.store)?;
-    let projects: Vec<Uuid> = host
+    // Another computer's sessions are only records here, so its project's kind is enough to list
+    // them; it never makes one the assistant.
+    let ids: Vec<SessionId> = host
         .store
-        .with(|c| c.prepare("SELECT id FROM projects WHERE kind = 'assistant'")?.query_map([], |r| r.get(0))?.collect())
+        .with(|c| {
+            c.prepare(
+                "SELECT s.id FROM sessions s JOIN projects p ON p.id = s.project_id
+                 WHERE s.archived = 0 AND s.parent_id IS NULL
+                   AND (s.id IN (SELECT session_id FROM assistant_sessions)
+                        OR (p.kind = 'assistant' AND s.origin_device IS NOT NULL))",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect()
+        })
         .map_err(db_err)?;
-    let mut conversations = Vec::new();
-    for project_id in projects {
-        let q = SessionQuery { project_id: Some(project_id), include_hidden: true, ..Default::default() };
-        conversations.extend(
-            sessions::session_infos(host, &q)?
-                .into_iter()
-                .filter(|i| i.session.parent_id.is_none() && i.session.tool.is_agent()),
-        );
-    }
+    let mut conversations =
+        ids.into_iter().map(|id| sessions::session_info(host, id)).collect::<Result<Vec<_>, _>>()?;
+    conversations.retain(|i| i.session.tool.is_agent());
     conversations.sort_by_key(|i| std::cmp::Reverse((i.session.created_at, i.session.id)));
     Ok(AssistantState { project_id: own.map(|o| o.0), workspace_id: own.map(|o| o.1), conversations })
 }
@@ -132,12 +150,12 @@ async fn start(host: &Arc<Host>, p: StartAssistant) -> Result<SessionInfo, RpcEr
     if let Some(from) = p.inherit_from {
         let old = sessions::session_record(&host.store, from)
             .map_err(|_| RpcError::invalid("이어받을 대화를 찾을 수 없어요"))?;
-        if !is_assistant(&host.store, &old) || old.origin_device.is_some() {
+        if !is_assistant(&host.store, &old) {
             return Err(RpcError::invalid("이어받을 대화가 이 컴퓨터의 비서 대화가 아니에요"));
         }
     }
     let (_, workspace) = ensure(host)?;
-    let info = sessions::start_session(
+    let info = sessions::start_session_from(
         host.clone(),
         StartSession {
             workspace_id: workspace.id,
@@ -149,6 +167,7 @@ async fn start(host: &Arc<Host>, p: StartAssistant) -> Result<SessionInfo, RpcEr
             cols: p.cols,
             rows: p.rows,
         },
+        sessions::Origin { assistant: true, ..Default::default() },
     )
     .await?;
     // A conversation whose CLI did not start gets nothing: the old one keeps its work.
@@ -444,6 +463,23 @@ mod tests {
         assert_eq!(ws2.id, ws.id);
         assert!(!ws2.archived);
         assert_eq!(ws2.project_id, a.id);
+    }
+
+    #[test]
+    fn a_session_with_a_parent_is_never_the_assistant() {
+        let store = Store::open_in_memory().unwrap();
+        let mut s: Session = serde_json::from_value(serde_json::json!({
+            "id": Uuid::now_v7(), "project_id": Uuid::nil(), "workspace_id": Uuid::nil(), "title": "s",
+            "title_user_set": false, "tool": "claude", "provider_conv_id": null, "parent_id": null, "role": null,
+            "cwd": "/", "created_at": "2026-01-01T00:00:00Z", "last_active_at": null, "ended_at": null,
+            "exit_code": null, "hidden": false, "archived": false, "env_version": 0
+        }))
+        .unwrap();
+        assert!(!is_assistant(&store, &s), "not marked");
+        store.tx(|tx| mark(tx, s.id)).unwrap();
+        assert!(is_assistant(&store, &s));
+        s.parent_id = Some(Uuid::now_v7());
+        assert!(!is_assistant(&store, &s));
     }
 
     mod take_over_tests {

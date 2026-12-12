@@ -5,7 +5,7 @@
 use runwick_core::api::assistant::*;
 use runwick_core::api::collab::*;
 use runwick_core::api::ctl::*;
-use runwick_core::api::projects::{ById, Project, ProjectUpdate, ProjectsUpdate, Workspace};
+use runwick_core::api::projects::{ById, Project, ProjectKind, ProjectUpdate, ProjectsUpdate, Workspace};
 use runwick_core::api::sessions::*;
 use runwick_core::rpc::{Message, Method, RpcError, codes};
 use runwick_core::wire::Frame;
@@ -310,6 +310,97 @@ async fn the_takeover_waits_for_the_delivery_lock() {
     assert_eq!(request(&t, open.request.id).await.parent_id, Some(b.session.id));
 }
 
+/// Stop a session's run and wait until it is over.
+async fn end(t: &T, id: SessionId) {
+    t.call::<SessionsStop>(Stop { id, force: true }).await.unwrap();
+    for _ in 0..50 {
+        if !t.host.sessions.running_ids().contains(&id) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the run did not end");
+}
+
+/// End a session whose CLI can no longer resume it, then continue it from the window in a new
+/// session that starts with its saved conversation.
+async fn hand_off(t: &T, id: SessionId) -> SessionInfo {
+    end(t, id).await;
+    t.host
+        .store
+        .with(|c| {
+            c.execute("UPDATE sessions SET provider_conv_id = NULL WHERE id = ?1", [id])?;
+            c.execute(
+                "INSERT INTO messages (id, session_id, project_id, workspace_id, provider_msg_id, seq, role, text, at, collected_at)
+                 SELECT ?2, id, project_id, workspace_id, 'first', 0, 'user', 'earlier words', created_at, created_at
+                 FROM sessions WHERE id = ?1",
+                [id, uuid::Uuid::now_v7()],
+            )
+        })
+        .unwrap();
+    t.call::<SessionsHandoff>(HandoffSession { id, cols: 100, rows: 30 }).await.unwrap()
+}
+
+/// A session the window starts in a workspace.
+async fn window_start(t: &T, workspace_id: uuid::Uuid) -> SessionInfo {
+    let p = StartSession {
+        workspace_id,
+        tool: Tool::Claude,
+        title: None,
+        initial_prompt: None,
+        parent_id: None,
+        role: None,
+        cols: 100,
+        rows: 30,
+    };
+    t.call::<SessionsStart>(p).await.unwrap()
+}
+
+async fn conversations(t: &T) -> Vec<SessionId> {
+    t.call::<AssistantGet>(()).await.unwrap().conversations.iter().map(|i| i.session.id).collect()
+}
+
+/// An ordinary session in every way that counts, wherever it runs.
+async fn assert_not_the_assistant(t: &T, info: &SessionInfo, what: &str) {
+    let id = info.session.id;
+    let e = ctl::<CtlWhere>(t, id, ()).await.expect_err(what);
+    assert_eq!(e.code, codes::DENIED, "{what}");
+    let text = guidance_of(t, info).unwrap();
+    assert!(text.starts_with(NORMAL_HEAD) && !text.contains(ASSISTANT_HEAD), "{what}: {text}");
+    assert!(!conversations(t).await.contains(&id), "{what} is listed");
+    let e = t.call::<AssistantStart>(start(Tool::Claude, Some(id))).await.expect_err(what);
+    assert_eq!(e.code, codes::INVALID, "{what} can be taken over");
+}
+
+async fn assert_the_assistant(t: &T, info: &SessionInfo, what: &str) {
+    ctl::<CtlWhere>(t, info.session.id, ()).await.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    assert!(guidance_of(t, info).unwrap().starts_with(ASSISTANT_HEAD), "{what}");
+    assert!(conversations(t).await.contains(&info.session.id), "{what} is not listed");
+}
+
+/// Apply the project's file as a sync does after someone changed its `kind` in the repository.
+fn sync_kind(t: &T, project: uuid::Uuid, kind: &str) {
+    use runwick_host::env::{EnvService, secrets::FileStore};
+    use runwick_host::sync::kinds::{self, Cx, Device};
+    let home = runwick_core::paths::home();
+    let env = EnvService::new(Box::new(FileStore { path: home.join("no-secrets.json") }));
+    let device = Device { host_id: t.host.info.host_id, name: "test".into() };
+    let cx = Cx { store: &t.host.store, home: &home, env: &env, device: &device };
+    let path = kinds::projects::path_of(project);
+    t.host
+        .store
+        .tx(|c| {
+            let mut file = kinds::render_shared(&cx, c)?.remove(&path).unwrap();
+            file["kind"] = kind.into();
+            file["name"] = "from the repository".into();
+            kinds::projects::apply(&cx, c, &path, Some(&file)).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let applied = runwick_host::projects::get_project(&t.host.store, project).unwrap();
+    assert_eq!(applied.name, "from the repository", "the rest of the file counts");
+}
+
 /// A running assistant conversation.
 async fn assistant(t: &T) -> SessionId {
     t.call::<AssistantStart>(start(Tool::Claude, None)).await.unwrap().session.id
@@ -381,13 +472,7 @@ async fn only_the_assistant_session_may_use_ctl() {
 
     // Once its run ended, its process is nobody's.
     let pid = t.pid_of(me);
-    t.call::<SessionsStop>(Stop { id: me, force: true }).await.unwrap();
-    for _ in 0..50 {
-        if !t.host.sessions.running_ids().contains(&me) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    end(&t, me).await;
     denied("the process of an ended run", t.call_from_pid::<CtlWhere>(pid, None, ()).await);
 }
 
@@ -404,8 +489,24 @@ async fn every_ctl_method_refuses_everyone_but_the_assistant() {
     token.set_session(normal);
     let (raw, _rx) = t.connect();
     let (window, _rx) = t.window();
+    // The assistant's own token, presented by a process the host does not know.
+    let me = assistant(&t).await;
+    let (own_token, _rx) = t.connect();
+    own_token.set_session(me);
+    let d = t.call::<CollabDelegate>(delegate(me, Tool::Claude, "work", "w")).await.unwrap();
+    assert_eq!(d.worker.session.cwd, session(&t, me).await.session.cwd);
+    let (worker, _rx) = t.connect();
+    worker.set_peer_pid(t.pid_of(d.worker.session.id));
+    let callers = [
+        ("session", &inside),
+        ("token", &token),
+        ("raw", &raw),
+        ("window", &window),
+        ("the assistant's token from an unknown process", &own_token),
+        ("a worker in the assistant's folder", &worker),
+    ];
     for name in names {
-        for (who, client) in [("session", &inside), ("token", &token), ("raw", &raw), ("window", &window)] {
+        for (who, client) in callers {
             // Refused before the parameters are read: how they are wrong is nobody's business.
             for params in [serde_json::json!(null), serde_json::json!({}), serde_json::json!({ "target": "p:x" })] {
                 let ctx = Ctx { host: t.host.clone(), client: client.clone() };
@@ -413,6 +514,180 @@ async fn every_ctl_method_refuses_everyone_but_the_assistant() {
                 assert_eq!(e.code, codes::DENIED, "{name} by {who} with {params}");
             }
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sync_repository_cannot_make_a_session_the_assistant() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let normal = window_start(&t, ws).await;
+    sync_kind(&t, normal.session.project_id, "assistant");
+    let project = places(&t, ws).0;
+    assert_eq!(project.kind, ProjectKind::Normal, "the person's project is not hidden");
+    assert_not_the_assistant(&t, &normal, "a session of a project marked in the repository").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sync_repository_cannot_take_the_assistant_away() {
+    let t = T::new();
+    let me = t.call::<AssistantStart>(start(Tool::Claude, None)).await.unwrap();
+    sync_kind(&t, me.session.project_id, "normal");
+    let project = places(&t, me.session.workspace_id).0;
+    assert_eq!(project.kind, ProjectKind::Assistant, "the assistant stays out of the project list");
+    assert_the_assistant(&t, &me, "the running assistant").await;
+    assert_eq!(t.call::<AssistantGet>(()).await.unwrap().project_id, Some(project.id));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_handed_off_in_the_assistant_folder_is_a_normal_session() {
+    let t = T::new();
+    let me = assistant(&t).await;
+    let worker = t.call::<CollabDelegate>(delegate(me, Tool::Claude, "work", "w")).await.unwrap().worker;
+    let next = hand_off(&t, worker.session.id).await;
+    assert_eq!(next.session.project_id, session(&t, me).await.session.project_id);
+    assert_eq!((next.session.parent_id, next.session.source_session_id), (None, Some(worker.session.id)));
+    assert_not_the_assistant(&t, &next, "a worker's hand-off").await;
+    // Nor does handing it off again.
+    let again = hand_off(&t, next.session.id).await;
+    assert_not_the_assistant(&t, &again, "a second hand-off").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_assistant_conversation_handed_off_is_still_the_assistant() {
+    let t = T::new();
+    let me = assistant(&t).await;
+    let next = hand_off(&t, me).await;
+    assert_eq!(next.session.source_session_id, Some(me));
+    assert_the_assistant(&t, &next, "a continued assistant conversation").await;
+    t.call::<AssistantStart>(start(Tool::Claude, Some(next.session.id))).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_assistant_is_known_before_its_cli_starts() {
+    let t = T::new();
+    // The launch guidance is chosen while the run starts.
+    let launched = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = launched.clone();
+    t.host.sessions.set_guidance_hook(std::sync::Arc::new(move |host, s| {
+        seen.lock().unwrap().push((s.id, runwick_host::assistant::is_assistant(&host.store, s)));
+        None
+    }));
+    let me = assistant(&t).await;
+    let next = hand_off(&t, me).await.session.id;
+    assert_eq!(*launched.lock().unwrap(), vec![(me, true), (next, true)]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_started_in_the_assistant_workspace_is_a_normal_one() {
+    let t = T::new();
+    let me = assistant(&t).await;
+    let ws = session(&t, me).await.session.workspace_id;
+    assert_not_the_assistant(&t, &window_start(&t, ws).await, "a session the window started there").await;
+    // Work the person hands out there without a delegating session.
+    let alone = Delegate {
+        parent_id: None,
+        workspace_id: Some(ws),
+        source: Source::Person,
+        ..delegate(me, Tool::Claude, "work", "alone")
+    };
+    let worker = t.call::<CollabDelegate>(alone).await.unwrap().worker;
+    assert_eq!(worker.session.parent_id, None);
+    assert_not_the_assistant(&t, &worker, "a worker without a delegating session").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_assistant_list_has_the_conversations_of_other_computers() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let normal = places(&t, ws).0;
+    // As a sync leaves them: another computer's assistant project without a folder here, and
+    // its sessions as records that never run here.
+    let (project, space) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+    let root = runwick_core::paths::home().join("unlinked").join(project.to_string());
+    let at = "2026-01-01T00:00:00.000Z";
+    let synced = |project: uuid::Uuid, space: uuid::Uuid, tool: &str, parent: Option<SessionId>, archived: bool| {
+        let id = uuid::Uuid::now_v7();
+        t.host
+            .store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO sessions (id, project_id, workspace_id, title, tool, cwd, created_at, parent_id, archived, origin_host, origin_device)
+                     VALUES (?1, ?2, ?3, 's', ?4, '/', ?5, ?6, ?7, ?8, 'Mac mini')",
+                    rusqlite::params![id, project, space, tool, at, parent, archived, uuid::Uuid::now_v7()],
+                )
+            })
+            .unwrap();
+        id
+    };
+    t.host
+        .store
+        .with(|c| {
+            c.execute(
+                "INSERT INTO projects (id, name, root, kind, created_at) VALUES (?1, 'Runwick 비서', ?2, 'assistant', ?3)",
+                rusqlite::params![project, root.to_string_lossy(), at],
+            )?;
+            c.execute(
+                "INSERT INTO workspaces (id, project_id, name, path, kind, created_at) VALUES (?1, ?2, 'w', ?3, 'default', ?4)",
+                rusqlite::params![space, project, root.to_string_lossy(), at],
+            )
+        })
+        .unwrap();
+    let there = synced(project, space, "codex", None, false);
+    synced(project, space, "shell", None, false);
+    synced(project, space, "claude", Some(there), false);
+    synced(project, space, "claude", None, true);
+    synced(normal.id, ws, "claude", None, false);
+    assert_eq!(conversations(&t).await, vec![me, there], "newest first");
+    // It is listed to be read; it is not this computer's assistant.
+    let record = session(&t, there).await;
+    assert!(!runwick_host::assistant::is_assistant(&t.host.store, &record.session));
+    let e = t.call::<AssistantStart>(start(Tool::Claude, Some(there))).await.unwrap_err();
+    assert_eq!(e.code, codes::INVALID);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn printed_references_lead_back_when_names_repeat() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let (other, _other) = t.repo();
+    let me = assistant(&t).await;
+    for ws in [ws, other] {
+        let rename = ProjectUpdate { id: places(&t, ws).0.id, name: Some("api".into()), ..Default::default() };
+        t.call::<ProjectsUpdate>(rename).await.unwrap();
+    }
+    let normal = t.parent(ws).await;
+    // Another session whose id ends in the same digits.
+    let mut twin = *normal.as_bytes();
+    twin[0] ^= 1;
+    t.host
+        .store
+        .with(|c| {
+            c.execute(
+                "INSERT INTO sessions (id, project_id, workspace_id, title, tool, cwd, created_at)
+                 SELECT ?2, project_id, workspace_id, 'twin', tool, cwd, created_at FROM sessions WHERE id = ?1",
+                [normal, uuid::Uuid::from_bytes(twin)],
+            )
+        })
+        .unwrap();
+
+    let (p, w) = places(&t, ws);
+    let focus = Focus { project_id: Some(p.id), workspace_id: Some(w.id), session_id: Some(normal) };
+    t.call::<AssistantFocus>(focus).await.unwrap();
+    let (_window, mut frames) = t.window();
+    let at = ctl::<CtlWhere>(&t, me, ()).await.unwrap();
+    let project = ShowRequest { project_id: p.id, workspace_id: None, session_id: None };
+    let workspace = ShowRequest { workspace_id: Some(w.id), ..project.clone() };
+    let one = ShowRequest { session_id: Some(normal), ..workspace.clone() };
+    for (place, want) in [(at.project, project), (at.workspace, workspace), (at.session, one)] {
+        let place = place.unwrap();
+        // What `where` prints, `show` accepts, and prints the same again.
+        let out = ctl::<CtlShow>(&t, me, Target { target: place.reference.clone() })
+            .await
+            .unwrap_or_else(|e| panic!("{}: {}", place.reference, e.message));
+        assert_eq!(out.place, place);
+        assert_eq!(shown(&mut frames), vec![want]);
     }
 }
 

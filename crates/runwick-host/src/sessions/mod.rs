@@ -370,13 +370,22 @@ async fn start(ctx: Ctx, p: StartSession) -> Result<SessionInfo, RpcError> {
 
 /// `sessions.start` for other host features (delegation, worktrees): a new session and its run.
 pub async fn start_session(host: Arc<Host>, p: StartSession) -> Result<SessionInfo, RpcError> {
-    start_linked_session(host, p, None).await
+    start_session_from(host, p, Origin::default()).await
 }
 
-async fn start_linked_session(
+/// What only the host itself may say about a new session; no request carries it.
+#[derive(Debug, Default)]
+pub(crate) struct Origin {
+    /// The ended session whose conversation the new one continues.
+    pub source: Option<SessionId>,
+    /// The new session is the assistant (`assistant::is_assistant`) and may operate Runwick.
+    pub assistant: bool,
+}
+
+pub(crate) async fn start_session_from(
     host: Arc<Host>,
     p: StartSession,
-    source_session_id: Option<SessionId>,
+    origin: Origin,
 ) -> Result<SessionInfo, RpcError> {
     let ws = crate::projects::get_workspace(&host.store, p.workspace_id)?;
     if ws.remote.is_some() {
@@ -392,7 +401,7 @@ async fn start_linked_session(
         tool: p.tool,
         provider_conv_id: (p.tool == Tool::Claude).then(|| Uuid::new_v4().to_string()),
         parent_id: p.parent_id,
-        source_session_id,
+        source_session_id: origin.source,
         role: p.role.clone(),
         cwd: ws.path.clone(),
         created_at: runwick_core::now(),
@@ -405,7 +414,8 @@ async fn start_linked_session(
         interrupted: false,
         origin_device: None,
     };
-    record::insert(&host.store, &session)?;
+    // Before the launch, which already asks whether this is the assistant.
+    record::insert(&host.store, &session, origin.assistant)?;
     let rt = host.sessions.get_or_create(session.id, session.tool, Size::clamped(p.cols, p.rows));
     let launch_session = session.clone();
     let prompt = p.initial_prompt.clone();

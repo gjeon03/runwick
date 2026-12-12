@@ -13,8 +13,9 @@ pub struct AssistantState {
     /// `assistant.start` (reading never creates them).
     pub project_id: Option<ProjectId>,
     pub workspace_id: Option<WorkspaceId>,
-    /// Assistant conversations of every assistant project (including one synced from another
-    /// computer), newest first, without workers, shells and archived sessions.
+    /// The sessions this computer started as the assistant and the assistant conversations synced
+    /// from other computers (records only), newest first, without archived ones. A worker or any
+    /// other session in the assistant's folder is not one of them.
     pub conversations: Vec<SessionInfo>,
 }
 

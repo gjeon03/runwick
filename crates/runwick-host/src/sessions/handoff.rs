@@ -1,6 +1,6 @@
 //! Explicitly carry a bounded snapshot of an ended conversation into a new session.
 
-use super::{session_info, start_linked_session};
+use super::{Origin, session_info, start_session_from};
 use crate::host::Ctx;
 use runwick_core::api::records::{Message, Pin, PinKind, Role};
 use runwick_core::api::sessions::{Continuation, HandoffSession, Session, SessionInfo, StartSession};
@@ -94,7 +94,10 @@ pub(super) async fn start(ctx: Ctx, p: HandoffSession) -> Result<SessionInfo, Rp
     }
     let (messages, pins) = crate::records::handoff_records(&ctx.host.store, p.id)?;
     let prompt = text(&source.session, &messages, &pins);
-    start_linked_session(
+    // Continuing the assistant's conversation gives the assistant. What a worker in its folder
+    // said is not the assistant's, so continuing that gives an ordinary session.
+    let assistant = crate::assistant::is_assistant(&ctx.host.store, &source.session);
+    start_session_from(
         ctx.host,
         StartSession {
             workspace_id: source.session.workspace_id,
@@ -106,7 +109,7 @@ pub(super) async fn start(ctx: Ctx, p: HandoffSession) -> Result<SessionInfo, Rp
             cols: p.cols,
             rows: p.rows,
         },
-        Some(p.id),
+        Origin { source: Some(p.id), assistant },
     )
     .await
 }

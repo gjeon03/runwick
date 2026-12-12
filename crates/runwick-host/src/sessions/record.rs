@@ -62,9 +62,11 @@ fn from_row(r: &Row) -> rusqlite::Result<Stored> {
     })
 }
 
-pub fn insert(store: &Store, s: &Session) -> Result<(), RpcError> {
+/// Record a new session and, when it is the assistant, that it is (`assistant::mark`), in one
+/// transaction.
+pub fn insert(store: &Store, s: &Session, assistant: bool) -> Result<(), RpcError> {
     store
-        .with(|c| {
+        .tx(|c| {
             c.execute(
                 "INSERT INTO sessions (id, project_id, workspace_id, title, title_user_set, tool, provider_conv_id,
                     parent_id, role, cwd, created_at, last_active_at, hidden, archived, env_version, was_running,
@@ -85,10 +87,10 @@ pub fn insert(store: &Store, s: &Session) -> Result<(), RpcError> {
                     s.env_version as i64,
                     s.source_session_id,
                 ],
-            )
+            )?;
+            if assistant { crate::assistant::mark(c, s.id) } else { Ok(()) }
         })
-        .map_err(db_err)?;
-    Ok(())
+        .map_err(db_err)
 }
 
 pub fn get(store: &Store, id: SessionId) -> Result<Stored, RpcError> {

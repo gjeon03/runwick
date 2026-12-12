@@ -15,7 +15,8 @@ pub struct Target {
 /// A place as the commands print it: `reference (label)`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Place {
-    /// What other commands accept for this place.
+    /// What other commands accept for this place: its name or short id, or its folder or full id
+    /// where the short form fits several.
     pub reference: String,
     /// What tells it apart for a person: the folder of a project or workspace, the title of a
     /// session.

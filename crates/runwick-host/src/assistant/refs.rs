@@ -50,23 +50,34 @@ pub fn note_ref(id: Uuid) -> String {
     format!("n:{}", tail(id))
 }
 
-pub fn project_place(p: &Project) -> Place {
-    Place { reference: project_ref(p), label: folder_label(&p.root) }
+/// A project as a command prints it. Its reference leads back to it: the name, or the folder
+/// where the name fits several.
+pub fn project_place(store: &Store, p: &Project) -> Place {
+    let (name, label) = (project_ref(p), folder_label(&p.root));
+    let clear = find_project(store, &name).is_ok_and(|found| found.id == p.id);
+    Place { reference: if clear { name } else { format!("p:{label}") }, label }
 }
 
-pub fn workspace_place(p: &Project, w: &Workspace) -> Place {
-    Place { reference: workspace_ref(p, w), label: folder_label(&w.path) }
+/// [`project_place`] for a workspace.
+pub fn workspace_place(store: &Store, p: &Project, w: &Workspace) -> Place {
+    let (name, label) = (workspace_ref(p, w), folder_label(&w.path));
+    let clear = find_workspace(store, &name).is_ok_and(|(_, found)| found.id == w.id);
+    Place { reference: if clear { name } else { format!("w:{label}") }, label }
 }
 
-pub fn session_place(s: &Session) -> Place {
-    Place { reference: session_ref(s.id), label: line(&s.title) }
+/// [`project_place`] for a session: the short id, or the full one where that fits several.
+pub fn session_place(store: &Store, s: &Session) -> Place {
+    let short = session_ref(s.id);
+    let clear = find_session(store, &short).is_ok_and(|found| found.id == s.id);
+    Place { reference: if clear { short } else { format!("s:{}", s.id) }, label: line(&s.title) }
 }
 
 /// A project by its name (any case) or its folder.
 pub fn find_project(store: &Store, reference: &str) -> Result<Project, RpcError> {
     let all = projects_in_reach(store)?;
     let hits = projects_called(&all, strip(reference, "p:"));
-    one_of(hits, NO_PROJECT, |p| project_place(p), PROJECT_BY_FOLDER).cloned()
+    let candidate = |p: &&Project| Place { reference: project_ref(p), label: folder_label(&p.root) };
+    one_of(hits, NO_PROJECT, candidate, PROJECT_BY_FOLDER).cloned()
 }
 
 /// A workspace by its folder, or by its project and its name; without a name, the project's
@@ -93,7 +104,9 @@ pub fn find_workspace(store: &Store, reference: &str) -> Result<(Project, Worksp
             }
         }
     }
-    let (p, w) = one_of(hits, NO_WORKSPACE, |(p, w)| workspace_place(p, w), WORKSPACE_BY_FOLDER)?;
+    let candidate =
+        |(p, w): &&(&Project, Workspace)| Place { reference: workspace_ref(p, w), label: folder_label(&w.path) };
+    let (p, w) = one_of(hits, NO_WORKSPACE, candidate, WORKSPACE_BY_FOLDER)?;
     Ok(((*p).clone(), w.clone()))
 }
 
