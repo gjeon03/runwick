@@ -38,11 +38,16 @@ fn local_workspace(host: &Host, id: WorkspaceId) -> Result<Workspace, RpcError> 
     Ok(ws)
 }
 
-/// `(status, path)` of `git status --porcelain` lines; `??` marks untracked files.
+/// `(status, path)` of `git status --porcelain` lines; `??` marks untracked files. Empty when
+/// git fails: [`changes`] is the one that says so.
 async fn status(dir: &Path) -> Vec<(String, String)> {
-    let Ok(out) = git(dir, &["status", "--porcelain", "-z"]).await else {
-        return Vec::new();
-    };
+    changes(dir).await.unwrap_or_default()
+}
+
+/// [`status`], but `Err` when git cannot tell. What decides about removing something must not
+/// read "cannot tell" as "nothing changed".
+pub async fn changes(dir: &Path) -> Result<Vec<(String, String)>, String> {
+    let out = git(dir, &["status", "--porcelain", "--untracked-files=normal", "-z"]).await?;
     let mut entries = out.split('\0').filter(|l| !l.is_empty());
     let mut v = Vec::new();
     while let Some(l) = entries.next() {
@@ -55,7 +60,7 @@ async fn status(dir: &Path) -> Vec<(String, String)> {
         }
         v.push((code, l[3..].to_string()));
     }
-    v
+    Ok(v)
 }
 
 /// Tracked changes as "M src/a.rs" and the number of untracked files.
@@ -70,7 +75,7 @@ async fn dirty(dir: &Path) -> (Vec<String>, u32) {
 /// the folder when it is removed, though no commit has them. Runwick puts nothing of its own
 /// into a worktree, so every entry is the person's or a tool's. `Err` when git cannot tell.
 pub async fn ignored(dir: &Path) -> Result<Vec<String>, String> {
-    let out = git(dir, &["status", "--porcelain", "--ignored", "-z"]).await?;
+    let out = git(dir, &["status", "--porcelain", "--untracked-files=normal", "--ignored", "-z"]).await?;
     let mut entries = out.split('\0').filter(|l| !l.is_empty());
     let mut found = Vec::new();
     while let Some(l) = entries.next() {

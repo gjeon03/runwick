@@ -342,6 +342,12 @@ async fn remove_untouched(host: &Arc<Host>, card: &Card, id: WorkspaceId) -> Res
         return Err(refuse("바뀐 파일이 있어 지우지 않았어요"));
     }
     if check.path_exists {
+        // "Cannot tell" is not "nothing changed".
+        match worktree::changes(folder).await {
+            Ok(changes) if changes.is_empty() => {}
+            Ok(_) => return Err(refuse("바뀐 파일이 있어 지우지 않았어요")),
+            Err(_) => return Err(refuse("파일을 확인하지 못해 지우지 않았어요")),
+        }
         let ignored =
             worktree::ignored(folder).await.map_err(|_| refuse("무시된 파일을 확인하지 못해 지우지 않았어요"))?;
         if !ignored.is_empty() {

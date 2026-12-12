@@ -445,6 +445,16 @@ async fn inspect(host: &Arc<Host>, id: uuid::Uuid) -> Result<(RemoveCheck, Inspe
     let mut seen = Inspected { branch: check.branch.clone(), head: None, ignored: Vec::new() };
     if check.path_exists {
         let conflict = |why: &str| RpcError::new(codes::CONFLICT, why.to_string());
+        // The check above reads "cannot tell" as clean; this one does not.
+        match worktree::changes(dir).await {
+            Ok(changes) if changes.is_empty() => {}
+            Ok(_) => return Err(conflict("바뀌었거나 추적하지 않는 파일이 있어 지우지 않았어요")),
+            Err(_) => {
+                return Err(conflict(
+                    "파일을 확인하지 못해 지우지 않았어요 / cannot list its files, so nothing was removed",
+                ));
+            }
+        }
         seen.head = git(dir, &["rev-parse", "HEAD"]).await.ok();
         seen.ignored = worktree::ignored(dir).await.map_err(|_| {
             conflict(

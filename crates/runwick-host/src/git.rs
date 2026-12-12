@@ -93,6 +93,10 @@ const HARDEN: &[&str] = &[
     // off by name) and the person's global file are read, never another one set by config.
     "-c",
     "core.attributesFile=/dev/null",
+    // A setting that hides new files from `git status` would hide them from every check that
+    // runs before something is removed, including the one `git worktree remove` makes itself.
+    "-c",
+    "status.showUntrackedFiles=normal",
 ];
 
 /// Subcommands that can run diff drivers: they get `--no-ext-diff --no-textconv`.

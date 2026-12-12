@@ -7,7 +7,7 @@ use runwick_core::api::collab::*;
 use runwick_core::api::ctl::*;
 use runwick_core::api::projects::{ById, Project, ProjectKind, ProjectUpdate, ProjectsList, ProjectsUpdate, Workspace};
 use runwick_core::api::sessions::*;
-use runwick_core::api::worktree::{Create, Remove, WorktreeCreate, WorktreeRemove};
+use runwick_core::api::worktree::{Create, Remove, WorktreeCreate, WorktreeRemove, WorktreeRemoveCheck};
 use runwick_core::rpc::{Message, Method, RpcError, codes};
 use runwick_core::wire::Frame;
 use runwick_host::assistant::{cards, refs};
@@ -1758,4 +1758,54 @@ async fn a_detached_head_with_commits_on_no_branch_is_not_removed() {
     assert_eq!(e.code, codes::CONFLICT, "{}", e.message);
     assert!(dir.is_dir());
     assert_eq!(cards_of(&t, me).await.len(), before, "no card to answer");
+}
+
+fn setting_hides_new_files(dir: &std::path::Path) {
+    git(dir, &["config", "status.showUntrackedFiles", "no"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_git_setting_that_hides_new_files_does_not_hide_them_from_a_removal() {
+    let t = T::new();
+    let (ws, main) = ignoring_repo(&t);
+    setting_hides_new_files(&main);
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    let w = new_worktree(&t, me, &p, "feat/hidden").await.unwrap();
+    let dir = std::path::PathBuf::from(&w.workspace.path);
+    let target = Target { target: w.place.reference.clone() };
+
+    // An untracked file: the assistant's removal refuses, and so does the window's.
+    std::fs::write(dir.join("new.txt"), "work\n").unwrap();
+    let before = cards_of(&t, me).await.len();
+    let e = ctl::<CtlWorktreeRemove>(&t, me, target.clone()).await.unwrap_err();
+    assert_eq!(e.code, codes::CONFLICT, "{}", e.message);
+    assert_eq!(cards_of(&t, me).await.len(), before);
+    let check = t.call::<WorktreeRemoveCheck>(ById { id: w.workspace.id }).await.unwrap();
+    assert_eq!(check.untracked, 1, "the window sees it too");
+    assert!(t.call::<WorktreeRemove>(Remove { workspace_id: w.workspace.id, force: false }).await.is_err());
+    assert!(dir.join("new.txt").is_file());
+    let made = cards_of(&t, me).await.into_iter().find(|c| c.kind == CardKind::WorktreeNew).unwrap();
+    let e = t.call::<AssistantUndo>(ById { id: made.id }).await.unwrap_err();
+    assert_eq!(e.code, codes::CONFLICT);
+    assert!(dir.join("new.txt").is_file(), "undo leaves it");
+    std::fs::remove_file(dir.join("new.txt")).unwrap();
+
+    // An ignored file is named on the card, and undo leaves it.
+    std::fs::write(dir.join(".env"), "SECRET=1\n").unwrap();
+    let mut detail = String::new();
+    let (out, _) = tokio::join!(
+        ctl::<CtlWorktreeRemove>(&t, me, target.clone()),
+        answer_with(&t, me, false, |c| detail = c.detail.clone().unwrap())
+    );
+    assert_eq!(out.unwrap_err().code, codes::DECLINED);
+    assert!(detail.contains(".env"), "{detail}");
+    // Undo of another worktree (this one has a later card) leaves it too.
+    let other = new_worktree(&t, me, &p, "feat/hidden-undo").await.unwrap().workspace;
+    let made = cards_of(&t, me).await.remove(0);
+    std::fs::write(std::path::Path::new(&other.path).join(".env"), "SECRET=1\n").unwrap();
+    let e = t.call::<AssistantUndo>(ById { id: made.id }).await.unwrap_err();
+    assert_eq!(e.code, codes::CONFLICT);
+    assert!(e.message.contains(".env"), "{}", e.message);
+    assert!(std::path::Path::new(&other.path).join(".env").is_file());
 }
