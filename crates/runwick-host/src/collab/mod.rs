@@ -137,6 +137,23 @@ fn denied(message: &str) -> RpcError {
     RpcError::new(codes::DENIED, message)
 }
 
+const WORKER_MOVED: &str = "이 작업자는 이제 다른 대화의 것이에요 / this worker now belongs to another conversation";
+
+/// Store a follow-up to an existing worker. A session caller's request is stored only while the
+/// worker is still its own (decided inside the storing transaction, see `db::insert_if_owned`).
+fn store_follow_up(host: &Arc<Host>, caller: Caller, req: &Request, key: Option<&str>) -> Result<(), RpcError> {
+    match caller {
+        Caller::Session(me) => {
+            if db::insert_if_owned(&host.store, req, key, me)? {
+                Ok(())
+            } else {
+                Err(denied(WORKER_MOVED))
+            }
+        }
+        _ => db::insert(&host.store, req, key),
+    }
+}
+
 const UNVERIFIED: &str = "Runwick 창이나 Runwick 터미널 안의 runwick 명령만 할 수 있어요 / only a Runwick window or the runwick command inside a Runwick terminal can do this";
 
 /// Only the person (a Runwick window).
@@ -533,7 +550,7 @@ pub fn send(host: &Arc<Host>, caller: Caller, mut p: SendTo) -> Result<Request, 
     req.role = target.role.clone();
     req.source = source;
     req.interrupt = p.now;
-    db::insert(&host.store, &req, key)?;
+    store_follow_up(host, caller, &req, key)?;
     changed(host);
     Ok(req)
 }
@@ -791,9 +808,7 @@ async fn retry(host: &Arc<Host>, caller: Caller, p: Retry) -> Result<Delegated, 
             .map_err(|_| RpcError::not_found("작업자 세션을 찾을 수 없어요"))?
             .parent_id;
         if current != Some(me) {
-            return Err(denied(
-                "이 작업자는 이제 다른 대화의 것이에요 / this worker now belongs to another conversation",
-            ));
+            return Err(denied(WORKER_MOVED));
         }
     }
     let note = p.note.as_deref().map(plain);
@@ -830,7 +845,8 @@ async fn retry(host: &Arc<Host>, caller: Caller, p: Retry) -> Result<Delegated, 
             req.source = source;
             req.previous_id = Some(prev.id);
             req.attempt = prev.attempt + 1;
-            db::insert(&host.store, &req, None)?;
+            // The gate above ran before a restart that can take seconds: check again, atomically.
+            store_follow_up(host, caller, &req, None)?;
             changed(host);
             let worker = crate::sessions::session_info(host, prev.worker_id)?;
             Ok(Delegated { request: req, worker, reused: false })

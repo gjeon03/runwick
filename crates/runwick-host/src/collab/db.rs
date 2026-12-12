@@ -142,44 +142,62 @@ fn from_row(r: &Row) -> rusqlite::Result<Request> {
     })
 }
 
-pub fn insert(store: &Store, r: &Request, key: Option<&str>) -> Result<(), RpcError> {
-    store
-        .with(|c| {
-            c.execute(
-                "INSERT INTO collab_requests (id, parent_id, worker_id, previous_id, attempt, title, role, tool, prompt,
+fn insert_on(c: &rusqlite::Connection, r: &Request, key: Option<&str>) -> rusqlite::Result<usize> {
+    c.execute(
+        "INSERT INTO collab_requests (id, parent_id, worker_id, previous_id, attempt, title, role, tool, prompt,
                     source, via, interrupt, idem_key, status, reason, start_rev, created_at, delivered_at,
                     finished_at, updated_at, result, acknowledged, notes)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,
                     ?21, ?22, ?23)",
-                params![
-                    r.id,
-                    r.parent_id,
-                    r.worker_id,
-                    r.previous_id,
-                    r.attempt as i64,
-                    r.title,
-                    r.role,
-                    tool_sql(r.tool),
-                    r.prompt,
-                    if r.source == Source::Person { "person" } else { "agent" },
-                    if r.via == Via::Launch { "launch" } else { "typed" },
-                    r.interrupt,
-                    key,
-                    status_sql(r.status),
-                    r.reason,
-                    r.start_rev,
-                    ts_to_sql(&r.created_at),
-                    r.delivered_at.as_ref().map(ts_to_sql),
-                    r.finished_at.as_ref().map(ts_to_sql),
-                    ts_to_sql(&r.updated_at),
-                    r.result.as_ref().and_then(|x| serde_json::to_string(x).ok()),
-                    r.acknowledged,
-                    serde_json::to_string(&r.notes).unwrap_or_else(|_| "[]".into()),
-                ],
-            )
-        })
-        .map_err(db_err)?;
+        params![
+            r.id,
+            r.parent_id,
+            r.worker_id,
+            r.previous_id,
+            r.attempt as i64,
+            r.title,
+            r.role,
+            tool_sql(r.tool),
+            r.prompt,
+            if r.source == Source::Person { "person" } else { "agent" },
+            if r.via == Via::Launch { "launch" } else { "typed" },
+            r.interrupt,
+            key,
+            status_sql(r.status),
+            r.reason,
+            r.start_rev,
+            ts_to_sql(&r.created_at),
+            r.delivered_at.as_ref().map(ts_to_sql),
+            r.finished_at.as_ref().map(ts_to_sql),
+            ts_to_sql(&r.updated_at),
+            r.result.as_ref().and_then(|x| serde_json::to_string(x).ok()),
+            r.acknowledged,
+            serde_json::to_string(&r.notes).unwrap_or_else(|_| "[]".into()),
+        ],
+    )
+}
+
+pub fn insert(store: &Store, r: &Request, key: Option<&str>) -> Result<(), RpcError> {
+    store.with(|c| insert_on(c, r, key)).map_err(db_err)?;
     Ok(())
+}
+
+/// Store a follow-up for an existing worker only while the worker still belongs to `owner`, in
+/// one transaction (a takeover moving the worker is one too): the request is either stored
+/// before the move, and moves along, or refused after it. `Ok(false)` means refused.
+pub fn insert_if_owned(store: &Store, r: &Request, key: Option<&str>, owner: SessionId) -> Result<bool, RpcError> {
+    store
+        .tx(|tx| {
+            let current: Option<Option<SessionId>> = tx
+                .query_row("SELECT parent_id FROM sessions WHERE id = ?1", [r.worker_id], |row| row.get(0))
+                .optional()?;
+            if current != Some(Some(owner)) {
+                return Ok(false);
+            }
+            insert_on(tx, r, key)?;
+            Ok(true)
+        })
+        .map_err(db_err)
 }
 
 /// Write every field that can change after creation.
@@ -416,6 +434,44 @@ mod tests {
         // Named migrations can be reapplied without changing existing records.
         store.migrate(super::super::MIGRATIONS).unwrap();
         assert_eq!(list(&store, &RequestQuery { activity: true, limit: 25, ..Default::default() }).unwrap(), activity);
+    }
+
+    #[test]
+    fn a_follow_up_is_stored_only_while_the_worker_belongs_to_its_parent() {
+        let store = Store::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let opened = crate::projects::open_folder(&store, dir.path().to_str().unwrap()).unwrap();
+        let (old, new, worker) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO sessions (id, project_id, workspace_id, title, tool, cwd, created_at, parent_id)
+                     VALUES (?1, ?2, ?3, 'worker', 'claude', ?4, ?5, ?6)",
+                    params![
+                        worker,
+                        opened.project.id,
+                        opened.workspace.id,
+                        dir.path().to_str(),
+                        ts_to_sql(&runwick_core::now()),
+                        old
+                    ],
+                )
+            })
+            .unwrap();
+        let count = || list(&store, &RequestQuery::default()).unwrap().len();
+        let r = super::super::new_request(Some(old), worker, Tool::Claude, "again");
+        assert!(insert_if_owned(&store, &r, Some("k"), old).unwrap(), "the owner may store");
+        assert_eq!(count(), 1);
+        // The worker moves to another conversation.
+        store.with(|c| c.execute("UPDATE sessions SET parent_id = ?1 WHERE id = ?2", params![new, worker])).unwrap();
+        let late = super::super::new_request(Some(old), worker, Tool::Claude, "too late");
+        assert!(!insert_if_owned(&store, &late, Some("k2"), old).unwrap(), "the old owner is refused");
+        assert_eq!(count(), 1, "nothing was stored");
+        let current = super::super::new_request(Some(new), worker, Tool::Claude, "mine");
+        assert!(insert_if_owned(&store, &current, None, new).unwrap());
+        assert_eq!(count(), 2);
+        let missing = super::super::new_request(Some(new), Uuid::new_v4(), Tool::Claude, "nobody");
+        assert!(!insert_if_owned(&store, &missing, None, new).unwrap());
     }
 
     #[test]
