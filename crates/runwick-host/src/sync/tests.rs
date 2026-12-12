@@ -825,6 +825,126 @@ fn opening_the_same_repository_links_the_synced_project() {
     assert_eq!(a.count("SELECT COUNT(*) FROM sync_roots"), 1);
 }
 
+impl Dev {
+    /// An assistant project (hidden system project) with a session, as a computer's own.
+    fn assistant(&self, name: &str) -> (Uuid, Uuid) {
+        let (p, ws) = self.project(name);
+        self.exec("UPDATE projects SET kind = 'assistant', name = 'Runwick 비서' WHERE id = ?1", [p]);
+        (p, ws)
+    }
+
+    fn kind(&self, project: Uuid) -> String {
+        self.text("SELECT kind FROM projects WHERE id = ?1", project)
+    }
+}
+
+#[test]
+fn assistant_projects_sync_with_their_kind() {
+    let (_r, url) = bare_repo();
+    let a = Dev::new("MacBook Pro");
+    let (ap, aws) = a.assistant("assistant-a");
+    let s = a.session(ap, aws, "비서 대화");
+    a.message(s, 0, "비서 답변");
+    let (np, _) = a.project("앱");
+    a.connect(&url);
+    a.sync();
+    assert!(a.remote_text(&format!("projects/{ap}.json")).contains("\"kind\": \"assistant\""));
+
+    let b = Dev::new("Mac mini");
+    let (bp, _) = b.assistant("assistant-b");
+    b.connect(&url);
+    let r = b.sync();
+    assert_eq!(imported(&r, SyncKind::Messages), 1);
+    assert_eq!(b.kind(ap), "assistant");
+    assert_eq!(b.kind(np), "normal");
+    assert_eq!(b.text("SELECT title FROM sessions WHERE id = ?1", s), "비서 대화");
+    assert_eq!(b.count("SELECT COUNT(*) FROM messages"), 1);
+    // B keeps its own assistant project next to A's.
+    assert_eq!(b.kind(bp), "assistant");
+    assert_eq!(b.count("SELECT COUNT(*) FROM projects WHERE kind = 'assistant'"), 2);
+}
+
+#[test]
+fn another_computers_assistant_is_never_unlinked() {
+    let (_r, url) = bare_repo();
+    let a = Dev::new("MacBook Pro");
+    a.assistant("assistant-a");
+    a.connect(&url);
+    a.sync();
+    let b = Dev::new("Mac mini");
+    // Not offered for linking in the connect preview either.
+    let pre = b.preview(&url).0;
+    assert!(pre.unlinked_projects.is_empty(), "{:?}", pre.unlinked_projects);
+    b.connect(&url);
+    b.sync();
+    assert_eq!(b.count("SELECT COUNT(*) FROM projects WHERE kind = 'assistant'"), 1);
+    let unlinked = b.store.with(|c| super::kinds::projects::unlinked(&b.home, c, &b.device)).unwrap();
+    assert!(unlinked.is_empty(), "{unlinked:?}");
+}
+
+#[test]
+fn a_folder_with_the_same_origin_is_never_linked_to_an_assistant_project() {
+    let (_r, url) = bare_repo();
+    let a = Dev::new("MacBook Pro");
+    let (ap, _) = a.assistant("assistant-a");
+    a.exec("UPDATE projects SET remote_url = 'https://github.com/me/app' WHERE id = ?1", [ap]);
+    a.connect(&url);
+    a.sync();
+    let b = Dev::new("Mac mini");
+    b.connect(&url);
+    b.sync();
+    let hit =
+        b.store.with(|c| super::kinds::projects::match_unlinked(&b.home, c, "git@github.com:me/app.git")).unwrap();
+    assert_eq!(hit, None);
+}
+
+#[test]
+fn old_project_files_without_a_kind_stay_normal() {
+    let (_r, url) = bare_repo();
+    let a = Dev::new("MacBook Pro");
+    let (p, _) = a.project("앱");
+    a.connect(&url);
+    a.sync();
+    let b = Dev::new("Mac mini");
+    b.connect(&url);
+    // The same file as an older Runwick wrote it, without `kind`.
+    let path = format!("projects/{p}.json");
+    let mut v: serde_json::Value = serde_json::from_str(&b.remote_text(&path)).unwrap();
+    v.as_object_mut().unwrap().remove("kind");
+    b.push_raw(&[(path, serde_json::to_string_pretty(&v).unwrap())]);
+    b.sync();
+    assert_eq!(b.kind(p), "normal");
+}
+
+#[test]
+fn a_file_without_a_kind_does_not_reveal_an_assistant_project() {
+    let (_r, url) = bare_repo();
+    let a = Dev::new("MacBook Pro");
+    let (ap, _) = a.assistant("assistant-a");
+    a.connect(&url);
+    a.sync();
+    let b = Dev::new("Mac mini");
+    b.connect(&url);
+    b.sync();
+    assert_eq!(b.kind(ap), "assistant");
+    // An older Runwick on another computer rewrites the file without `kind`, and an unknown
+    // value reads the same way.
+    let path = format!("projects/{ap}.json");
+    let mut v: serde_json::Value = serde_json::from_str(&a.remote_text(&path)).unwrap();
+    v.as_object_mut().unwrap().remove("kind");
+    v["name"] = "새 이름".into();
+    a.push_raw(&[(path.clone(), serde_json::to_string_pretty(&v).unwrap())]);
+    b.sync();
+    assert_eq!(b.text("SELECT name FROM projects WHERE id = ?1", ap), "새 이름");
+    assert_eq!(b.kind(ap), "assistant");
+    v["kind"] = "from-the-future".into();
+    v["name"] = "또 새 이름".into();
+    a.push_raw(&[(path, serde_json::to_string_pretty(&v).unwrap())]);
+    b.sync();
+    assert_eq!(b.text("SELECT name FROM projects WHERE id = ?1", ap), "또 새 이름");
+    assert_eq!(b.kind(ap), "assistant");
+}
+
 #[test]
 fn only_finished_delegation_records_travel() {
     let (_r, url) = bare_repo();

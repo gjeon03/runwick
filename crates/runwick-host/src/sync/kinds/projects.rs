@@ -59,7 +59,7 @@ pub fn render(cx: &Cx, c: &Connection, out: &mut BTreeMap<String, Value>) -> rus
         }
     }
     let mut st = c.prepare(&format!(
-        "SELECT id, name, root, favorite, archived, created_at, remote_url, order_index, group_id, placement_updated_at FROM projects p WHERE {SYNCED}"
+        "SELECT id, name, root, favorite, archived, created_at, remote_url, order_index, group_id, placement_updated_at, kind FROM projects p WHERE {SYNCED}"
     ))?;
     let rows = st.query_map([], |r| {
         Ok((
@@ -73,10 +73,12 @@ pub fn render(cx: &Cx, c: &Connection, out: &mut BTreeMap<String, Value>) -> rus
             r.get::<_, i64>(7)?,
             r.get::<_, Option<Uuid>>(8)?,
             r.get::<_, String>(9)?,
+            r.get::<_, String>(10)?,
         ))
     })?;
     for row in rows {
-        let (id, name, root, favorite, archived, created_at, remote_url, order_index, group_id, updated_at) = row?;
+        let (id, name, root, favorite, archived, created_at, remote_url, order_index, group_id, updated_at, kind) =
+            row?;
         let mut roots = others.remove(&id).unwrap_or_default();
         if !is_unlinked(cx.home, &root) {
             roots.insert(cx.device.host_id.to_string(), json!({ "device": cx.device.name, "path": root }));
@@ -88,6 +90,7 @@ pub fn render(cx: &Cx, c: &Connection, out: &mut BTreeMap<String, Value>) -> rus
                 "name": name,
                 "favorite": favorite,
                 "archived": archived,
+                "kind": kind,
                 "created_at": created_at,
                 "remote_url": remote_url.as_deref().map(runwick_core::api::sync::without_credentials),
                 "roots": Value::Object(roots),
@@ -114,6 +117,10 @@ pub fn apply(cx: &Cx, c: &Connection, path: &str, merged: Option<&Value>) -> Res
     }
     let created_at = ts_text(v, "created_at")?;
     let remote_url = opt_str(v, "remote_url").map(|u| runwick_core::api::sync::without_credentials(&u));
+    // A missing or unknown kind is not a statement: an older Runwick rewrites the file without
+    // it, and that must not turn an assistant project into a visible one. Only a record that is
+    // new here falls back to `normal`.
+    let kind = opt_str(v, "kind").filter(|k| matches!(k.as_str(), "normal" | "assistant"));
     let (favorite, archived) = (bool_field(v, "favorite"), bool_field(v, "archived"));
     let roots = v.get("roots").and_then(Value::as_object).cloned().unwrap_or_default();
     let db = |e: rusqlite::Error| e.to_string();
@@ -147,8 +154,9 @@ pub fn apply(cx: &Cx, c: &Connection, path: &str, merged: Option<&Value>) -> Res
     let exists = super::project_exists(c, id).map_err(db)?;
     if exists {
         c.execute(
-            "UPDATE projects SET name = ?2, favorite = ?3, archived = ?4, remote_url = COALESCE(?5, remote_url) WHERE id = ?1",
-            params![id, name, favorite, archived, remote_url],
+            "UPDATE projects SET name = ?2, favorite = ?3, archived = ?4, remote_url = COALESCE(?5, remote_url),
+                kind = COALESCE(?6, kind) WHERE id = ?1",
+            params![id, name, favorite, archived, remote_url, kind],
         )
         .map_err(db)?;
     } else {
@@ -157,9 +165,9 @@ pub fn apply(cx: &Cx, c: &Connection, path: &str, merged: Option<&Value>) -> Res
         let is_git = root.is_dir() && crate::git::find_repo_root(&root).is_some();
         let now = ts_to_sql(&runwick_core::now());
         c.execute(
-            "INSERT INTO projects (id, name, root, is_git, favorite, archived, created_at, remote_url, order_index)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT COALESCE(MIN(order_index), 0) - 1 FROM projects WHERE group_id IS NULL))",
-            params![id, name, root_s, is_git, favorite, archived, created_at, remote_url],
+            "INSERT INTO projects (id, name, root, is_git, favorite, archived, created_at, remote_url, kind, order_index)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, (SELECT COALESCE(MIN(order_index), 0) - 1 FROM projects WHERE group_id IS NULL))",
+            params![id, name, root_s, is_git, favorite, archived, created_at, remote_url, kind.as_deref().unwrap_or("normal")],
         )
         .map_err(db)?;
         c.execute(
@@ -263,7 +271,7 @@ pub fn unlinked(
     me: &super::Device,
 ) -> rusqlite::Result<Vec<runwick_core::api::sync::UnlinkedProject>> {
     let names = super::Names::load(c, me)?;
-    let mut st = c.prepare("SELECT id, name, root, remote_url FROM projects WHERE archived = 0 ORDER BY name")?;
+    let mut st = c.prepare("SELECT id, name, root, remote_url FROM projects WHERE archived = 0 AND kind = 'normal' ORDER BY name")?;
     let rows: Vec<(Uuid, String, String, Option<String>)> =
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
     let mut out = Vec::new();
@@ -286,7 +294,7 @@ pub fn unlinked(
 /// opened). Only one clear match counts.
 pub fn match_unlinked(home: &Path, c: &Connection, remote_url: &str) -> rusqlite::Result<Option<Uuid>> {
     let want = runwick_core::api::sync::normalize_remote(remote_url);
-    let mut st = c.prepare("SELECT id, root, remote_url FROM projects WHERE remote_url IS NOT NULL")?;
+    let mut st = c.prepare("SELECT id, root, remote_url FROM projects WHERE remote_url IS NOT NULL AND kind = 'normal'")?;
     let rows: Vec<(Uuid, String, String)> =
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
     let hits: Vec<Uuid> = rows

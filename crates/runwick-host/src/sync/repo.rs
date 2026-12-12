@@ -227,6 +227,10 @@ fn known(c: &Connection, kind: SyncKind, f: &str) -> rusqlite::Result<bool> {
 }
 
 fn linked_here(c: &Connection, home: &Path, device: &Device, v: &serde_json::Value) -> rusqlite::Result<bool> {
+    // Another computer's assistant project is never offered for linking to a folder.
+    if kinds::opt_str(v, "kind").as_deref() == Some("assistant") {
+        return Ok(true);
+    }
     let Some(id) = kinds::opt_uuid(v, "id") else {
         return Ok(true);
     };
