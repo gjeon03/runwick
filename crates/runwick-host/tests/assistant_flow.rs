@@ -5,7 +5,7 @@
 use runwick_core::api::assistant::*;
 use runwick_core::api::collab::*;
 use runwick_core::api::ctl::*;
-use runwick_core::api::projects::{ById, Project, ProjectKind, ProjectUpdate, ProjectsUpdate, Workspace};
+use runwick_core::api::projects::{ById, Project, ProjectKind, ProjectUpdate, ProjectsList, ProjectsUpdate, Workspace};
 use runwick_core::api::sessions::*;
 use runwick_core::api::worktree::{Create, WorktreeCreate};
 use runwick_core::rpc::{Message, Method, RpcError, codes};
@@ -1019,4 +1019,446 @@ async fn undoing_a_worktree_removes_only_an_untouched_one() {
     assert_eq!(undo().await.unwrap().status, CardStatus::Undone);
     assert!(!dir.exists());
     assert!(places(&t, w.id).1.archived);
+}
+
+// --- Projects and worktrees ---
+
+/// The cards of a conversation, newest first.
+async fn cards_of(t: &T, me: SessionId) -> Vec<Card> {
+    t.call::<AssistantCards>(ById { id: me }).await.unwrap()
+}
+
+/// Answer the next waiting card as the person; `before` runs first, while it still waits.
+async fn answer_with(t: &T, me: SessionId, allow: bool, before: impl FnOnce(&Card)) -> Card {
+    for _ in 0..200 {
+        if let Some(card) = cards_of(t, me).await.into_iter().find(|c| c.status == CardStatus::Waiting) {
+            before(&card);
+            return t.call::<AssistantDecide>(Decide { card_id: card.id, allow }).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no card waited");
+}
+
+/// A command that waits for the person, answered as soon as its card shows.
+async fn asked<M: Method>(t: &T, me: SessionId, p: M::Params, allow: bool) -> Result<M::Output, RpcError> {
+    tokio::join!(ctl::<M>(t, me, p), answer_with(t, me, allow, |_| {})).0
+}
+
+fn folder() -> std::path::PathBuf {
+    std::fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap()
+}
+
+fn add(path: &std::path::Path, name: Option<&str>) -> ProjectAdd {
+    ProjectAdd { path: path.to_string_lossy().into_owned(), name: name.map(str::to_string) }
+}
+
+fn edit(target: &str) -> ProjectEdit {
+    ProjectEdit { target: target.into(), name: None, favorite: None, archived: None }
+}
+
+fn project_of(t: &T, id: uuid::Uuid) -> Project {
+    runwick_host::projects::get_project(&t.host.store, id).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn registering_a_folder_records_a_card() {
+    let t = T::new();
+    let me = assistant(&t).await;
+    let dir = folder();
+    let row = ctl::<CtlProjectAdd>(&t, me, add(&dir, Some("Shop"))).await.unwrap();
+    assert_eq!(row.project.name, "Shop");
+    assert_eq!(row.project.root, dir.to_string_lossy());
+    assert_eq!(row.place.reference, "p:Shop");
+    let card = cards_of(&t, me).await.remove(0);
+    assert_eq!(
+        (card.kind, card.status, card.summary.as_str()),
+        (CardKind::ProjectAdd, CardStatus::Done, "프로젝트 등록 · Shop")
+    );
+    assert_eq!(card.target.project_id, Some(row.project.id));
+    assert!(card.target.workspace_id.is_some());
+    assert!(card.detail.as_deref().unwrap().contains(&*dir.to_string_lossy()));
+    assert!(card.can_undo);
+    // Undo archives what it created.
+    let undone = t.call::<AssistantUndo>(ById { id: card.id }).await.unwrap();
+    assert_eq!(undone.status, CardStatus::Undone);
+    assert!(project_of(&t, row.project.id).archived);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn registering_a_known_folder_returns_it_without_a_card() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let me = assistant(&t).await;
+    let known = places(&t, ws).0;
+    let row = ctl::<CtlProjectAdd>(&t, me, add(&dir, Some("Other name"))).await.unwrap();
+    assert_eq!((row.project.id, row.project.name.as_str()), (known.id, known.name.as_str()));
+    assert!(cards_of(&t, me).await.is_empty(), "undo of a card for it could archive the person's project");
+    // Through `~` or a link the folder is the same one.
+    let link = folder().join("link");
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    assert_eq!(ctl::<CtlProjectAdd>(&t, me, add(&link, None)).await.unwrap().project.id, known.id);
+    assert!(cards_of(&t, me).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_assistant_folder_cannot_be_registered() {
+    let t = T::new();
+    let me = assistant(&t).await;
+    let home = runwick_core::paths::home();
+    let inside = runwick_core::paths::assistant_dir().join("sub");
+    std::fs::create_dir_all(&inside).unwrap();
+    let outside = folder();
+    let link = outside.join("into-home");
+    std::os::unix::fs::symlink(&home, &link).unwrap();
+    let around = outside.join("x");
+    std::fs::create_dir_all(&around).unwrap();
+    let dotdot = home.join("sub").join("..");
+    std::fs::create_dir_all(home.join("sub")).unwrap();
+    let before = t.call::<ProjectsList>(()).await.unwrap().len();
+    let cases = [
+        runwick_core::paths::assistant_dir(),
+        inside,
+        home.clone(),
+        link.clone(),
+        link.join("assistant"),
+        dotdot,
+        around.join("..").join("into-home"),
+    ];
+    for path in cases {
+        let e = ctl::<CtlProjectAdd>(&t, me, add(&path, None)).await.unwrap_err();
+        assert_eq!(e.code, codes::INVALID, "{}", path.display());
+    }
+    assert_eq!(t.call::<ProjectsList>(()).await.unwrap().len(), before, "nothing was registered");
+    // A folder above it is the person's to register.
+    let above = std::fs::canonicalize(home.parent().unwrap()).unwrap();
+    ctl::<CtlProjectAdd>(&t, me, add(&above, None)).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relative_or_missing_path_is_refused() {
+    let t = T::new();
+    let me = assistant(&t).await;
+    let file = folder().join("file.txt");
+    std::fs::write(&file, "x").unwrap();
+    for path in ["relative/dir", ".", "", "/no/such/folder/here", &file.to_string_lossy()] {
+        let e = ctl::<CtlProjectAdd>(&t, me, ProjectAdd { path: path.into(), name: None }).await.unwrap_err();
+        assert_eq!(e.code, codes::INVALID, "{path:?}");
+    }
+    let empty = ctl::<CtlProjectAdd>(&t, me, add(&folder(), Some("  "))).await.unwrap_err();
+    assert_eq!(empty.code, codes::INVALID);
+    assert!(ctl::<CtlProjects>(&t, me, ()).await.unwrap().is_empty());
+    assert!(cards_of(&t, me).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn adding_an_archived_projects_folder_brings_it_back() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let me = assistant(&t).await;
+    let known = places(&t, ws).0;
+    t.call::<ProjectsUpdate>(ProjectUpdate { id: known.id, archived: Some(true), ..Default::default() }).await.unwrap();
+    assert!(ctl::<CtlProjects>(&t, me, ()).await.unwrap().is_empty(), "archived is out of reach");
+    let row = ctl::<CtlProjectAdd>(&t, me, add(&dir, Some("ignored"))).await.unwrap();
+    assert_eq!((row.project.id, row.project.archived), (known.id, false));
+    assert_eq!(row.project.name, known.name);
+    let card = cards_of(&t, me).await.remove(0);
+    assert_eq!((card.kind, card.status), (CardKind::ProjectUpdate, CardStatus::Done));
+    assert!(card.summary.starts_with("프로젝트 다시 쓰기"), "{}", card.summary);
+    assert!(!card.can_undo, "undo would archive the person's project");
+    assert_eq!(card.target.project_id, Some(known.id));
+    assert_eq!(card.target.workspace_id, Some(ws));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn adding_a_linked_worktrees_folder_attaches_it_to_its_project() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let me = assistant(&t).await;
+    let known = places(&t, ws).0;
+    let linked = folder().join("linked");
+    git(&dir, &["worktree", "add", "-q", "-b", "side", &linked.to_string_lossy()]);
+    let row = ctl::<CtlProjectAdd>(&t, me, add(&linked, None)).await.unwrap();
+    assert_eq!(row.project.id, known.id);
+    let card = cards_of(&t, me).await.remove(0);
+    assert_eq!((card.kind, card.status), (CardKind::ProjectUpdate, CardStatus::Done));
+    assert!(card.summary.starts_with("작업 공간 연결"), "{}", card.summary);
+    assert!(!card.can_undo);
+    let attached = card.target.workspace_id.unwrap();
+    assert_ne!(attached, ws);
+    assert_eq!(places(&t, attached).1.path, std::fs::canonicalize(&linked).unwrap().to_string_lossy());
+    // Again: nothing changes, nothing is said.
+    ctl::<CtlProjectAdd>(&t, me, add(&linked, None)).await.unwrap();
+    assert_eq!(cards_of(&t, me).await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn archiving_waits_for_the_person() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let normal = t.parent(ws).await;
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    let target = refs::project_ref(&p);
+    let archive = || ProjectEdit { archived: Some(true), ..edit(&target) };
+
+    let e = asked::<CtlProjectUpdate>(&t, me, archive(), false).await.unwrap_err();
+    assert_eq!(e.code, codes::DECLINED);
+    assert!(!project_of(&t, p.id).archived);
+    assert_eq!(cards_of(&t, me).await[0].status, CardStatus::Denied);
+
+    let (out, answered) = tokio::join!(
+        ctl::<CtlProjectUpdate>(&t, me, archive()),
+        answer_with(&t, me, true, |card| {
+            // What the person is asked about: the folder and what happens to running work.
+            let detail = card.detail.as_deref().unwrap();
+            assert!(detail.contains(&*dir.to_string_lossy()) && detail.contains("1개"), "{detail}");
+            assert_eq!(card.kind, CardKind::ProjectArchive);
+            assert_eq!(card.target.project_id, Some(p.id));
+            assert!(!project_of(&t, p.id).archived, "nothing before the answer");
+        })
+    );
+    assert!(out.unwrap().project.archived);
+    assert_eq!(answered.id, cards_of(&t, me).await[0].id);
+    assert!(project_of(&t, p.id).archived);
+    assert_eq!(cards_of(&t, me).await[0].status, CardStatus::Done);
+    assert!(running(&t, normal), "archiving a project leaves its sessions running");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn renaming_and_favoriting_happen_at_once_and_leave_a_card() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    let row = ctl::<CtlProjectUpdate>(
+        &t,
+        me,
+        ProjectEdit { name: Some("  Renamed ".into()), favorite: Some(true), ..edit(&refs::project_ref(&p)) },
+    )
+    .await
+    .unwrap();
+    assert_eq!((row.project.name.as_str(), row.project.favorite), ("Renamed", true));
+    assert_eq!(row.place.reference, "p:Renamed");
+    let card = cards_of(&t, me).await.remove(0);
+    assert_eq!((card.kind, card.status), (CardKind::ProjectUpdate, CardStatus::Done));
+    assert!(card.summary.contains("Renamed") && !card.can_undo);
+    assert_eq!(card.target.project_id, Some(p.id));
+    assert!(card.detail.as_deref().unwrap().contains(&p.name), "the old name is said too");
+
+    let n = cards_of(&t, me).await.len();
+    let invalid = |what: &str, e: RpcError| assert_eq!(e.code, codes::INVALID, "{what}: {}", e.message);
+    let target = "p:Renamed";
+    invalid("nothing to change", ctl::<CtlProjectUpdate>(&t, me, edit(target)).await.unwrap_err());
+    invalid(
+        "empty name",
+        ctl::<CtlProjectUpdate>(&t, me, ProjectEdit { name: Some(" ".into()), ..edit(target) }).await.unwrap_err(),
+    );
+    for combined in [
+        ProjectEdit { archived: Some(true), name: Some("x".into()), ..edit(target) },
+        ProjectEdit { archived: Some(true), favorite: Some(false), ..edit(target) },
+    ] {
+        invalid("archive with more", ctl::<CtlProjectUpdate>(&t, me, combined).await.unwrap_err());
+    }
+    let back =
+        ctl::<CtlProjectUpdate>(&t, me, ProjectEdit { archived: Some(false), ..edit(target) }).await.unwrap_err();
+    invalid("bringing back", back.clone());
+    assert!(back.message.contains("project_add") || back.message.contains("폴더"), "{}", back.message);
+    assert_eq!(ctl::<CtlProjectUpdate>(&t, me, edit("p:nope")).await.unwrap_err().code, codes::NOT_FOUND);
+    assert_eq!(cards_of(&t, me).await.len(), n, "a refusal leaves no card");
+    assert!(!project_of(&t, p.id).archived && project_of(&t, p.id).name == "Renamed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_places_in_reach_are_listed() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let (hidden, _hidden_dir) = t.repo();
+    let me = assistant(&t).await;
+    let archived = places(&t, hidden).0;
+    t.call::<ProjectsUpdate>(ProjectUpdate { id: archived.id, archived: Some(true), ..Default::default() })
+        .await
+        .unwrap();
+    let rows = ctl::<CtlProjects>(&t, me, ()).await.unwrap();
+    let p = places(&t, ws).0;
+    assert_eq!(rows.iter().map(|r| r.project.id).collect::<Vec<_>>(), vec![p.id], "no archived, no assistant project");
+    let listed = ctl::<CtlWorkspaces>(&t, me, Target { target: rows[0].place.reference.clone() }).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].workspace.id, ws);
+    assert_eq!(refs::find_workspace(&t.host.store, &listed[0].place.reference).unwrap().1.id, ws);
+    let gone = ctl::<CtlWorkspaces>(&t, me, Target { target: refs::project_ref(&archived) }).await.unwrap_err();
+    assert_eq!(gone.code, codes::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn worktree_new_then_undo_and_remove() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    let new = |branch: &str| WorktreeNew { project: refs::project_ref(&p), branch: branch.into() };
+
+    let row = ctl::<CtlWorktreeNew>(&t, me, new("feat/one")).await.unwrap();
+    let w = row.workspace.clone();
+    assert_eq!((w.name.as_str(), w.branch.as_deref()), ("feat-one", Some("feat/one")));
+    assert_eq!(w.kind, runwick_core::api::projects::WorkspaceKind::Worktree);
+    assert_eq!(refs::find_workspace(&t.host.store, &row.place.reference).unwrap().1.id, w.id);
+    assert!(std::path::Path::new(&w.path).join("a.txt").is_file());
+    assert!(t.host.sessions.running_ids().iter().all(|id| *id == me), "no CLI is started");
+    let made = cards_of(&t, me).await.remove(0);
+    assert_eq!((made.kind, made.status), (CardKind::WorktreeNew, CardStatus::Done));
+    assert_eq!((made.target.project_id, made.target.workspace_id), (Some(p.id), Some(w.id)));
+    assert!(made.can_undo);
+    let undone = t.call::<AssistantUndo>(ById { id: made.id }).await.unwrap();
+    assert_eq!(undone.status, CardStatus::Undone);
+    assert!(!std::path::Path::new(&w.path).exists());
+
+    // A worktree somebody worked in is not undone.
+    let again = ctl::<CtlWorktreeNew>(&t, me, new("feat/two")).await.unwrap().workspace;
+    std::fs::write(std::path::Path::new(&again.path).join("a.txt"), "changed\n").unwrap();
+    let card = cards_of(&t, me).await.remove(0);
+    let e = t.call::<AssistantUndo>(ById { id: card.id }).await.unwrap_err();
+    assert_eq!(e.code, codes::CONFLICT);
+    assert!(std::path::Path::new(&again.path).exists());
+
+    // Removing goes through a card. Clean the change first.
+    git(std::path::Path::new(&again.path), &["checkout", "--", "a.txt"]);
+    let target = Target { target: refs::workspace_ref(&p, &again) };
+    let denied = asked::<CtlWorktreeRemove>(&t, me, target.clone(), false).await.unwrap_err();
+    assert_eq!(denied.code, codes::DECLINED);
+    assert!(std::path::Path::new(&again.path).exists());
+    let (out, _) = tokio::join!(
+        ctl::<CtlWorktreeRemove>(&t, me, target.clone()),
+        answer_with(&t, me, true, |card| {
+            assert_eq!(card.kind, CardKind::WorktreeRemove);
+            assert_eq!((card.target.project_id, card.target.workspace_id), (Some(p.id), Some(again.id)));
+            let detail = card.detail.as_deref().unwrap();
+            assert!(detail.contains(&again.path) && detail.contains("feat/two"), "{detail}");
+            assert!(detail.contains("남아요") && detail.contains("0개"), "{detail}");
+            assert!(std::path::Path::new(&again.path).exists());
+        })
+    );
+    out.unwrap();
+    assert!(!std::path::Path::new(&again.path).exists());
+    assert!(places(&t, again.id).1.archived);
+    let ended = cards_of(&t, me).await.remove(0);
+    assert_eq!((ended.kind, ended.status), (CardKind::WorktreeRemove, CardStatus::Done));
+    // The branch and its commits stay.
+    let branches =
+        std::process::Command::new("git").args(["branch", "--list", "feat/two"]).current_dir(&_dir).output().unwrap();
+    assert!(String::from_utf8_lossy(&branches.stdout).contains("feat/two"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn worktree_new_refuses_what_cannot_be_made_and_leaves_no_card() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let plain = folder();
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    let project = refs::project_ref(&p);
+    git(&dir, &["branch", "taken"]);
+    let before = cards_of(&t, me).await.len();
+    for branch in ["taken", "bad branch name", "", "a..b"] {
+        let e = ctl::<CtlWorktreeNew>(&t, me, WorktreeNew { project: project.clone(), branch: branch.into() })
+            .await
+            .unwrap_err();
+        assert!([codes::INVALID, codes::CONFLICT].contains(&e.code.as_str()), "{branch:?}: {}", e.message);
+    }
+    // A folder that is no repository.
+    let row = ctl::<CtlProjectAdd>(&t, me, add(&plain, Some("plain"))).await.unwrap();
+    let e = ctl::<CtlWorktreeNew>(&t, me, WorktreeNew { project: row.place.reference, branch: "x".into() })
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, codes::INVALID);
+    let nope = ctl::<CtlWorktreeNew>(&t, me, WorktreeNew { project: "p:nope".into(), branch: "x".into() }).await;
+    assert_eq!(nope.unwrap_err().code, codes::NOT_FOUND);
+    assert_eq!(cards_of(&t, me).await.len(), before + 1, "only the registration of the plain folder");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn worktree_remove_refuses_work_in_it_and_the_default_workspace() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    let w = ctl::<CtlWorktreeNew>(&t, me, WorktreeNew { project: refs::project_ref(&p), branch: "feat/busy".into() })
+        .await
+        .unwrap();
+    let target = Target { target: w.place.reference.clone() };
+    let dir = std::path::PathBuf::from(&w.workspace.path);
+    let before = cards_of(&t, me).await.len();
+    let refused = async |what: &str, want: &str| {
+        let e = ctl::<CtlWorktreeRemove>(&t, me, target.clone()).await.unwrap_err();
+        assert_eq!(e.code, want, "{what}: {}", e.message);
+        assert!(dir.exists(), "{what}");
+        assert_eq!(cards_of(&t, me).await.len(), before, "{what}: no card to answer");
+    };
+    std::fs::write(dir.join("new.txt"), "x").unwrap();
+    refused("an untracked file", codes::CONFLICT).await;
+    std::fs::remove_file(dir.join("new.txt")).unwrap();
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    refused("a changed file", codes::CONFLICT).await;
+    git(&dir, &["checkout", "--", "a.txt"]);
+    let live = window_start(&t, w.workspace.id).await.session.id;
+    refused("a running session", codes::CONFLICT).await;
+    end(&t, live).await;
+    let default = Target { target: refs::workspace_ref(&p, &places(&t, ws).1) };
+    let e = ctl::<CtlWorktreeRemove>(&t, me, default).await.unwrap_err();
+    assert_eq!(e.code, codes::INVALID, "{}", e.message);
+    assert_eq!(cards_of(&t, me).await.len(), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worktree_that_changes_while_its_card_waits_is_not_removed() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    let w = ctl::<CtlWorktreeNew>(&t, me, WorktreeNew { project: refs::project_ref(&p), branch: "feat/late".into() })
+        .await
+        .unwrap();
+    let dir = std::path::PathBuf::from(&w.workspace.path);
+    let (out, _) = tokio::join!(
+        ctl::<CtlWorktreeRemove>(&t, me, Target { target: w.place.reference.clone() }),
+        answer_with(&t, me, true, |_| std::fs::write(dir.join("late.txt"), "work\n").unwrap())
+    );
+    assert_eq!(out.unwrap_err().code, codes::CONFLICT);
+    assert!(dir.join("late.txt").is_file());
+    let card = cards_of(&t, me).await.remove(0);
+    assert_eq!((card.kind, card.status), (CardKind::WorktreeRemove, CardStatus::Failed));
+    assert!(card.error.is_some());
+    assert!(!places(&t, w.workspace.id).1.archived);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn names_with_hidden_characters_are_shown_clean_and_still_resolve() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    let sneaky = "ab\u{200b}c\u{202e}d\u{e0041}";
+    t.call::<ProjectsUpdate>(ProjectUpdate { id: p.id, name: Some(sneaky.into()), ..Default::default() })
+        .await
+        .unwrap();
+    let hidden = |s: &str| s.chars().any(|c| matches!(c, '\u{200b}' | '\u{202e}' | '\u{e0041}'));
+    let rows = ctl::<CtlProjects>(&t, me, ()).await.unwrap();
+    assert_eq!(rows[0].project.name, "abcd");
+    assert!(!hidden(&rows[0].place.reference) && !hidden(&rows[0].place.label));
+    assert!(
+        rows[0].place.reference.starts_with("p:/"),
+        "a changed name is named by its folder: {}",
+        rows[0].place.reference
+    );
+    // The reference leads back, and so does the filtered name and the original one.
+    for target in [rows[0].place.reference.as_str(), "p:abcd", sneaky] {
+        let listed = ctl::<CtlWorkspaces>(&t, me, Target { target: target.into() }).await.unwrap();
+        assert_eq!(listed[0].workspace.id, ws, "{target:?}");
+        assert!(!hidden(&listed[0].place.reference) && !hidden(&listed[0].workspace.name));
+    }
+    // A name the assistant gives is stored as the person sees it.
+    let named = ctl::<CtlProjectAdd>(&t, me, add(&folder(), Some("new\u{200b}name"))).await.unwrap();
+    assert_eq!(named.project.name, "newname");
+    assert_eq!(project_of(&t, named.project.id).name, "newname");
+    assert!(!hidden(&cards_of(&t, me).await[0].summary));
 }

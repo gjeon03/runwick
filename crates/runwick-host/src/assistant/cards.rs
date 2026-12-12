@@ -36,8 +36,8 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 mod text;
-pub(super) use text::shown;
-use text::{MAX_DETAIL, MAX_LABEL, MAX_LINE, one, one_line, shorten};
+use text::{MAX_DETAIL, MAX_LABEL, MAX_LINE, one, shorten};
+pub(super) use text::{one_line, shown};
 
 /// How long a card waits for the person.
 pub const CONFIRM_WAIT: Duration = Duration::from_secs(300);

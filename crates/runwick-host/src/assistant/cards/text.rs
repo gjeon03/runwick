@@ -79,7 +79,7 @@ pub fn shown(text: &str) -> String {
 
 /// [`shown`] as a single line.
 pub fn one_line(text: &str) -> String {
-    refs::line(&shown(text))
+    refs::single_line(&shown(text))
 }
 
 /// Scripts that write with marks on their letters, as the blocks that hold both.

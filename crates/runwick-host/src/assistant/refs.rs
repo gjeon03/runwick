@@ -54,14 +54,16 @@ pub fn note_ref(id: Uuid) -> String {
 /// where the name fits several.
 pub fn project_place(store: &Store, p: &Project) -> Place {
     let (name, label) = (project_ref(p), folder_label(&p.root));
-    let clear = find_project(store, &name).is_ok_and(|found| found.id == p.id);
+    // A name the filter had to change is not what the person typed, so the folder names it.
+    let clear = line(&p.name) == p.name.trim() && find_project(store, &name).is_ok_and(|found| found.id == p.id);
     Place { reference: if clear { name } else { format!("p:{label}") }, label }
 }
 
 /// [`project_place`] for a workspace.
 pub fn workspace_place(store: &Store, p: &Project, w: &Workspace) -> Place {
     let (name, label) = (workspace_ref(p, w), folder_label(&w.path));
-    let clear = find_workspace(store, &name).is_ok_and(|(_, found)| found.id == w.id);
+    let plain_names = line(&p.name) == p.name.trim() && line(&w.name) == w.name.trim();
+    let clear = plain_names && find_workspace(store, &name).is_ok_and(|(_, found)| found.id == w.id);
     Place { reference: if clear { name } else { format!("w:{label}") }, label }
 }
 
@@ -163,12 +165,22 @@ fn workspace_itself_in_reach(w: &Workspace) -> bool {
     !w.archived && w.remote.is_none()
 }
 
-fn projects_in_reach(store: &Store) -> Result<Vec<Project>, RpcError> {
+pub fn projects_in_reach(store: &Store) -> Result<Vec<Project>, RpcError> {
     Ok(list_projects(store).map_err(db_err)?.into_iter().filter(project_itself_in_reach).collect())
 }
 
 /// Projects at the folder `text`; when there is none, those with that name. The folder comes
 /// first because it is what tells two projects with one name apart.
+/// The workspaces of `project` that references reach, in the order the store lists them.
+pub fn workspaces_in_reach(store: &Store, project: ProjectId) -> Result<Vec<Workspace>, RpcError> {
+    let all = list_workspaces(
+        store,
+        &runwick_core::api::projects::WorkspaceQuery { project_id: Some(project), ..Default::default() },
+    )
+    .map_err(db_err)?;
+    Ok(all.into_iter().filter(workspace_itself_in_reach).collect())
+}
+
 fn projects_called<'a>(all: &'a [Project], text: &str) -> Vec<&'a Project> {
     let folder = folder_spellings(text);
     let there: Vec<&Project> = all.iter().filter(|p| is_at(&p.root, &folder)).collect();
@@ -229,8 +241,15 @@ fn tail(id: Uuid) -> String {
     id.simple().to_string()[24..].to_string()
 }
 
-/// A name, title or path from the person's data as part of one terminal line.
+/// A name or title from the person's data as part of one terminal line, passed through the same
+/// filter as the cards: nothing that draws nothing or turns the text around it.
 pub(super) fn line(text: &str) -> String {
+    super::cards::one_line(text)
+}
+
+/// The weaker form of [`line`] that [`line`] builds on, and that compares folders: a folder is
+/// found by what it is called, and a filter that merges unusual names would merge two folders.
+pub(super) fn single_line(text: &str) -> String {
     runwick_core::nfc::hangul(&plain(text).replace(['\n', '\t'], " "))
 }
 
@@ -251,13 +270,13 @@ fn folder_spellings(text: &str) -> Vec<String> {
         None if text.starts_with('/') => PathBuf::from(text),
         _ => return Vec::new(),
     };
-    let mut out = vec![line(path.to_string_lossy().trim_end_matches('/'))];
-    out.extend(path.canonicalize().ok().map(|p| line(&p.to_string_lossy())));
+    let mut out = vec![single_line(path.to_string_lossy().trim_end_matches('/'))];
+    out.extend(path.canonicalize().ok().map(|p| single_line(&p.to_string_lossy())));
     out
 }
 
 fn is_at(path: &str, folder: &[String]) -> bool {
-    !folder.is_empty() && folder.contains(&line(path))
+    !folder.is_empty() && folder.contains(&single_line(path))
 }
 
 #[cfg(test)]
