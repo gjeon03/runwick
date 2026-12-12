@@ -319,7 +319,7 @@ async fn carry(src: &Path, target: &Path) -> Result<String, String> {
 
 /// A worktree row of the source's project. Written like `projects` writes its own rows
 /// (`kind = 'worktree'`, with the start point as `base_ref`).
-fn link(host: &Host, src: &Workspace, path: &str, name: &str, base: &str) -> Result<Workspace, RpcError> {
+pub(crate) fn link(host: &Host, src: &Workspace, path: &str, name: &str, base: &str) -> Result<Workspace, RpcError> {
     let canonical = std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or(path.to_string());
     let id = Uuid::now_v7();
     let now = ts_to_sql(&runwick_core::now());

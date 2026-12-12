@@ -1613,23 +1613,37 @@ async fn a_worktree_whose_record_failed_is_linked_again_or_said_to_be_left() {
     let (ws, dir) = t.repo();
     let me = assistant(&t).await;
     let p = places(&t, ws).0;
-    // The first link of "feat-one" fails; the second try (named after the branch) works. Neither
-    // link of "feat-two" does.
+    // The first link of "feat-one" is lost (the insert is skipped once); its second try works.
+    // Every link of "feat-two" fails.
     t.host
         .store
         .with(|c| {
             c.execute_batch(
-                "CREATE TRIGGER no_link BEFORE INSERT ON workspaces
-                 WHEN NEW.kind = 'worktree' AND NEW.name IN ('feat-one', 'feat-two', 'feat/two')
+                "CREATE TABLE tries (n INTEGER);
+                 CREATE TRIGGER lose_once BEFORE INSERT ON workspaces
+                 WHEN NEW.name = 'feat-one' AND (SELECT COUNT(*) FROM tries) = 0
+                 BEGIN INSERT INTO tries VALUES (1); SELECT RAISE(IGNORE); END;
+                 CREATE TRIGGER no_link BEFORE INSERT ON workspaces
+                 WHEN NEW.kind = 'worktree' AND NEW.name = 'feat-two'
                  BEGIN SELECT RAISE(ABORT, 'no link'); END;",
             )
         })
         .unwrap();
+    let projects_before = t.call::<ProjectsList>(()).await.unwrap().len();
     let row = new_worktree(&t, me, &p, "feat/one").await.unwrap();
     assert_eq!(row.workspace.branch.as_deref(), Some("feat/one"));
+    assert!(row.workspace.base_ref.is_some(), "linked like a created one, with its start point");
+    assert_eq!(t.call::<ProjectsList>(()).await.unwrap().len(), projects_before, "no project was added");
     let card = cards_of(&t, me).await.remove(0);
     assert_eq!((card.kind, card.target.workspace_id), (CardKind::WorktreeNew, Some(row.workspace.id)));
     assert!(card.detail.as_deref().unwrap().contains("다시"), "{:?}", card.detail);
+    // It starts from where it began, so a commit in it is work an undo must not remove.
+    let folder = std::path::Path::new(&row.workspace.path);
+    std::fs::write(folder.join("a.txt"), "more\n").unwrap();
+    git(folder, &["commit", "-qam", "work"]);
+    let e = t.call::<AssistantUndo>(ById { id: card.id }).await.unwrap_err();
+    assert_eq!(e.code, codes::CONFLICT);
+    assert!(folder.is_dir());
 
     let e = new_worktree(&t, me, &p, "feat/two").await.unwrap_err();
     assert!(!e.message.contains("만들지 못했어요"), "it was made: {}", e.message);
@@ -1808,4 +1822,81 @@ async fn a_git_setting_that_hides_new_files_does_not_hide_them_from_a_removal() 
     assert_eq!(e.code, codes::CONFLICT);
     assert!(e.message.contains(".env"), "{}", e.message);
     assert!(std::path::Path::new(&other.path).join(".env").is_file());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_ignored_entry_is_on_the_card_or_the_removal_is_refused() {
+    let t = T::new();
+    let (ws, _main) = ignoring_repo(&t);
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    let w = new_worktree(&t, me, &p, "feat/many").await.unwrap();
+    let dir = std::path::PathBuf::from(&w.workspace.path);
+    let target = Target { target: w.place.reference.clone() };
+    for n in 0..11 {
+        std::fs::write(dir.join(format!("trace-{n:02}.log")), "x").unwrap();
+    }
+    let mut detail = String::new();
+    let (out, _) = tokio::join!(
+        ctl::<CtlWorktreeRemove>(&t, me, target.clone()),
+        answer_with(&t, me, false, |c| detail = c.detail.clone().unwrap())
+    );
+    assert_eq!(out.unwrap_err().code, codes::DECLINED);
+    for n in 0..11 {
+        assert!(detail.contains(&format!("trace-{n:02}.log")), "{detail}");
+    }
+    assert!(detail.contains("11개") && !detail.contains("외 "), "{detail}");
+
+    // More than a card can show: refused, and the window can remove it.
+    for n in 0..300 {
+        std::fs::write(dir.join(format!("{}-{n:03}.log", "long".repeat(40))), "x").unwrap();
+    }
+    let before = cards_of(&t, me).await.len();
+    let e = ctl::<CtlWorktreeRemove>(&t, me, target).await.unwrap_err();
+    assert_eq!(e.code, codes::CONFLICT, "{}", e.message);
+    assert!(e.message.contains("창"), "{}", e.message);
+    assert_eq!(cards_of(&t, me).await.len(), before);
+    assert!(dir.is_dir());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn archive_and_rename_cards_show_folder_names_on_one_line() {
+    let t = T::new();
+    let me = assistant(&t).await;
+    let dir = folder().join("two\nlines");
+    std::fs::create_dir_all(&dir).unwrap();
+    let row = ctl::<CtlProjectAdd>(&t, me, add(&dir, None)).await.unwrap();
+    assert!(row.project.root.contains("two"));
+    let renamed =
+        ctl::<CtlProjectUpdate>(&t, me, ProjectEdit { name: Some("new name".into()), ..edit(&row.place.reference) })
+            .await
+            .unwrap();
+    let card = cards_of(&t, me).await.remove(0);
+    assert_eq!(card.detail.as_deref().unwrap().lines().count(), 1, "{:?}", card.detail);
+    let mut detail = String::new();
+    let (out, _) = tokio::join!(
+        ctl::<CtlProjectUpdate>(&t, me, ProjectEdit { archived: Some(true), ..edit(&renamed.place.reference) }),
+        answer_with(&t, me, false, |c| detail = c.detail.clone().unwrap())
+    );
+    assert_eq!(out.unwrap_err().code, codes::DECLINED);
+    assert_eq!(detail.lines().count(), 2, "{detail:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn undo_leaves_a_folder_made_again_outside_runwick() {
+    let t = T::new();
+    let (ws, main) = t.repo();
+    let me = assistant(&t).await;
+    let p = places(&t, ws).0;
+    let w = new_worktree(&t, me, &p, "feat/reborn").await.unwrap().workspace;
+    let made = cards_of(&t, me).await.remove(0);
+    let dir = std::path::Path::new(&w.path);
+    // The person's own git makes the same folder and branch again; no record changes.
+    git(&main, &["worktree", "remove", &w.path]);
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    git(&main, &["worktree", "add", "-q", &w.path, "feat/reborn"]);
+    assert!(!places(&t, w.id).1.archived);
+    let e = t.call::<AssistantUndo>(ById { id: made.id }).await.unwrap_err();
+    assert_eq!(e.code, codes::CONFLICT, "{}", e.message);
+    assert!(dir.join("a.txt").is_file());
 }

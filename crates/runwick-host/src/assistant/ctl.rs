@@ -280,7 +280,7 @@ async fn project_update(host: &Arc<Host>, me: SessionId, p: ProjectEdit) -> Resu
     if p.archived == Some(true) {
         let detail = format!(
             "폴더: {}\n실행 중인 세션 {}개는 그대로 실행돼요 / its running sessions keep running",
-            project.root,
+            one_line(&project.root),
             running_in_project(host, &project)
         );
         let target = CardTarget { project_id: Some(project.id), ..Default::default() };
@@ -301,7 +301,7 @@ async fn project_update(host: &Arc<Host>, me: SessionId, p: ProjectEdit) -> Resu
     let name = p.name.as_deref().map(given_name).transpose()?;
     let mut lines = Vec::new();
     if let Some(name) = &name {
-        lines.push(format!("이름: {} → {name}", project.name));
+        lines.push(format!("이름: {} → {name}", one_line(&project.name)));
     }
     if let Some(favorite) = p.favorite {
         lines.push(format!("즐겨찾기: {}", if favorite { "켬" } else { "끔" }));
@@ -343,9 +343,10 @@ async fn worktree_new(host: &Arc<Host>, me: SessionId, p: WorktreeNew) -> Result
             format!("이미 있는 branch예요 / the branch already exists: {}", one_line(&branch)),
         ));
     }
+    let name = branch.replace('/', "-");
     let create = Create {
         workspace_id: source.id,
-        name: branch.replace('/', "-"),
+        name: name.clone(),
         branch: branch.clone(),
         base: None,
         use_existing_branch: false,
@@ -369,13 +370,14 @@ async fn worktree_new(host: &Arc<Host>, me: SessionId, p: WorktreeNew) -> Result
                     one_line(&why)
                 )));
             };
-            // The folder and the branch exist; only its record is missing. Opening the folder
-            // links a worktree of a known project, as it does for the window.
-            match open_folder(store, &folder) {
-                Ok(o) if o.project.id == project.id && o.workspace.kind == WorkspaceKind::Worktree => {
+            // The folder and the branch exist; only its record is missing. Link it as `create`
+            // does, from where the new folder starts.
+            let base = git(Path::new(&folder), &["rev-parse", "HEAD"]).await.unwrap_or_default();
+            match worktree::link(host, &source, &folder, &name, &base) {
+                Ok(linked) => {
                     host.bus.changed(&[topic::PROJECTS, topic::WORKSPACES]);
-                    note = Some("기록이 한 번 실패해 폴더를 다시 연결했어요");
-                    o.workspace
+                    note = Some("기록이 한 번 실패해 다시 연결했어요");
+                    linked
                 }
                 _ => {
                     let why = one_line(&failed.unwrap_or_default());
@@ -425,9 +427,6 @@ async fn removable(host: &Arc<Host>, id: uuid::Uuid) -> Result<RemoveCheck, RpcE
     }
     Ok(check)
 }
-
-/// How many ignored entries a card names.
-const NAMED_IGNORED: usize = 10;
 
 /// What a removal is about to delete, as the person is shown it and as it has to be again once
 /// they allow it.
@@ -491,14 +490,20 @@ async fn worktree_remove(host: &Arc<Host>, me: SessionId, target: &str) -> Resul
         detail.push_str(&format!("\n올리지 않은 커밋 {unpushed}개"));
     }
     if !shown.ignored.is_empty() {
-        let n = shown.ignored.len();
-        detail.push_str(&format!("\n폴더와 함께 지워지는, git이 무시하는 파일·폴더 {n}개:"));
-        for name in shown.ignored.iter().take(NAMED_IGNORED) {
+        detail.push_str(&format!("\n폴더와 함께 지워지는, git이 무시하는 파일·폴더 {}개:", shown.ignored.len()));
+        for name in &shown.ignored {
             detail.push_str(&format!("\n- {}", one_line(name)));
         }
-        if n > NAMED_IGNORED {
-            detail.push_str(&format!("\n외 {}개", n - NAMED_IGNORED));
-        }
+    }
+    // A card shows all of what the person allows, or nothing is asked.
+    if cards::shown(&detail).len() > cards::MAX_DETAIL {
+        return Err(RpcError::new(
+            codes::CONFLICT,
+            format!(
+                "지워질 무시된 파일·폴더가 {}개로 너무 많아 카드에 다 보여 줄 수 없어요. 창에서 worktree를 지워 주세요 / too many ignored files to show on a card; remove the worktree in the window",
+                shown.ignored.len()
+            ),
+        ));
     }
     let summary = format!("worktree 지우기 · {} · {}", project.name, space.name);
     let id = space.id;
