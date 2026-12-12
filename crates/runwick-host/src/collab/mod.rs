@@ -172,6 +172,14 @@ fn rt(host: &Arc<Host>) -> Arc<Runtime> {
     engine::of(host)
 }
 
+/// Run `f` while no delivery or new delegation is deciding (the engine's assignment lock), for
+/// changes that move requests between parents. `f` must not wait for anything that takes the lock.
+pub(crate) async fn exclusive<T>(host: &Arc<Host>, f: impl FnOnce() -> T) -> T {
+    let rt = rt(host);
+    let _assign = rt.assign.lock().await;
+    f()
+}
+
 /// Tell windows the delegation state changed and wake the delivery loop.
 pub(crate) fn changed(host: &Arc<Host>) {
     host.bus.changed(&[topic::COLLAB]);
@@ -730,6 +738,20 @@ fn direct(host: &Arc<Host>, p: Direct) -> Result<(), RpcError> {
 async fn retry(host: &Arc<Host>, caller: Caller, p: Retry) -> Result<Delegated, RpcError> {
     let prev = db::get(&host.store, p.id)?;
     let source = person_or_owner(caller, prev.parent_id)?;
+    if p.mode == RetryMode::Continue
+        && let Caller::Session(me) = caller
+    {
+        // Continuing writes to the worker: only the conversation it works for now may do that
+        // (a takeover can have moved it to another one).
+        let current = crate::sessions::session_record(&host.store, prev.worker_id)
+            .map_err(|_| RpcError::not_found("작업자 세션을 찾을 수 없어요"))?
+            .parent_id;
+        if current != Some(me) {
+            return Err(denied(
+                "이 작업자는 이제 다른 대화의 것이에요 / this worker now belongs to another conversation",
+            ));
+        }
+    }
     let note = p.note.as_deref().map(plain);
     let note = note.as_deref().map(str::trim).filter(|n| !n.is_empty());
     match p.mode {

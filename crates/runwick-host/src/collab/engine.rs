@@ -150,6 +150,9 @@ pub fn worker_cwd(host: &Host, worker: SessionId) -> Option<PathBuf> {
 
 /// Look at every open request once. Returns whether any request is open.
 async fn tick(host: &Arc<Host>, rt: &Runtime) -> bool {
+    // Deliveries and new delegations decide on free slots one at a time. The lock comes before
+    // the read: a request must not be judged by a parent or a hold that changed meanwhile.
+    let _assign = rt.assign.lock().await;
     let open = match db::open(&host.store) {
         Ok(v) => v,
         Err(e) => {
@@ -160,8 +163,6 @@ async fn tick(host: &Arc<Host>, rt: &Runtime) -> bool {
     if open.is_empty() {
         return false;
     }
-    // Deliveries and new delegations decide on free slots one at a time.
-    let _assign = rt.assign.lock().await;
     let ctx = Ctx {
         limit: guidance::load(&host.store).auto_limit as usize,
         held: db::held_parents(&host.store).unwrap_or_default().into_iter().collect(),

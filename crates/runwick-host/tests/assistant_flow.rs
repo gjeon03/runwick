@@ -159,11 +159,14 @@ async fn taking_over_keeps_the_persons_pause() {
     let b = t.call::<AssistantStart>(start(Tool::Claude, Some(a_id))).await.unwrap();
     let held = t.call::<CollabOverview>(()).await.unwrap().held_parents;
     assert!(held.contains(&b.session.id), "the new conversation is paused too");
-    assert!(!held.contains(&a_id), "nothing open is left on the old one");
+    assert!(held.contains(&a_id), "the old conversation keeps running, so it stays paused");
+    // New work from the old conversation stays queued too.
+    let later = t.call::<CollabDelegate>(delegate(a_id, Tool::Claude, "from the old one", "later-key")).await.unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
     let r = request(&t, queued.request.id).await;
     assert_eq!(r.status, ReqStatus::Queued, "paused work does not start by itself");
     assert_eq!(r.parent_id, Some(b.session.id));
+    assert_eq!(request(&t, later.request.id).await.status, ReqStatus::Queued);
 
     t.call::<CollabHold>(Hold { parent_id: b.session.id, held: false }).await.unwrap();
     t.until(queued.request.id, "delivery after release", |r| r.status != ReqStatus::Queued).await;
@@ -220,6 +223,82 @@ async fn only_an_assistant_conversation_can_be_taken_over() {
         assert_eq!(err.code, codes::INVALID, "{source}");
     }
     let err = t.call::<AssistantStart>(start(Tool::Claude, Some(uuid::Uuid::now_v7()))).await.unwrap_err();
-    assert!(err.code == codes::NOT_FOUND || err.code == codes::INVALID);
+    assert_eq!(err.code, codes::INVALID);
     assert_eq!(count().await, before, "nothing was started");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_old_conversation_cannot_continue_a_worker_that_moved() {
+    let t = T::new();
+    let a = t.call::<AssistantStart>(start(Tool::Claude, None)).await.unwrap();
+    let a_id = a.session.id;
+    let d = t.call::<CollabDelegate>(delegate(a_id, Tool::Claude, "finish", "k")).await.unwrap();
+    t.until(d.request.id, "done", |r| r.status == ReqStatus::Done).await;
+    let retry = Retry { id: d.request.id, mode: RetryMode::Continue, note: None, cols: 100, rows: 30 };
+
+    // A parent that still has its worker continues it.
+    let again = t.call_as::<CollabRetry>(Some(a_id), retry.clone()).await.unwrap();
+    t.until(again.request.id, "continued", |r| r.status == ReqStatus::Done).await;
+
+    let b = t.call::<AssistantStart>(start(Tool::Claude, Some(a_id))).await.unwrap();
+    assert_eq!(session(&t, d.worker.session.id).await.session.parent_id, Some(b.session.id));
+    let count = || async {
+        t.call::<CollabList>(RequestQuery { worker_id: Some(d.worker.session.id), ..Default::default() })
+            .await
+            .unwrap()
+            .len()
+    };
+    let before = count().await;
+    let err = t.call_as::<CollabRetry>(Some(a_id), retry).await.unwrap_err();
+    assert_eq!(err.code, codes::DENIED, "{err:?}");
+    assert_eq!(count().await, before, "the worker received nothing");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_moves_when_the_new_conversation_did_not_start() {
+    let t = T::new();
+    let a = t.call::<AssistantStart>(start(Tool::Claude, None)).await.unwrap();
+    let a_id = a.session.id;
+    t.call::<CollabHold>(Hold { parent_id: a_id, held: true }).await.unwrap();
+    let open = t.call::<CollabDelegate>(delegate(a_id, Tool::Codex, "stay open", "k")).await.unwrap();
+    mark_owned(&t, open.worker.session.id, a_id);
+    // The CLIs are no longer on the run's PATH: the new conversation cannot start.
+    t.host.sessions.set_env_hook(std::sync::Arc::new(|_| runwick_host::sessions::env::EnvOverlay {
+        version: 1,
+        set: vec![("PATH".into(), "/usr/bin:/bin".into())],
+        unset: vec![],
+    }));
+    let b = t.call::<AssistantStart>(start(Tool::Claude, Some(a_id))).await.unwrap();
+    assert!(b.live.as_ref().is_some_and(|l| l.error.is_some()), "{:?}", b.live);
+    assert_eq!(request(&t, open.request.id).await.parent_id, Some(a_id));
+    assert_eq!(session(&t, open.worker.session.id).await.session.parent_id, Some(a_id));
+    assert_eq!(owned_by(&t, open.worker.session.id), Some(a_id));
+    let held = t.call::<CollabOverview>(()).await.unwrap().held_parents;
+    assert!(held.contains(&a_id) && !held.contains(&b.session.id));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_takeover_waits_for_the_delivery_lock() {
+    let t = std::sync::Arc::new(T::new());
+    let a = t.call::<AssistantStart>(start(Tool::Claude, None)).await.unwrap();
+    let a_id = a.session.id;
+    t.call::<CollabHold>(Hold { parent_id: a_id, held: true }).await.unwrap();
+    let open = t.call::<CollabDelegate>(delegate(a_id, Tool::Codex, "stay open", "k")).await.unwrap();
+
+    let lock = runwick_host::collab::engine::of(&t.host);
+    let guard = lock.assign.lock().await;
+    let t2 = t.clone();
+    let task = tokio::spawn(async move { t2.call::<AssistantStart>(start(Tool::Claude, Some(a_id))).await });
+    // The new session appears, then the takeover must be waiting for the lock.
+    for _ in 0..100 {
+        if t.call::<AssistantGet>(()).await.unwrap().conversations.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(request(&t, open.request.id).await.parent_id, Some(a_id), "nothing moves while delivery decides");
+    drop(guard);
+    let b = task.await.unwrap().unwrap();
+    assert_eq!(request(&t, open.request.id).await.parent_id, Some(b.session.id));
 }

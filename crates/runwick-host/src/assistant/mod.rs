@@ -100,7 +100,8 @@ async fn start(host: &Arc<Host>, p: StartAssistant) -> Result<SessionInfo, RpcEr
     }
     // Checked before anything starts: a refused takeover must not leave a new session behind.
     if let Some(from) = p.inherit_from {
-        let old = sessions::session_record(&host.store, from)?;
+        let old = sessions::session_record(&host.store, from)
+            .map_err(|_| RpcError::invalid("이어받을 대화를 찾을 수 없어요"))?;
         if !is_assistant(&host.store, &old) || old.origin_device.is_some() {
             return Err(RpcError::invalid("이어받을 대화가 이 컴퓨터의 비서 대화가 아니에요"));
         }
@@ -120,8 +121,12 @@ async fn start(host: &Arc<Host>, p: StartAssistant) -> Result<SessionInfo, RpcEr
         },
     )
     .await?;
+    // A conversation whose CLI did not start gets nothing: the old one keeps its work.
+    if info.live.as_ref().is_some_and(|l| l.error.is_some()) {
+        return Ok(info);
+    }
     if let Some(from) = p.inherit_from {
-        take_over(&host.store, from, info.session.id).map_err(db_err)?;
+        collab::exclusive(host, || take_over(&host.store, from, info.session.id)).await.map_err(db_err)?;
         host.bus.changed(&[topic::SESSIONS]);
         collab::changed(host);
     }
@@ -129,8 +134,9 @@ async fn start(host: &Arc<Host>, p: StartAssistant) -> Result<SessionInfo, RpcEr
 }
 
 /// A new conversation takes over what an older one still has open: its unfinished delegations,
-/// the workers running for it, what it owns, and the person's pause. All in one transaction, so
-/// no moved request can start before the pause covers it. The old conversation keeps running.
+/// the workers running for it, what it owns, and the person's pause. All in one transaction
+/// (run by `start` while no delivery is deciding), so no moved request can start before the pause
+/// covers it. The old conversation keeps running, so its own pause stays too.
 fn take_over(store: &Store, old: Uuid, new: Uuid) -> rusqlite::Result<()> {
     let open = collab::db::OPEN;
     store.tx(|tx| {
@@ -164,13 +170,6 @@ fn take_over(store: &Store, old: Uuid, new: Uuid) -> rusqlite::Result<()> {
             params![old, new],
         )?;
         tx.execute("UPDATE assistant_owned SET assistant_id = ?2 WHERE assistant_id = ?1", params![old, new])?;
-        tx.execute(
-            &format!(
-                "DELETE FROM collab_holds WHERE parent_id = ?1
-                 AND NOT EXISTS (SELECT 1 FROM collab_requests WHERE parent_id = ?1 AND status IN {open})"
-            ),
-            [old],
-        )?;
         Ok(())
     })
 }
@@ -477,6 +476,12 @@ mod tests {
                 .unwrap();
         }
 
+        fn key_of(store: &Store, id: Uuid) -> Option<String> {
+            store
+                .with(|c| c.query_row("SELECT idem_key FROM collab_requests WHERE id = ?1", [id], |r| r.get(0)))
+                .unwrap()
+        }
+
         fn parent_of(store: &Store, id: Uuid) -> Uuid {
             store
                 .with(|c| c.query_row("SELECT parent_id FROM collab_requests WHERE id = ?1", [id], |r| r.get(0)))
@@ -497,6 +502,9 @@ mod tests {
             assert_eq!(parent_of(&store, moved), new);
             assert_eq!(parent_of(&store, clash), new);
             assert_eq!(parent_of(&store, blocker), new);
+            assert_eq!(key_of(&store, moved).as_deref(), Some("same"), "no clash, the key stays");
+            assert_eq!(key_of(&store, clash), None, "the clashing key is dropped");
+            assert_eq!(key_of(&store, blocker).as_deref(), Some("again"));
         }
 
         #[test]
@@ -515,7 +523,11 @@ mod tests {
             let held: Vec<Uuid> = store
                 .with(|c| c.prepare("SELECT parent_id FROM collab_holds")?.query_map([], |r| r.get(0))?.collect())
                 .unwrap();
-            assert_eq!(held, vec![new]);
+            let mut want = vec![old, new];
+            want.sort();
+            let mut held = held;
+            held.sort();
+            assert_eq!(held, want, "the old conversation keeps running, so its pause stays");
         }
     }
 }
