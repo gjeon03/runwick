@@ -2,13 +2,15 @@
 //! assistant folder (guide files the person may edit) and the project record that points at it.
 
 use crate::host::Host;
-use crate::store::Migration;
+use crate::projects::{DEFAULT_WORKSPACE_NAME, get_project, get_workspace};
+use crate::store::{Migration, db_err, ts_to_sql};
 use runwick_core::api::projects::{Project, Workspace};
 use runwick_core::paths;
 use runwick_core::rpc::{RpcError, topic};
 use rusqlite::{OptionalExtension, params};
 use std::path::Path;
 use std::sync::Arc;
+use uuid::Uuid;
 
 pub const MIGRATIONS: &[Migration] =
     &[("assistant_1_project_kind", "ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'normal';")];
@@ -38,26 +40,80 @@ fn ensure_in(host: &Arc<Host>, dir: &Path) -> Result<(Project, Workspace), RpcEr
         .to_string_lossy()
         .to_string();
 
-    let existing: Option<uuid::Uuid> = host
+    // Never `open_folder`: it would attach this folder to a person's project (a repository
+    // above it, a synced project with the same origin) and the rename below would hijack it.
+    let now = ts_to_sql(&runwick_core::now());
+    let (project_id, workspace_id, changed) = host
         .store
-        .with(|c| {
-            c.query_row("SELECT id FROM projects WHERE kind = 'assistant' AND root = ?1", [&root], |r| r.get(0))
-                .optional()
-        })
-        .map_err(crate::store::db_err)?;
-    let opened = crate::projects::open_folder(&host.store, &root)?;
-    if existing.is_none() {
-        host.store
-            .with(|c| {
-                c.execute(
-                    "UPDATE projects SET kind = 'assistant', name = ?2 WHERE id = ?1",
-                    params![opened.project.id, ASSISTANT_NAME],
+        .tx(|tx| {
+            let mut changed = false;
+            let found: Option<(Uuid, String, bool)> = tx
+                .query_row("SELECT id, kind, archived FROM projects WHERE root = ?1", [&root], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .optional()?;
+            let project_id = match found {
+                None => {
+                    let id = Uuid::now_v7();
+                    tx.execute(
+                        "INSERT INTO projects (id, name, root, is_git, created_at, last_opened_at, kind, order_index, placement_updated_at)
+                         VALUES (?1, ?2, ?3, 0, ?4, ?4, 'assistant',
+                            (SELECT COALESCE(MIN(order_index), 0) - 1 FROM projects WHERE group_id IS NULL), ?4)",
+                        params![id, ASSISTANT_NAME, root, now],
+                    )?;
+                    changed = true;
+                    id
+                }
+                Some((id, kind, archived)) => {
+                    if kind != "assistant" {
+                        tx.execute(
+                            "UPDATE projects SET kind = 'assistant', name = ?2 WHERE id = ?1",
+                            params![id, ASSISTANT_NAME],
+                        )?;
+                        changed = true;
+                    }
+                    if archived {
+                        tx.execute("UPDATE projects SET archived = 0 WHERE id = ?1", [id])?;
+                        changed = true;
+                    }
+                    id
+                }
+            };
+            let ws: Option<(Uuid, bool)> = tx
+                .query_row(
+                    "SELECT id, archived FROM workspaces
+                     WHERE project_id = ?1 AND path = ?2 AND kind = 'default' AND remote_device_id IS NULL
+                     ORDER BY archived LIMIT 1",
+                    params![project_id, root],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
-            })
-            .map_err(crate::store::db_err)?;
+                .optional()?;
+            let workspace_id = match ws {
+                None => {
+                    let id = Uuid::now_v7();
+                    tx.execute(
+                        "INSERT INTO workspaces (id, project_id, name, path, kind, created_at, last_used_at)
+                         VALUES (?1, ?2, ?3, ?4, 'default', ?5, ?5)",
+                        params![id, project_id, DEFAULT_WORKSPACE_NAME, root, now],
+                    )?;
+                    changed = true;
+                    id
+                }
+                Some((id, archived)) => {
+                    if archived {
+                        tx.execute("UPDATE workspaces SET archived = 0 WHERE id = ?1", [id])?;
+                        changed = true;
+                    }
+                    id
+                }
+            };
+            Ok((project_id, workspace_id, changed))
+        })
+        .map_err(db_err)?;
+    if changed {
         host.bus.changed(&[topic::PROJECTS, topic::WORKSPACES]);
     }
-    Ok((crate::projects::get_project(&host.store, opened.project.id)?, opened.workspace))
+    Ok((get_project(&host.store, project_id)?, get_workspace(&host.store, workspace_id)?))
 }
 
 /// Create the folder; on the very first run (no marker) also write the guide files that do not
@@ -178,7 +234,59 @@ mod tests {
     fn an_existing_home_folder_keeps_its_kind() {
         let host = test_host();
         let tmp = tempfile::tempdir().unwrap();
-        let opened = crate::projects::open_folder(&host.store, &tmp.path().to_string_lossy()).unwrap();
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let opened = crate::projects::open_folder(&host.store, &other.to_string_lossy()).unwrap();
         assert_eq!(opened.project.kind, ProjectKind::Normal);
+        let dir = tmp.path().join("assistant");
+        let (a, _) = ensure_in(&host, &dir).unwrap();
+        ensure_in(&host, &dir).unwrap();
+        assert_ne!(a.id, opened.project.id);
+        let kept = crate::projects::get_project(&host.store, opened.project.id).unwrap();
+        assert_eq!(kept.kind, ProjectKind::Normal);
+        assert_eq!(kept.name, opened.project.name);
+    }
+
+    #[test]
+    fn an_open_repository_above_the_folder_is_left_alone() {
+        let host = test_host();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".git")).unwrap();
+        let outer = crate::projects::open_folder(&host.store, &tmp.path().to_string_lossy()).unwrap();
+        let dir = tmp.path().join("assistant");
+        let (a, ws) = ensure_in(&host, &dir).unwrap();
+        assert_ne!(a.id, outer.project.id);
+        assert_eq!(a.kind, ProjectKind::Assistant);
+        assert_eq!(ws.project_id, a.id);
+        let after = crate::projects::get_project(&host.store, outer.project.id).unwrap();
+        assert_eq!(after.kind, ProjectKind::Normal);
+        assert_eq!(after.name, outer.project.name);
+        assert_eq!(after.last_opened_at, outer.project.last_opened_at);
+        let wss = crate::projects::list_workspaces(
+            &host.store,
+            &runwick_core::api::projects::WorkspaceQuery { project_id: Some(outer.project.id), include_archived: true },
+        )
+        .unwrap();
+        assert_eq!(wss.len(), 1);
+    }
+
+    #[test]
+    fn an_archived_assistant_project_comes_back() {
+        let host = test_host();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("assistant");
+        let (a, ws) = ensure_in(&host, &dir).unwrap();
+        host.store
+            .with(|c| {
+                c.execute("UPDATE projects SET archived = 1", [])?;
+                c.execute("UPDATE workspaces SET archived = 1", [])
+            })
+            .unwrap();
+        let (b, ws2) = ensure_in(&host, &dir).unwrap();
+        assert_eq!(b.id, a.id);
+        assert!(!b.archived);
+        assert_eq!(ws2.id, ws.id);
+        assert!(!ws2.archived);
+        assert_eq!(ws2.project_id, a.id);
     }
 }
