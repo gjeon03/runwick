@@ -3268,6 +3268,8 @@ dependencies = [
  "alacritty_terminal",
  "anyhow",
  "chrono",
+ "icu_normalizer",
+ "icu_properties",
  "ignore",
  "libc",
  "runwick-core",

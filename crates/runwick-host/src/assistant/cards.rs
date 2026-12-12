@@ -211,9 +211,10 @@ pub async fn confirmed<T>(
     })?;
     drop(waiter);
     match status {
-        CardStatus::Running => {}
-        CardStatus::Denied => return Err(declined("사용자가 거절했어요 / the person declined")),
-        _ => {
+        None => return Err(RpcError::not_found("카드가 없어져 하지 않았어요 / the card is gone, so it was not done")),
+        Some(CardStatus::Running) => {}
+        Some(CardStatus::Denied) => return Err(declined("사용자가 거절했어요 / the person declined")),
+        Some(_) => {
             changed(host);
             return Err(declined("5분 안에 답이 없어 하지 않았어요 / no answer within 5 minutes"));
         }
@@ -232,8 +233,9 @@ pub async fn confirmed<T>(
     out.map(|done| done.value)
 }
 
-/// Save how a card ended in a task of its own, again and again while the store refuses. Not where
-/// the action stopped: that may be a panic, and a second one there would end the host.
+/// Save how a card ended in a task of its own, again and again while the store refuses. A card
+/// that is gone needs no second try. Not where the action stopped: that may be a panic, and a
+/// second one there would end the host.
 fn end_later(host: Arc<Host>, id: Uuid, end: End) {
     // Without a runtime the host is stopping; `settle_at_start` closes the card then.
     let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
@@ -451,15 +453,16 @@ fn advance(store: &Store, id: Uuid, to: CardStatus) -> Result<Option<Card>, RpcE
         .map_err(db_err)
 }
 
-/// The command stops waiting: a card without an answer expires. Returns what the card is then.
-fn end_wait(store: &Store, id: Uuid) -> Result<CardStatus, RpcError> {
+/// The command stops waiting: a card without an answer expires. Returns what the card is then;
+/// `None` when it is gone, for example because a backup was restored.
+fn end_wait(store: &Store, id: Uuid) -> Result<Option<CardStatus>, RpcError> {
     store
         .tx(|tx| {
             tx.execute(
                 "UPDATE assistant_cards SET status = ?3 WHERE id = ?1 AND status = ?2",
                 params![id, name(CardStatus::Waiting), name(CardStatus::Expired)],
             )?;
-            tx.query_row("SELECT status FROM assistant_cards WHERE id = ?1", [id], |r| named(r, 0))
+            tx.query_row("SELECT status FROM assistant_cards WHERE id = ?1", [id], |r| named(r, 0)).optional()
         })
         .map_err(db_err)
 }

@@ -35,6 +35,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 libc = "0.2"
 sha2 = "0.10"
 similar = "3"
+# What a character is and how it composes. The window links both already (through `idna`).
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
 ignore = "0.4"
 memmap2 = "0.9"
 # macOS menu bar presence (`runwick menubar`).

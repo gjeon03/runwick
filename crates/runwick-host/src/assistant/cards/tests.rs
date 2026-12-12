@@ -675,3 +675,22 @@ async fn a_card_does_not_stay_open_when_the_store_failed() {
     let card = ended(&host, me).await;
     assert_eq!((card.status, card.target, card.error), (CardStatus::Done, made, None));
 }
+
+/// Restoring a backup replaces the cards, also one that waits.
+#[tokio::test]
+async fn a_card_that_is_gone_is_not_waited_for() {
+    let (host, me, ran) = (test_host(), Uuid::now_v7(), Arc::new(AtomicUsize::new(0)));
+    let holders = Arc::strong_count(&host);
+    let mut command = Box::pin(counted(&host, me, &ran));
+    until_it_waits(&mut command.as_mut()).await;
+    let card = only_card(&host, me);
+    host.store.with(|c| c.execute("DELETE FROM assistant_cards", [])).unwrap();
+    end_the_wait(&host, &card);
+    assert_eq!(command.as_mut().await.unwrap_err().code, codes::NOT_FOUND);
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    drop(command);
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(Arc::strong_count(&host), holders, "something still tries to save the card");
+}
