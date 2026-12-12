@@ -5,6 +5,7 @@ pub mod activity;
 pub mod assistant;
 pub mod backup;
 pub mod collab;
+pub mod ctl;
 pub mod devices;
 pub mod env;
 pub mod files;

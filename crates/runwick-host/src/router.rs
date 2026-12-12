@@ -23,10 +23,25 @@ impl Router {
         F: Fn(Ctx, M::Params) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<M::Output, RpcError>> + Send + 'static,
     {
-        let f = Arc::new(f);
+        self.add_guarded::<M, _, _, _, _>(|_: &Ctx| Ok(()), move |ctx, (), params| f(ctx, params));
+    }
+
+    /// [`Self::add`] behind `guard`, which decides before the parameters are even read: a refused
+    /// caller learns nothing from them. The handler gets what the guard returned.
+    pub fn add_guarded<M, G, T, F, Fut>(&mut self, guard: G, f: F)
+    where
+        M: Method,
+        G: Fn(&Ctx) -> Result<T, RpcError> + Send + Sync + 'static,
+        T: Send + 'static,
+        F: Fn(Ctx, T, M::Params) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<M::Output, RpcError>> + Send + 'static,
+    {
+        let f = Arc::new((guard, f));
         let handler: Handler = Arc::new(move |ctx: Ctx, params: Value| {
             let f = f.clone();
             Box::pin(async move {
+                let (guard, f) = &*f;
+                let passed = guard(&ctx)?;
                 // `()` params arrive as null; accept a missing params object for them too.
                 let params: M::Params = serde_json::from_value(params.clone())
                     .or_else(|e| {
@@ -37,7 +52,7 @@ impl Router {
                         }
                     })
                     .map_err(|e| RpcError::invalid(format!("{}: 잘못된 요청 값 ({e})", M::NAME)))?;
-                let out = f(ctx, params).await?;
+                let out = f(ctx, passed, params).await?;
                 serde_json::to_value(out).map_err(RpcError::internal)
             }) as HandlerFuture
         });
@@ -61,12 +76,18 @@ impl Router {
     pub fn has(&self, method: &str) -> bool {
         self.map.contains_key(method)
     }
+
+    /// Every registered method.
+    pub fn names(&self) -> impl Iterator<Item = &'static str> {
+        self.map.keys().copied()
+    }
 }
 
 /// What a client without the window token may call: the handshake, reading a session, and the
 /// collaboration methods, whose handlers decide themselves who the caller is (a session proven by
-/// its run's token, or nobody) and what it may do (`collab::identity`). The menu bar is started
-/// by the window and presents the token.
+/// its run's token, or nobody) and what it may do (`collab::identity`). The `ctl` methods are let
+/// through to `assistant::gate`, which accepts only the assistant's own process. The menu bar is
+/// started by the window and presents the token.
 const WITHOUT_WINDOW: &[&str] = &[
     "host.hello",
     "host.ping",
@@ -78,7 +99,7 @@ const WITHOUT_WINDOW: &[&str] = &[
 ];
 
 pub fn allowed_without_window(method: &str) -> bool {
-    WITHOUT_WINDOW.contains(&method) || method.starts_with("collab.")
+    WITHOUT_WINDOW.contains(&method) || method.starts_with("collab.") || method.starts_with("ctl.")
 }
 
 /// All features. Add one line per feature module.
@@ -111,7 +132,8 @@ pub fn build() -> Router {
 mod window_tests {
     use super::*;
     use runwick_core::api::{
-        collab::*, env::*, files::*, host::*, notes::*, prefs::*, projects::*, sessions::*, sync::*,
+        assistant::*, collab::*, ctl::*, env::*, files::*, host::*, notes::*, prefs::*, projects::*, sessions::*,
+        sync::*,
     };
 
     #[test]
@@ -139,7 +161,14 @@ mod window_tests {
         ] {
             assert!(allowed_without_window(m), "{m}");
         }
+        // The assistant's methods check the calling process themselves (`assistant::gate`).
+        for m in [CtlWhere::NAME, CtlShow::NAME] {
+            assert!(allowed_without_window(m) && r.has(m), "{m}");
+        }
         for m in [
+            AssistantGet::NAME,
+            AssistantStart::NAME,
+            AssistantFocus::NAME,
             EnvSet::NAME,
             EnvList::NAME,
             PrefsSetEditor::NAME,

@@ -1,21 +1,29 @@
 //! The assistant: a session that lives in a hidden system project. This module owns the
 //! assistant folder (guide files the person may edit) and the project record that points at it.
+//!
+//! - `gate`: who may call the `ctl` methods; `ctl`: those methods; `refs`: how they name places;
+//!   `guidance`: the launch guidance.
 
+mod ctl;
+pub mod gate;
 pub mod guidance;
+pub mod refs;
 
 use crate::host::{Ctx, Host};
 use crate::projects::{DEFAULT_WORKSPACE_NAME, get_project, get_workspace};
 use crate::router::Router;
 use crate::store::{Migration, Store, db_err, ts_to_sql};
 use crate::{collab, sessions};
-use runwick_core::api::assistant::{AssistantGet, AssistantStart, AssistantState, StartAssistant};
+use runwick_core::api::assistant::{
+    AssistantFocus, AssistantGet, AssistantStart, AssistantState, Focus, StartAssistant,
+};
 use runwick_core::api::projects::{Project, Workspace};
 use runwick_core::api::sessions::{Session, SessionInfo, SessionQuery, StartSession};
 use runwick_core::paths;
 use runwick_core::rpc::{RpcError, topic};
 use rusqlite::{OptionalExtension, params};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 pub const MIGRATIONS: &[Migration] = &[
@@ -37,9 +45,31 @@ const CLAUDE_MD: &str = "@AGENTS.md\n";
 /// `runwick ctl` commands the assistant may run without asking the CLI for permission.
 const CTL_COMMANDS: [&str; 7] = ["where", "projects", "sessions", "search", "read", "show", "wait"];
 
+/// What the assistant feature keeps in memory, one per host (`Host::assistant`).
+#[derive(Default)]
+pub struct Runtime {
+    /// Where the person looks, as the last window to say so reported it.
+    focus: Mutex<Focus>,
+}
+
+impl Runtime {
+    pub fn focus(&self) -> Focus {
+        self.focus.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set_focus(&self, focus: Focus) {
+        *self.focus.lock().unwrap_or_else(|e| e.into_inner()) = focus;
+    }
+}
+
 pub fn register(r: &mut Router) {
     r.add::<AssistantGet, _, _>(|ctx: Ctx, _: ()| async move { state(&ctx.host) });
     r.add::<AssistantStart, _, _>(|ctx: Ctx, p: StartAssistant| async move { start(&ctx.host, p).await });
+    r.add::<AssistantFocus, _, _>(|ctx: Ctx, p: Focus| async move {
+        ctx.host.assistant.set_focus(p);
+        Ok(())
+    });
+    ctl::register(r);
 }
 
 /// An assistant session lives in an assistant project and has no parent: a worker the

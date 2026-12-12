@@ -4,11 +4,12 @@
 
 #![allow(dead_code)]
 
-use runwick_core::api::collab::{CollabGet, Request, RequestId};
+use runwick_core::api::collab::{CollabGet, CollabIdentify, Identify, Request, RequestId};
 use runwick_core::api::host::HostInfo;
 use runwick_core::api::projects::ById;
 use runwick_core::api::sessions::{SessionId, StartSession, Tool};
 use runwick_core::rpc::{Method, RpcError};
+use runwick_core::wire::Frame;
 use runwick_host::collab::engine::{self, Timing};
 use runwick_host::host::{Client, Ctx, Host};
 use runwick_host::sessions::env::EnvOverlay;
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use tokio::sync::mpsc::UnboundedReceiver;
 
 /// A fake agent CLI: shows Claude Code's input box and works on every typed line by printing
 /// progress for ~2 s, writes what it got to `got-<n>.txt`, then prints `ANSWER: …`.
@@ -107,7 +109,7 @@ pub struct T {
     pub router: runwick_host::router::Router,
     pub ctx: Ctx,
     /// Frames sent to the test client (not inspected; kept so sends succeed).
-    _frames: tokio::sync::mpsc::UnboundedReceiver<runwick_core::wire::Frame>,
+    _frames: UnboundedReceiver<Frame>,
 }
 
 impl T {
@@ -151,6 +153,29 @@ impl T {
         Ok(serde_json::from_value(v).unwrap())
     }
 
+    /// A new connection that proved nothing yet, known to the host like a connected client, and
+    /// the frames it receives.
+    pub fn connect(&self) -> (Arc<Client>, UnboundedReceiver<Frame>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let client = Arc::new(Client::new(self.host.next_client_id(), tx));
+        self.host.bus.add(client.clone());
+        (client, rx)
+    }
+
+    /// A connected Runwick window.
+    pub fn window(&self) -> (Arc<Client>, UnboundedReceiver<Frame>) {
+        let (client, rx) = self.connect();
+        client.interactive.store(true, std::sync::atomic::Ordering::Relaxed);
+        (client, rx)
+    }
+
+    /// A call on a given connection.
+    pub async fn call_on<M: Method>(&self, client: &Arc<Client>, p: M::Params) -> Result<M::Output, RpcError> {
+        let ctx = Ctx { host: self.host.clone(), client: client.clone() };
+        let v = self.router.dispatch(ctx, M::NAME, serde_json::to_value(p).unwrap()).await?;
+        Ok(serde_json::from_value(v).unwrap())
+    }
+
     /// A call from another connection: `Some(session)` proved that session (as the `runwick`
     /// command does with its run's token), `None` proved nothing (a raw client).
     pub async fn call_as<M: Method>(&self, session: Option<SessionId>, p: M::Params) -> Result<M::Output, RpcError> {
@@ -159,9 +184,28 @@ impl T {
         if let Some(s) = session {
             client.set_session(s);
         }
-        let ctx = Ctx { host: self.host.clone(), client };
-        let v = self.router.dispatch(ctx, M::NAME, serde_json::to_value(p).unwrap()).await?;
-        Ok(serde_json::from_value(v).unwrap())
+        self.call_on::<M>(&client, p).await
+    }
+
+    /// A call from a connection whose socket reported `peer_pid`, after it presented `token`.
+    pub async fn call_from_pid<M: Method>(
+        &self,
+        peer_pid: u32,
+        token: Option<&str>,
+        p: M::Params,
+    ) -> Result<M::Output, RpcError> {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let client = Arc::new(Client::new(self.host.next_client_id(), tx));
+        client.set_peer_pid(peer_pid);
+        if let Some(token) = token {
+            self.call_on::<CollabIdentify>(&client, Identify { token: token.to_string() }).await?;
+        }
+        self.call_on::<M>(&client, p).await
+    }
+
+    /// The process of a session's run.
+    pub fn pid_of(&self, session: SessionId) -> u32 {
+        self.host.sessions.live(&self.host, session).and_then(|l| l.pid).expect("a running session")
     }
 
     /// A project on a fresh git repository with one commit; returns (workspace, folder).

@@ -161,6 +161,21 @@ impl Bus {
     pub fn event(&self, topic: &str, data: serde_json::Value) {
         self.broadcast(Message::event(topic, data));
     }
+
+    /// Connected Runwick windows.
+    pub fn windows(&self) -> Vec<Arc<Client>> {
+        self.all().into_iter().filter(|c| c.is_interactive()).collect()
+    }
+
+    /// An event that is only the person's to see. False when no window was there for it.
+    pub fn event_to_windows(&self, topic: &str, data: serde_json::Value) -> bool {
+        let msg = Message::event(topic, data);
+        let mut seen = false;
+        for w in self.windows() {
+            seen |= w.send(Frame::Message(msg.clone()));
+        }
+        seen
+    }
 }
 
 pub struct Host {
@@ -169,6 +184,7 @@ pub struct Host {
     pub bus: Bus,
     pub sessions: crate::sessions::Manager,
     pub tools: crate::tools::ToolCache,
+    pub assistant: crate::assistant::Runtime,
     next_client: AtomicU64,
     /// Set by `host.shutdown`; the server loop exits when notified.
     pub shutdown: tokio::sync::Notify,
@@ -182,6 +198,7 @@ impl Host {
             bus: Bus::default(),
             sessions: crate::sessions::Manager::default(),
             tools: Default::default(),
+            assistant: Default::default(),
             next_client: AtomicU64::new(1),
             shutdown: tokio::sync::Notify::new(),
         })

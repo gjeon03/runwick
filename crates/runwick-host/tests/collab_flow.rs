@@ -757,25 +757,6 @@ async fn direct_control_ends_with_its_work_or_its_run() {
 }
 
 impl T {
-    /// A call from a connection whose socket reported `peer_pid`, after it presented `token`.
-    async fn call_from_pid<M: Method>(
-        &self,
-        peer_pid: u32,
-        token: Option<&str>,
-        p: M::Params,
-    ) -> Result<M::Output, RpcError> {
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let client = Arc::new(Client::new(self.host.next_client_id(), tx));
-        client.set_peer_pid(peer_pid);
-        let ctx = Ctx { host: self.host.clone(), client };
-        if let Some(token) = token {
-            let id = Identify { token: token.to_string() };
-            self.router.dispatch(ctx.clone(), CollabIdentify::NAME, serde_json::to_value(id).unwrap()).await?;
-        }
-        let v = self.router.dispatch(ctx, M::NAME, serde_json::to_value(p).unwrap()).await?;
-        Ok(serde_json::from_value(v).unwrap())
-    }
-
     /// The session token in a shell session's environment (as `ps eww` would show it).
     async fn token_of(&self, shell: SessionId, dir: &Path) -> String {
         let out = dir.join(format!("tok-{shell}.txt"));

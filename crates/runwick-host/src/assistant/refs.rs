@@ -1,0 +1,251 @@
+//! References to places, as `runwick ctl` prints and accepts them: `p:<project>`,
+//! `w:<project>/<workspace>`, `s:<id>`, `n:<id>`.
+//!
+//! A reference reaches only what the assistant may work with on this computer. Assistant
+//! projects, anything archived, projects and workspaces of another device and closed tabs are
+//! not found, like places that do not exist. A reference that fits several places is refused
+//! with the list of them; the host never picks one.
+
+use crate::collab::plain;
+use crate::notes;
+use crate::projects::{get_project, get_workspace, list_projects, list_workspaces};
+use crate::sessions::session_record;
+use crate::store::{Store, db_err};
+use crate::sync::kinds::projects::is_unlinked;
+use runwick_core::api::ctl::Place;
+use runwick_core::api::notes::Note;
+use runwick_core::api::projects::{Project, ProjectId, ProjectKind, Workspace, WorkspaceId, WorkspaceKind};
+use runwick_core::api::sessions::{Session, SessionId};
+use runwick_core::paths;
+use runwick_core::rpc::{RpcError, codes};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+/// Places named in an ambiguous answer, at most.
+const MAX_CANDIDATES: usize = 5;
+
+const NO_PROJECT: &str = "프로젝트를 찾을 수 없어요 / no such project";
+const NO_WORKSPACE: &str = "작업 공간을 찾을 수 없어요 / no such workspace";
+const NO_SESSION: &str = "세션을 찾을 수 없어요 / no such session";
+const NO_NOTE: &str = "메모를 찾을 수 없어요 / no such note";
+const PROJECT_BY_FOLDER: &str =
+    "이름 대신 폴더로 고를 수 있어요 (p:<폴더>) / a folder picks one instead of the name (p:<folder>)";
+const WORKSPACE_BY_FOLDER: &str =
+    "이름 대신 폴더로 고를 수 있어요 (w:<폴더>) / a folder picks one instead of the name (w:<folder>)";
+const BY_FULL_ID: &str = "전체 ID로 고를 수 있어요 / the full id picks one";
+
+pub fn project_ref(p: &Project) -> String {
+    format!("p:{}", line(&p.name))
+}
+
+pub fn workspace_ref(p: &Project, w: &Workspace) -> String {
+    format!("w:{}/{}", line(&p.name), line(&w.name))
+}
+
+pub fn session_ref(id: SessionId) -> String {
+    format!("s:{}", tail(id))
+}
+
+pub fn note_ref(id: Uuid) -> String {
+    format!("n:{}", tail(id))
+}
+
+pub fn project_place(p: &Project) -> Place {
+    Place { reference: project_ref(p), label: folder_label(&p.root) }
+}
+
+pub fn workspace_place(p: &Project, w: &Workspace) -> Place {
+    Place { reference: workspace_ref(p, w), label: folder_label(&w.path) }
+}
+
+pub fn session_place(s: &Session) -> Place {
+    Place { reference: session_ref(s.id), label: line(&s.title) }
+}
+
+/// A project by its name (any case) or its folder.
+pub fn find_project(store: &Store, reference: &str) -> Result<Project, RpcError> {
+    let all = projects_in_reach(store)?;
+    let hits = projects_called(&all, strip(reference, "p:"));
+    one_of(hits, NO_PROJECT, |p| project_place(p), PROJECT_BY_FOLDER).cloned()
+}
+
+/// A workspace by its folder, or by its project and its name; without a name, the project's
+/// default workspace. Both names may hold `/`, so every split is tried and every match counts.
+pub fn find_workspace(store: &Store, reference: &str) -> Result<(Project, Workspace), RpcError> {
+    let text = strip(reference, "w:");
+    let projects = projects_in_reach(store)?;
+    let places: Vec<(&Project, Workspace)> = list_workspaces(store, &Default::default())
+        .map_err(db_err)?
+        .into_iter()
+        .filter(workspace_itself_in_reach)
+        .filter_map(|w| Some((projects.iter().find(|p| p.id == w.project_id)?, w)))
+        .collect();
+
+    let folder = folder_spellings(text);
+    let mut hits: Vec<&(&Project, Workspace)> = places.iter().filter(|(_, w)| is_at(&w.path, &folder)).collect();
+    if hits.is_empty() {
+        let splits = text.match_indices('/').map(|(i, _)| (&text[..i], Some(&text[i + 1..])));
+        for (project, name) in std::iter::once((text, None)).chain(splits) {
+            for p in projects_called(&projects, project) {
+                hits.extend(places.iter().filter(|(owner, w)| {
+                    owner.id == p.id && name.map_or(w.kind == WorkspaceKind::Default, |n| same_name(&w.name, n))
+                }));
+            }
+        }
+    }
+    let (p, w) = one_of(hits, NO_WORKSPACE, |(p, w)| workspace_place(p, w), WORKSPACE_BY_FOLDER)?;
+    Ok(((*p).clone(), w.clone()))
+}
+
+/// A session by the last 8 digits of its id, or the whole id.
+pub fn find_session(store: &Store, reference: &str) -> Result<Session, RpcError> {
+    let mut hits = Vec::new();
+    for id in ids_called(store, "sessions", strip(reference, "s:"))? {
+        hits.extend(session_in_reach(store, id)?);
+    }
+    one_of(hits, NO_SESSION, |s| Place { reference: format!("s:{}", s.id), label: line(&s.title) }, BY_FULL_ID)
+}
+
+/// A note by the last 8 digits of its id, or the whole id. The global memo has no project.
+pub fn find_note(store: &Store, reference: &str) -> Result<Note, RpcError> {
+    let mut hits = Vec::new();
+    for id in ids_called(store, "notes", strip(reference, "n:"))? {
+        let Some(note) = known(notes::get(store, id))? else { continue };
+        let in_reach = match note.project_id {
+            Some(p) => project_in_reach(store, p)?.is_some(),
+            None => true,
+        };
+        if in_reach {
+            hits.push(note);
+        }
+    }
+    one_of(hits, NO_NOTE, |n| Place { reference: format!("n:{}", n.id), label: line(&n.title) }, BY_FULL_ID)
+}
+
+/// The project with this id, unless references cannot reach it.
+pub fn project_in_reach(store: &Store, id: ProjectId) -> Result<Option<Project>, RpcError> {
+    Ok(known(get_project(store, id))?.filter(project_itself_in_reach))
+}
+
+/// The workspace with this id and its project, unless references cannot reach one of them.
+pub fn workspace_in_reach(store: &Store, id: WorkspaceId) -> Result<Option<(Project, Workspace)>, RpcError> {
+    let Some(w) = known(get_workspace(store, id))?.filter(workspace_itself_in_reach) else { return Ok(None) };
+    Ok(project_in_reach(store, w.project_id)?.map(|p| (p, w)))
+}
+
+/// The session with this id, unless references cannot reach it or the workspace it lives in.
+pub fn session_in_reach(store: &Store, id: SessionId) -> Result<Option<Session>, RpcError> {
+    let Some(s) = known(session_record(store, id))?.filter(|s| !s.archived && !s.hidden) else { return Ok(None) };
+    let home = workspace_in_reach(store, s.workspace_id)?;
+    Ok(home.filter(|(p, _)| p.id == s.project_id).map(|_| s))
+}
+
+/// A project synced from another computer but without a folder here lives only there, like one
+/// whose every workspace is a link to another device.
+fn project_itself_in_reach(p: &Project) -> bool {
+    p.kind == ProjectKind::Normal && !p.archived && !p.remote_only && !is_unlinked(&paths::home(), &p.root)
+}
+
+fn workspace_itself_in_reach(w: &Workspace) -> bool {
+    !w.archived && w.remote.is_none()
+}
+
+fn projects_in_reach(store: &Store) -> Result<Vec<Project>, RpcError> {
+    Ok(list_projects(store).map_err(db_err)?.into_iter().filter(project_itself_in_reach).collect())
+}
+
+/// Projects at the folder `text`; when there is none, those with that name. The folder comes
+/// first because it is what tells two projects with one name apart.
+fn projects_called<'a>(all: &'a [Project], text: &str) -> Vec<&'a Project> {
+    let folder = folder_spellings(text);
+    let there: Vec<&Project> = all.iter().filter(|p| is_at(&p.root, &folder)).collect();
+    if there.is_empty() { all.iter().filter(|p| same_name(&p.name, text)).collect() } else { there }
+}
+
+/// Ids in `table` that `text` may mean: a whole id, or the last 8 digits of some.
+fn ids_called(store: &Store, table: &'static str, text: &str) -> Result<Vec<Uuid>, RpcError> {
+    if let Ok(id) = Uuid::parse_str(text) {
+        return Ok(vec![id]);
+    }
+    if text.len() != 8 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(Vec::new());
+    }
+    store
+        .with(|c| {
+            c.prepare(&format!("SELECT id FROM {table} WHERE substr(hex(id), -8) = ?1 ORDER BY id"))?
+                .query_map([text.to_ascii_uppercase()], |r| r.get(0))?
+                .collect()
+        })
+        .map_err(db_err)
+}
+
+/// The only hit; the list of all of them when there are more.
+fn one_of<T>(mut hits: Vec<T>, none: &str, place: impl Fn(&T) -> Place, hint: &str) -> Result<T, RpcError> {
+    if hits.len() < 2 {
+        return hits.pop().ok_or_else(|| RpcError::not_found(none));
+    }
+    let mut lines = vec!["여러 개가 맞아요 / more than one matches:".to_string()];
+    lines.extend(hits.iter().take(MAX_CANDIDATES).map(|hit| {
+        let p = place(hit);
+        format!("{} ({})", p.reference, p.label)
+    }));
+    let more = hits.len().saturating_sub(MAX_CANDIDATES);
+    if more > 0 {
+        lines.push(format!("외 {more}개 / and {more} more"));
+    }
+    lines.push(hint.to_string());
+    Err(RpcError::new(codes::CONFLICT, lines.join("\n")))
+}
+
+/// A record that does not exist is `None`; any other failure stays one.
+fn known<T>(found: Result<T, RpcError>) -> Result<Option<T>, RpcError> {
+    match found {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.code == codes::NOT_FOUND => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn strip<'a>(reference: &'a str, prefix: &str) -> &'a str {
+    let text = reference.trim();
+    text.strip_prefix(prefix).unwrap_or(text).trim()
+}
+
+/// The end of a v7 id is random; its start is only the time it was made.
+fn tail(id: Uuid) -> String {
+    id.simple().to_string()[24..].to_string()
+}
+
+/// A name, title or path from the person's data as part of one terminal line.
+fn line(text: &str) -> String {
+    runwick_core::nfc::hangul(&plain(text).replace(['\n', '\t'], " "))
+}
+
+fn folder_label(path: &str) -> String {
+    line(&paths::display_path(Path::new(path)))
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    let fold = |s: &str| line(s).trim().to_lowercase();
+    fold(a) == fold(b)
+}
+
+/// How a folder written as `/…` or `~/…` may be recorded: as written and, when it exists, with
+/// its links resolved. Empty for anything else.
+fn folder_spellings(text: &str) -> Vec<String> {
+    let path = match text.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => paths::user_home().join(rest.trim_start_matches('/')),
+        None if text.starts_with('/') => PathBuf::from(text),
+        _ => return Vec::new(),
+    };
+    let mut out = vec![line(path.to_string_lossy().trim_end_matches('/'))];
+    out.extend(path.canonicalize().ok().map(|p| line(&p.to_string_lossy())));
+    out
+}
+
+fn is_at(path: &str, folder: &[String]) -> bool {
+    !folder.is_empty() && folder.contains(&line(path))
+}
+
+#[cfg(test)]
+mod tests;
