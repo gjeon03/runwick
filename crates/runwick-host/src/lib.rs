@@ -1,6 +1,7 @@
 //! The Runwick host keeps CLI runs alive independently of any window and owns this computer's
 //! records. The GUI (and remote GUIs over SSH) connect to it through a Unix socket.
 
+pub mod assistant;
 pub mod backup;
 pub mod bridge;
 pub mod collab;

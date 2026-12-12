@@ -106,6 +106,10 @@ fn project_from_row(r: &Row) -> rusqlite::Result<Project> {
         order_index: r.get("order_index")?,
         group_id: r.get("group_id")?,
         remote_only: r.get("remote_only")?,
+        kind: match r.get::<_, String>("kind")?.as_str() {
+            "assistant" => ProjectKind::Assistant,
+            _ => ProjectKind::Normal,
+        },
     })
 }
 

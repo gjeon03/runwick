@@ -11,6 +11,15 @@ pub type ProjectId = Uuid;
 pub type WorkspaceId = Uuid;
 pub type ProjectGroupId = Uuid;
 
+/// What a project is for. The assistant project is a hidden system project, not shown in lists.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectKind {
+    #[default]
+    Normal,
+    Assistant,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Project {
     pub id: ProjectId,
@@ -35,6 +44,8 @@ pub struct Project {
     /// View-only links to another device do not participate in local organization.
     #[serde(default)]
     pub remote_only: bool,
+    #[serde(default)]
+    pub kind: ProjectKind,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

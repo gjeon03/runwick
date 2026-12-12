@@ -32,6 +32,7 @@ pub fn all_migrations() -> Vec<Migration> {
          CREATE INDEX sessions_source ON sessions(source_session_id);",
     ));
     v.extend_from_slice(crate::notes::MIGRATIONS);
+    v.extend_from_slice(crate::assistant::MIGRATIONS);
     v
 }
 

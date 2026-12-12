@@ -6,7 +6,7 @@ use crate::client::{HostKey, Query};
 use crate::state::WsKey;
 use crate::theme::Tone;
 use runwick_core::Ts;
-use runwick_core::api::projects::{Project, ProjectId, ProjectsList, Workspace, WorkspaceQuery, WorkspacesList};
+use runwick_core::api::projects::{Project, ProjectId, ProjectKind, ProjectsList, Workspace, WorkspaceQuery, WorkspacesList};
 use runwick_core::api::sessions::{
     AttentionKind, Phase, Session, SessionInfo, SessionLive, SessionQuery, SessionsList, Tool,
 };
@@ -37,7 +37,7 @@ pub fn tools(app: &mut App, host: HostKey) -> Query<Vec<ToolInfo>> {
 }
 
 pub fn visible_projects(list: &[Project]) -> impl Iterator<Item = &Project> {
-    list.iter().filter(|p| !p.archived)
+    list.iter().filter(|p| !p.archived && p.kind == ProjectKind::Normal)
 }
 
 /// The workspace key the GUI uses: remote workspaces are addressed on their own device.
@@ -384,6 +384,25 @@ mod tests {
         assert_eq!(ago_from(now - Duration::hours(3), now), "3시간 전");
         assert_eq!(ago_from(now - Duration::hours(30), now), "어제");
         assert_eq!(ago_from(now - Duration::days(3), now), "3일 전");
+    }
+
+    #[test]
+    fn visible_projects_hides_the_assistant() {
+        let project = |name: &str, kind: ProjectKind, archived: bool| -> Project {
+            serde_json::from_value(serde_json::json!({
+                "id": uuid::Uuid::new_v4(), "name": name, "root": format!("/tmp/{name}"), "is_git": false,
+                "favorite": false, "archived": archived, "created_at": runwick_core::now(),
+                "last_opened_at": null, "kind": kind,
+            }))
+            .expect("valid Project")
+        };
+        let list = [
+            project("a", ProjectKind::Normal, false),
+            project("assistant", ProjectKind::Assistant, false),
+            project("old", ProjectKind::Normal, true),
+        ];
+        let names: Vec<_> = visible_projects(&list).map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["a"]);
     }
 
     fn live(phase: Phase, busy: bool) -> SessionLive {

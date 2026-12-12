@@ -15,6 +15,7 @@ fn project(name: &str, group_id: Option<Uuid>, remote_only: bool) -> Project {
         order_index: 0,
         group_id,
         remote_only,
+        kind: ProjectKind::Normal,
     }
 }
 

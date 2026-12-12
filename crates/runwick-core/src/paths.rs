@@ -38,6 +38,11 @@ pub fn bin_dir() -> PathBuf {
     home().join("bin")
 }
 
+/// Folder of the assistant session: its guide files live here, outside any user project.
+pub fn assistant_dir() -> PathBuf {
+    home().join("assistant")
+}
+
 pub fn sync_dir() -> PathBuf {
     home().join("sync")
 }
