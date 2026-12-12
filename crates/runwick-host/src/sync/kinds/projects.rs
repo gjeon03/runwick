@@ -120,7 +120,7 @@ pub fn apply(cx: &Cx, c: &Connection, path: &str, merged: Option<&Value>) -> Res
     // A missing or unknown kind is not a statement: an older Runwick rewrites the file without
     // it, and that must not turn an assistant project into a visible one. Only a record that is
     // new here falls back to `normal`.
-    let kind = opt_str(v, "kind").filter(|k| matches!(k.as_str(), "normal" | "assistant"));
+    let mut kind = opt_str(v, "kind").filter(|k| matches!(k.as_str(), "normal" | "assistant"));
     let (favorite, archived) = (bool_field(v, "favorite"), bool_field(v, "archived"));
     let roots = v.get("roots").and_then(Value::as_object).cloned().unwrap_or_default();
     let db = |e: rusqlite::Error| e.to_string();
@@ -151,8 +151,15 @@ pub fn apply(cx: &Cx, c: &Connection, path: &str, merged: Option<&Value>) -> Res
         })
         .transpose()?;
 
-    let exists = super::project_exists(c, id).map_err(db)?;
-    if exists {
+    let here: Option<String> =
+        c.query_row("SELECT root FROM projects WHERE id = ?1", [id], |r| r.get(0)).optional().map_err(db)?;
+    if let Some(root) = here {
+        // Whether a project with a folder here is the assistant's is this computer's own matter:
+        // whoever can push to the repository can neither hide a person's project nor reveal the
+        // assistant's. The next export puts the kind right in the file.
+        if !is_unlinked(cx.home, &root) {
+            kind = None;
+        }
         c.execute(
             "UPDATE projects SET name = ?2, favorite = ?3, archived = ?4, remote_url = COALESCE(?5, remote_url),
                 kind = COALESCE(?6, kind) WHERE id = ?1",

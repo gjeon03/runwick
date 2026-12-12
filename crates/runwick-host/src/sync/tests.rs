@@ -946,6 +946,48 @@ fn a_file_without_a_kind_does_not_reveal_an_assistant_project() {
 }
 
 #[test]
+fn a_project_with_a_folder_here_keeps_its_own_kind() {
+    let (_r, url) = bare_repo();
+    let a = Dev::new("MacBook Pro");
+    let (mine, _) = a.project("앱");
+    let (assistant, _) = a.assistant("assistant-a");
+    a.connect(&url);
+    a.sync();
+    // B has neither folder.
+    let b = Dev::new("Mac mini");
+    b.connect(&url);
+    b.sync();
+    // Someone who can push swaps the kinds.
+    let other = Dev::new("other");
+    other.connect(&url);
+    let swapped = [(mine, "assistant", "바뀐 앱"), (assistant, "normal", "바뀐 비서")].map(|(id, kind, name)| {
+        let path = format!("projects/{id}.json");
+        let mut v: serde_json::Value = serde_json::from_str(&other.remote_text(&path)).unwrap();
+        v["kind"] = kind.into();
+        v["name"] = name.into();
+        (path, serde_json::to_string_pretty(&v).unwrap())
+    });
+    other.push_raw(&swapped);
+
+    // Without a folder the file is all there is to go by.
+    b.sync();
+    assert_eq!((b.kind(mine).as_str(), b.kind(assistant).as_str()), ("assistant", "normal"));
+    // With one, the rest of the file counts and the kind does not, in either direction.
+    a.sync();
+    assert_eq!(a.text("SELECT name FROM projects WHERE id = ?1", mine), "바뀐 앱");
+    assert_eq!(a.text("SELECT name FROM projects WHERE id = ?1", assistant), "바뀐 비서");
+    assert_eq!((a.kind(mine).as_str(), a.kind(assistant).as_str()), ("normal", "assistant"));
+    // The file is right again, for the other computers too, and that settles it.
+    assert!(a.remote_text(&swapped[0].0).contains("\"kind\": \"normal\""));
+    assert!(a.remote_text(&swapped[1].0).contains("\"kind\": \"assistant\""));
+    b.sync();
+    assert_eq!((b.kind(mine).as_str(), b.kind(assistant).as_str()), ("normal", "assistant"));
+    let settled = a.sync().commit;
+    b.sync();
+    assert_eq!(a.sync().commit, settled);
+}
+
+#[test]
 fn only_finished_delegation_records_travel() {
     let (_r, url) = bare_repo();
     let a = Dev::new("A");
