@@ -42,6 +42,7 @@ enum Action {
     NewSession,
     NewNote,
     Memo,
+    Assistant,
     Note(uuid::Uuid),
     OpenFolder,
     Settings,
@@ -117,6 +118,7 @@ fn commands(app: &App) -> Vec<Entry> {
     let mut entries = vec![
         cmd("새 노트", "프로젝트에 노트를 만들어요", icons::FILE_TEXT, "", Action::NewNote),
         cmd("전역 메모", "모든 프로젝트에서 같은 메모를 열어요", icons::FILE_TEXT, "⌘⇧M", Action::Memo),
+        cmd("비서 열기", "Runwick을 대신 다루는 CLI 대화를 열고 닫아요", icons::BOT, "⌘J", Action::Assistant),
         cmd("새 세션", "선택한 작업 공간에서 CLI 시작", icons::PLUS, "⌘T", Action::NewSession),
         cmd("폴더 열기", "폴더를 프로젝트로 열기", icons::FOLDER_PLUS, "⌘O", Action::OpenFolder),
         cmd("대화 검색", "기록과 핀", icons::HISTORY, "⌘⇧F", Action::History),
@@ -430,6 +432,7 @@ fn perform(app: &mut App, a: Action) {
     match a {
         Action::NewNote => crate::views::notes::create(app),
         Action::Memo => actions::toggle_right(app, RightPanel::Memo),
+        Action::Assistant => crate::views::assistant::toggle(app),
         Action::Note(id) => crate::views::notes::open(app, id),
         Action::NewSession => actions::new_session(app),
         Action::OpenFolder => actions::open_folder_dialog(app),

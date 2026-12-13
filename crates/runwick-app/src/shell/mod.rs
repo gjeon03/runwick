@@ -146,7 +146,7 @@ fn work_geometry(app: &App, ctx: &egui::Context) -> WorkGeometry {
     let narrow = window.width() <= size::NARROW_WINDOW + 0.5;
     let rail = narrow || app.ui.sidebar_collapsed;
     let sidebar = if rail { size::SIDEBAR_COLLAPSED } else { app.ui.sidebar_width };
-    let right = app.ui.right_width.clamp(size::RIGHT_PANEL_MIN, size::RIGHT_PANEL_MAX);
+    let right = app.ui.panel_width();
     let overlay = app.ui.right.is_some() && window.width() - sidebar - right < size::CENTER_MIN;
     let mut center = window;
     center.min.x += sidebar;

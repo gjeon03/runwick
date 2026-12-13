@@ -2,6 +2,7 @@
 //! The dispatch functions below route tabs, right panels and modals to the owning module.
 
 pub mod activity;
+pub mod assistant;
 pub mod backup;
 pub mod collab;
 pub mod devices;
@@ -69,6 +70,7 @@ pub fn show_right_panel(app: &mut App, ui: &mut egui::Ui, panel: &RightPanel) {
             None => crate::shell::widgets::empty_note(ui, "세션을 고르면 맡긴 일을 볼 수 있어요"),
         },
         RightPanel::Activity => activity::show_panel(app, ui),
+        RightPanel::Assistant => assistant::show(app, ui),
     }
 }
 

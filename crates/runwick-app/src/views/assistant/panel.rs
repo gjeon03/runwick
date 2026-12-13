@@ -1,0 +1,411 @@
+//! Drawing of the assistant tab: a head (the conversation's CLI, `이전 대화 ▾`, `새 대화`), the
+//! conversation's terminal, and under it the strip for the assistant's cards ([`card_area`]).
+//! Without a conversation of this computer, the tab offers to start one.
+
+use super::{inherit_from, pick};
+use crate::App;
+use crate::client::HostKey;
+use crate::icons;
+use crate::shell::{data, widgets};
+use crate::terminal::verify;
+use crate::theme::{self, Seg, c, font, icon, icon_font, medium, semibold, ty};
+use egui::{Align2, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, UiBuilder, Vec2};
+use runwick_core::api::sessions::{SessionId, SessionInfo, Tool};
+
+const HEAD: f32 = 40.0;
+const NOTE_LINE: f32 = 28.0;
+/// The CLIs the assistant can run, in the order they are offered.
+const CHOICES: [Tool; 2] = [Tool::Claude, Tool::Codex];
+const CODEX_NOTE: &str = "Codex는 Runwick에 연결할 때 권한 상승 승인이 필요해요. Codex 설정이 자동으로 거절하면 비서 명령이 동작하지 않아요.";
+const FIRST_RUN: &str = "처음 한 번 Claude Code가 이 폴더를 믿는지 물을 수 있어요.";
+const TAKE_OVER: &str = "지금 대화가 맡긴 일은 새 대화가 이어받아요. 지금 대화는 그대로 남아요.";
+
+pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    let area = ui.available_rect_before_wrap();
+    let q = super::conversations(app);
+    let Some(state) = q.data else {
+        let text = match q.error {
+            Some(e) => format!("비서 대화를 불러오지 못했어요: {}", e.message),
+            None => "비서 대화를 불러오는 중…".into(),
+        };
+        widgets::empty_note(ui, &text);
+        return;
+    };
+    let list = &state.conversations;
+    let chosen = app.ui.assistant_session;
+    let st = &mut app.feat.assistant;
+    if st
+        .fresh
+        .as_ref()
+        .is_some_and(|f| Some(f.session.id) != chosen || list.iter().any(|c| c.session.id == f.session.id))
+    {
+        st.fresh = None;
+    }
+    let shown = pick(list, chosen, st.fresh.as_ref()).cloned();
+    // Nothing of this computer yet, or only the conversation shown: the CLI may ask about the folder.
+    let first = list
+        .iter()
+        .all(|c| c.session.origin_device.is_some() || shown.as_ref().is_some_and(|s| s.session.id == c.session.id));
+    // A new conversation gets the room under the head.
+    let room = Rect::from_min_max(Pos2::new(area.left(), area.top() + HEAD), area.max);
+    st.grid = Some(crate::terminal::grid_for(ui.ctx(), card_area(room, 0.0).0.size()));
+    if shown.is_none() {
+        st.focus = false;
+        st.picking = false;
+    }
+
+    let mut top = area.top();
+    if !list.is_empty() || shown.is_some() {
+        let rect = Rect::from_min_size(area.min, Vec2::new(area.width(), HEAD));
+        head(app, ui, rect, list, shown.as_ref());
+        top = rect.bottom();
+    }
+    let Some(conv) = shown else {
+        empty(app, ui, Rect::from_min_max(Pos2::new(area.left(), top), area.max), first);
+        return;
+    };
+    if app.feat.assistant.picking {
+        let rect = Rect::from_min_max(Pos2::new(area.left(), top), area.max);
+        // Shown from this computer: it hands its work over and the new one is not the first.
+        let inherit = inherit_from(Some(&conv)).is_some();
+        let used = ui
+            .scope_builder(UiBuilder::new().max_rect(rect), |ui| picker(app, ui, first && !inherit, inherit))
+            .response;
+        ui.painter().hline(area.x_range(), used.rect.bottom() - 0.5, Stroke::new(1.0, c::LINE));
+        top = used.rect.bottom();
+    }
+    if first && conv.session.tool == Tool::Claude && conv.session.origin_device.is_none() {
+        let line = Rect::from_min_size(Pos2::new(area.left(), top), Vec2::new(area.width(), NOTE_LINE));
+        ui.painter().text(
+            Pos2::new(line.left() + 20.0, line.center().y),
+            Align2::CENTER_CENTER,
+            icons::INFO,
+            icon_font(12.0),
+            c::TEXT_3,
+        );
+        let text = Rect::from_min_max(Pos2::new(line.left() + 32.0, line.top()), line.max - Vec2::new(12.0, 0.0));
+        if widgets::paint_clipped(ui, text, FIRST_RUN, font(ty::SMALL), c::TEXT_3, true) {
+            ui.interact(text, ui.scope_id().with("assistant-first-run"), Sense::hover()).on_hover_text(FIRST_RUN);
+        }
+        top = line.bottom();
+    }
+    let (terminal, _cards) = card_area(Rect::from_min_max(Pos2::new(area.left(), top), area.max), 0.0);
+    show_terminal(app, ui, terminal, conv.session.id);
+}
+
+/// Split the area under the head into the terminal and, below it, the card strip `strip` high
+/// (at most half of `rect`). They never overlap; without cards the terminal gets everything.
+pub fn card_area(rect: Rect, strip: f32) -> (Rect, Rect) {
+    let strip = strip.max(0.0).min(rect.height().max(0.0) / 2.0);
+    let split = rect.bottom() - strip;
+    (
+        Rect::from_min_max(rect.min, Pos2::new(rect.right(), split)),
+        Rect::from_min_max(Pos2::new(rect.left(), split), rect.max),
+    )
+}
+
+fn show_terminal(app: &mut App, ui: &mut egui::Ui, rect: Rect, session: SessionId) {
+    if std::mem::take(&mut app.feat.assistant.focus) {
+        // The panel head (or a center terminal) holds focus now; the terminal takes it when drawn.
+        ui.ctx().memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        crate::terminal::focus(app, HostKey::Local, session);
+    }
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(("assistant-term", session)));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    crate::terminal::show_tab(app, &mut child, HostKey::Local, session, 0);
+}
+
+fn head(app: &mut App, ui: &mut egui::Ui, rect: Rect, list: &[SessionInfo], shown: Option<&SessionInfo>) {
+    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c::LINE));
+    let cy = rect.center().y;
+    if let Some(s) = shown {
+        let badge = Rect::from_center_size(Pos2::new(rect.left() + 22.0, cy), Vec2::splat(20.0));
+        theme::paint_tool_badge(ui.painter(), badge, data::tool_mark(s.session.tool), c::CONTROL);
+        let name = s.session.tool.label();
+        let x = badge.right() + 8.0;
+        ui.painter().text(Pos2::new(x, cy), Align2::LEFT_CENTER, name, medium(12.5), c::TEXT_STRONG);
+        if let Some(device) = &s.session.origin_device {
+            let at = Pos2::new(x + widgets::text_width(ui, name, medium(12.5)) + 8.0, cy);
+            let w = widgets::device_badge(ui, at, device, false);
+            let r = Rect::from_min_size(Pos2::new(at.x, cy - 8.5), Vec2::new(w, 17.0));
+            ui.interact(r, ui.scope_id().with("assistant-device"), Sense::hover())
+                .on_hover_text(format!("{device}에서 동기화한 기록 · 읽기 전용"));
+        }
+    }
+    let buttons = rect.shrink2(Vec2::new(10.0, 0.0));
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    ui.scope_builder(UiBuilder::new().max_rect(buttons).layout(layout), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if shown.is_some() {
+            let new = widgets::pill_button(ui, Some(icons::PLUS), "새 대화", 26.0, c::ROW);
+            verify::target("assistant:new", new.rect);
+            if new.on_hover_text("CLI를 골라 새 대화를 시작해요").clicked() {
+                app.feat.assistant.picking = !app.feat.assistant.picking;
+            }
+        }
+        let history = menu_pill(ui, "이전 대화", !list.is_empty());
+        verify::target("assistant:history", history.rect);
+        let mut picked = None;
+        egui::Popup::menu(&history).width(320.0).show(|ui| {
+            for conv in list {
+                let on = shown.is_some_and(|s| s.session.id == conv.session.id);
+                if history_row(ui, conv, on).clicked() {
+                    picked = Some(conv.session.id);
+                    ui.close();
+                }
+            }
+        });
+        if let Some(id) = picked {
+            app.ui.assistant_session = Some(id);
+            app.feat.assistant.focus = true;
+            app.feat.assistant.picking = false;
+        }
+    });
+}
+
+/// `이전 대화 ▾`: a pill with a chevron that opens the list of conversations.
+fn menu_pill(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+    let fg = if enabled { c::TEXT } else { c::TEXT_3 };
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font(ty::SMALL), fg);
+    let size = Vec2::new(galley.size().x + 36.0, 26.0);
+    let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    let label = text.to_string();
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
+    let bg = if enabled && (resp.hovered() || resp.has_focus()) { c::CONTROL_HOVER } else { c::ROW };
+    ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+    ui.painter().galley(Pos2::new(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0), galley, fg);
+    ui.painter().text(
+        Pos2::new(rect.right() - 13.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        icons::CHEVRON_DOWN,
+        icon_font(12.0),
+        fg,
+    );
+    theme::focus_ring(ui, &resp, CornerRadius::same(6));
+    if enabled {
+        resp.on_hover_text("이전 비서 대화를 골라 봐요")
+    } else {
+        resp.on_hover_text("아직 대화가 없어요")
+    }
+}
+
+fn history_row(ui: &mut egui::Ui, conv: &SessionInfo, on: bool) -> egui::Response {
+    let s = &conv.session;
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click());
+    let when = data::ago(data::last_activity(s, conv.live.as_ref()));
+    let sub = match &s.origin_device {
+        Some(device) => format!("{device}의 기록 · {} · {when}", s.tool.label()),
+        None => format!("{} · {when}", s.tool.label()),
+    };
+    let label = format!("{} — {sub}", s.title);
+    resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::ListItem, true, on, &label));
+    if on || resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(r, CornerRadius::same(theme::size::RADIUS_SM), c::CONTROL);
+    }
+    if on {
+        ui.painter().text(
+            Pos2::new(r.left() + 14.0, r.center().y),
+            Align2::CENTER_CENTER,
+            icons::CHECK,
+            icon_font(12.0),
+            c::TEXT,
+        );
+    }
+    let x = r.left() + 28.0;
+    let title = Rect::from_min_max(Pos2::new(x, r.top() + 4.0), Pos2::new(r.right() - 8.0, r.top() + 21.0));
+    widgets::paint_clipped(ui, title, &s.title, medium(12.5), c::TEXT_STRONG, true);
+    let line = Rect::from_min_max(Pos2::new(x, r.top() + 21.0), Pos2::new(r.right() - 8.0, r.top() + 37.0));
+    widgets::paint_clipped(ui, line, &sub, font(11.5), c::TEXT_3, true);
+    resp
+}
+
+/// No conversation of this computer to show: what the assistant is and how to start it.
+fn empty(app: &mut App, ui: &mut egui::Ui, rect: Rect, first: bool) {
+    let inner = rect.shrink2(Vec2::new(20.0, 0.0));
+    let layout = egui::Layout::top_down(egui::Align::Min);
+    ui.scope_builder(UiBuilder::new().max_rect(inner).layout(layout), |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.add_space(28.0);
+        ui.label(icon(icons::BOT, 22.0, c::TEXT_3));
+        ui.add_space(4.0);
+        ui.label(RichText::new("비서").font(semibold(ty::PANEL_TITLE)).color(c::TEXT_STRONG));
+        let about = "말로 부탁하면 프로젝트 등록, 세션 시작, 일 맡기기, 기록 찾기를 대신 해요.";
+        ui.add(egui::Label::new(RichText::new(about).font(font(ty::BODY)).color(c::TEXT_2)).wrap());
+        ui.add_space(10.0);
+        choose_tool(app, ui);
+        ui.add_space(4.0);
+        start_button(app, ui, "비서 시작");
+        tool_note(app, ui, first);
+    });
+}
+
+/// `새 대화`: pick the CLI and start; the conversation shown hands its open work over.
+fn picker(app: &mut App, ui: &mut egui::Ui, first: bool, inherit: bool) {
+    egui::Frame::new().fill(c::PANEL_2).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 8.0;
+        ui.label(RichText::new("새 대화").font(medium(ty::BODY)).color(c::TEXT_STRONG));
+        choose_tool(app, ui);
+        ui.horizontal(|ui| {
+            start_button(app, ui, "새 대화 시작");
+            if theme::secondary_button(ui, "취소").clicked() {
+                app.feat.assistant.picking = false;
+            }
+        });
+        tool_note(app, ui, first);
+        if inherit {
+            ui.add(egui::Label::new(RichText::new(TAKE_OVER).font(font(ty::SMALL)).color(c::TEXT_3)).wrap());
+        }
+    });
+}
+
+fn choose_tool(app: &mut App, ui: &mut egui::Ui) {
+    let selected = CHOICES.iter().position(|t| *t == app.feat.assistant.tool).unwrap_or(0);
+    let items = CHOICES.map(|t| Seg::text(t.label()));
+    if let Some(i) = theme::segmented(ui, &items, selected, 26.0)
+        && app.feat.assistant.starting.is_none()
+    {
+        app.feat.assistant.tool = CHOICES[i];
+    }
+}
+
+fn start_button(app: &mut App, ui: &mut egui::Ui, label: &str) {
+    let starting = app.feat.assistant.starting.is_some();
+    let text = if starting { "시작하는 중…" } else { label };
+    let resp = ui.add_enabled_ui(!starting, |ui| theme::primary_button(ui, text)).inner;
+    verify::target("assistant:start", resp.rect);
+    if resp.clicked() {
+        let tool = app.feat.assistant.tool;
+        super::start(app, tool);
+    }
+}
+
+/// Under the start button: Codex's permission constraint, or the folder question a first
+/// Claude Code conversation may ask.
+fn tool_note(app: &App, ui: &mut egui::Ui, first: bool) {
+    let (glyph, text, color) = match app.feat.assistant.tool {
+        Tool::Codex => (icons::TRIANGLE_ALERT, CODEX_NOTE, c::TEXT_2),
+        Tool::Claude if first => (icons::INFO, FIRST_RUN, c::TEXT_3),
+        _ => return,
+    };
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(icon(glyph, 12.0, color));
+        ui.add(egui::Label::new(RichText::new(text).font(font(ty::SMALL)).color(color)).wrap());
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::views::assistant::tests::{conversation, seed};
+    use egui::{Pos2, Vec2};
+
+    fn text_rect(shape: &egui::Shape, text: &str) -> Option<Rect> {
+        match shape {
+            egui::Shape::Text(shape) if shape.galley.text() == text => {
+                Some(Rect::from_min_size(shape.pos, shape.galley.size()))
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| text_rect(shape, text)),
+            _ => None,
+        }
+    }
+
+    fn find(output: &egui::FullOutput, text: &str) -> Option<Rect> {
+        output.shapes.iter().find_map(|shape| text_rect(&shape.shape, text))
+    }
+
+    fn frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(560.0, 700.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| show(app, ui));
+        });
+        output.textures_delta.clear();
+        output
+    }
+
+    #[test]
+    fn without_a_conversation_the_tab_offers_to_start_one() {
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        seed(&mut app, Vec::new());
+        crate::views::assistant::open(&mut app, None);
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert!(find(&output, "비서 시작").is_some(), "the empty tab offers to start the assistant");
+        assert!(find(&output, FIRST_RUN).is_some(), "the first conversation says the CLI may ask about the folder");
+        assert!(find(&output, CODEX_NOTE).is_none(), "Claude Code is the default and needs no note");
+        assert_eq!(app.feat.assistant.starting, None, "opening the tab starts nothing by itself");
+    }
+
+    #[test]
+    fn choosing_codex_shows_the_permission_note() {
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        seed(&mut app, Vec::new());
+        let output = frame(&ctx, &mut app, Vec::new());
+        let codex = find(&output, "Codex").expect("the CLI choice offers Codex").center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: codex,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![egui::Event::PointerMoved(codex), press(true)]);
+        frame(&ctx, &mut app, vec![press(false)]);
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert_eq!(app.feat.assistant.tool, Tool::Codex);
+        let start = find(&output, "비서 시작").expect("the start button stays");
+        let note = find(&output, CODEX_NOTE).expect("choosing Codex explains its permission constraint");
+        assert!(note.top() >= start.bottom(), "the note is under the button");
+        assert!(find(&output, FIRST_RUN).is_none(), "the Claude Code line is only for Claude Code");
+        assert_eq!(app.feat.assistant.starting, None);
+    }
+
+    #[test]
+    fn a_conversation_shows_its_cli_and_a_new_one_takes_over_only_from_this_computer() {
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        let here = conversation(Tool::Claude, 5, None);
+        let synced = conversation(Tool::Codex, 1, Some("MacBook Air"));
+        seed(&mut app, vec![synced.clone(), here.clone()]);
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert!(find(&output, "Claude Code").is_some(), "the head names the conversation's CLI");
+        assert!(find(&output, "이전 대화").is_some() && find(&output, "새 대화").is_some());
+        assert!(find(&output, "비서 시작").is_none(), "a conversation is shown, not the empty tab");
+        assert!(find(&output, FIRST_RUN).is_some(), "this computer's only conversation is the first");
+        app.feat.assistant.picking = true;
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert!(find(&output, "새 대화 시작").is_some());
+        assert!(find(&output, TAKE_OVER).is_some(), "the new conversation takes over the shown one's work");
+        app.ui.assistant_session = Some(synced.session.id);
+        let output = frame(&ctx, &mut app, Vec::new());
+        assert!(find(&output, "MacBook Air").is_some(), "another computer's record is marked with its computer");
+        assert!(find(&output, TAKE_OVER).is_none(), "nothing is taken over from another computer's record");
+        assert!(find(&output, FIRST_RUN).is_none(), "this computer already has a conversation");
+        assert_eq!(app.feat.assistant.starting, None, "showing conversations starts nothing");
+    }
+
+    #[test]
+    fn the_card_strip_never_covers_the_terminal() {
+        let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(560.0, 600.0));
+        for strip in [0.0, 120.0, 300.0, 450.0, f32::NAN, -5.0] {
+            let (terminal, cards) = card_area(rect, strip);
+            assert!(terminal.bottom() <= cards.top(), "{strip}: they overlap");
+            assert_eq!((terminal.min, cards.max), (rect.min, rect.max), "{strip}: together they fill the area");
+            assert_eq!(terminal.bottom(), cards.top(), "{strip}: no gap between them");
+            assert_eq!((terminal.width(), cards.width()), (rect.width(), rect.width()));
+            assert!(cards.height() <= rect.height() / 2.0, "{strip}: the strip takes at most half");
+        }
+        assert_eq!(card_area(rect, 0.0).0, rect, "without cards the terminal gets everything");
+        assert_eq!(card_area(rect, 120.0).1.height(), 120.0);
+        assert_eq!(card_area(rect, 450.0).1.height(), 300.0);
+    }
+}

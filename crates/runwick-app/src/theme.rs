@@ -63,6 +63,10 @@ pub mod size {
     pub const NARROW_WINDOW: f32 = 860.0;
     pub const PANEL_HEAD: f32 = 44.0;
     pub const RIGHT_PANEL: f32 = 380.0;
+    /// The right panel's width while it shows the assistant (about 70 terminal columns); the
+    /// other tabs keep their own width. Narrower than the minimum breaks Codex's screen.
+    pub const ASSISTANT_PANEL: f32 = 560.0;
+    pub const ASSISTANT_PANEL_MIN: f32 = 480.0;
     pub const TITLEBAR: f32 = 44.0;
     pub const TABS: f32 = 38.0;
     pub const SESSION_BAR: f32 = 34.0;

@@ -19,7 +19,10 @@ pub const HANDOFF_TIP: &str =
 
 pub fn handoff_session(app: &mut App, host: HostKey, id: SessionId) {
     let (cols, rows) = app.shell.center.terminal_grid();
+    // The host makes the hand-off of an assistant conversation the assistant too.
+    let assistant = host == HostKey::Local && crate::views::assistant::is_assistant(app, id);
     app.hub.call::<SessionsHandoff>(host, HandoffSession { id, cols, rows }, move |app, res| match res {
+        Ok(info) if assistant => crate::views::assistant::show_started(app, info),
         Ok(info) => {
             let ws = WsKey { host, id: info.session.workspace_id };
             let project = data_project(app, ws).unwrap_or(info.session.project_id);
@@ -92,7 +95,12 @@ pub fn select_project(app: &mut App, project: ProjectId) {
 }
 
 /// Open (or focus) a session's terminal tab in its workspace. Shows the tab again if it was closed.
+/// An assistant conversation opens in the right panel's assistant tab instead.
 pub fn open_session(app: &mut App, project: ProjectId, ws: WsKey, session: SessionId, hidden: bool) {
+    if ws.host == HostKey::Local && crate::views::assistant::is_assistant(app, session) {
+        crate::views::assistant::open(app, Some(session));
+        return;
+    }
     select_workspace(app, project, ws);
     app.shell.center.note_opened(session);
     app.ui.open_tab(ws, TabKind::Terminal { host: ws.host, session });
@@ -370,6 +378,26 @@ mod tests {
             input_prompt: false,
             leftovers: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_assistant_session_opens_in_the_panel_not_a_tab() {
+        use crate::views::assistant::tests::{conversation, seed};
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        let assistant = conversation(Tool::Claude, 5, None);
+        let worker = conversation(Tool::Claude, 1, None);
+        seed(&mut app, vec![assistant.clone()]);
+        let ws = WsKey { host: HostKey::Local, id: assistant.session.workspace_id };
+        open_session(&mut app, assistant.session.project_id, ws, assistant.session.id, false);
+        assert_eq!(app.ui.right, Some(RightPanel::Assistant));
+        assert_eq!(app.ui.assistant_session, Some(assistant.session.id));
+        assert!(app.ui.tabset(&ws).is_none_or(|s| s.tabs.is_empty()), "no center tab for the assistant");
+        // A worker running in the assistant's folder is not the assistant: it opens as a tab.
+        open_session(&mut app, assistant.session.project_id, ws, worker.session.id, false);
+        let kind = TabKind::Terminal { host: HostKey::Local, session: worker.session.id };
+        assert!(app.ui.tabset(&ws).is_some_and(|s| s.tabs.iter().any(|t| t.kind == kind)));
+        assert_eq!(app.ui.assistant_session, Some(assistant.session.id));
     }
 
     #[test]

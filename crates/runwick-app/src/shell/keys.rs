@@ -111,6 +111,10 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     if !overlay && take(ctx, cmd | Modifiers::SHIFT, Key::M) {
         actions::toggle_right(app, RightPanel::Memo);
     }
+    // Taken before any widget runs, so a focused terminal (the assistant's own too) never gets it.
+    if !overlay && take(ctx, cmd, Key::J) {
+        crate::views::assistant::toggle(app);
+    }
     // ⌘K toggles the palette from anywhere except over a modal dialog.
     if take(ctx, cmd, Key::K)
         && app.ui.modal.is_none()
@@ -313,6 +317,37 @@ mod tests {
             assert!(ctx.input(|i| i.events.is_empty()));
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn cmd_j_toggles_the_assistant() {
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Mac);
+        let mut app = crate::App::offline(&ctx);
+        app.ui.right = Some(RightPanel::History);
+        let id = egui::Id::unique("focused-editor");
+        let mut text = String::from("draft");
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            egui::TextEdit::singleline(&mut text).id(id).show(ui).response.request_focus();
+        });
+        output.textures_delta.clear();
+        let cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
+        for expected in [Some(RightPanel::Assistant), None, Some(RightPanel::Assistant)] {
+            let input = egui::RawInput { events: vec![key_event(Key::J, cmd)], ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                handle(&mut app, &ctx);
+                assert!(ctx.input(|i| i.events.is_empty()), "⌘J leaked to the focused editor or terminal");
+                egui::TextEdit::singleline(&mut text).id(id).show(ui);
+            });
+            output.textures_delta.clear();
+            assert_eq!(app.ui.right, expected);
+        }
+        assert_eq!(text, "draft");
+        app.ui.palette_open = true;
+        let input = egui::RawInput { events: vec![key_event(Key::J, cmd)], ..Default::default() };
+        let mut output = ctx.run_ui(input, |_| handle(&mut app, &ctx));
+        output.textures_delta.clear();
+        assert_eq!(app.ui.right, Some(RightPanel::Assistant), "an open overlay keeps the key, as with ⌘⇧M");
     }
 
     fn escape_key() -> Event {

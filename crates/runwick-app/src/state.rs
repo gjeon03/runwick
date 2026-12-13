@@ -87,7 +87,8 @@ pub enum ProjectFilter {
     Favorites,
 }
 
-/// Fixed tabs of the shared side panel.
+/// Fixed tabs of the shared side panel. `Memo` and `Assistant` are global: they stay open across
+/// workspaces and do not follow the focused session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum RightPanel {
     #[default]
@@ -96,16 +97,22 @@ pub enum RightPanel {
     Pins,
     Workers,
     Memo,
+    Assistant,
 }
 
 impl RightPanel {
-    pub const ALL: [(Self, &'static str); 5] = [
+    pub const ALL: [(Self, &'static str); 6] = [
         (Self::Activity, "활동"),
         (Self::History, "기록"),
         (Self::Pins, "핀"),
         (Self::Workers, "작업자"),
         (Self::Memo, "메모"),
+        (Self::Assistant, "비서"),
     ];
+
+    fn is_global(self) -> bool {
+        matches!(self, Self::Memo | Self::Assistant)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,6 +228,7 @@ fn deserialize_right<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<R
             "History" => Some(RightPanel::History),
             "Pins" => Some(RightPanel::Pins),
             "Memo" => Some(RightPanel::Memo),
+            "Assistant" => Some(RightPanel::Assistant),
             "Workers" | "Collab" | "Result" => Some(RightPanel::Workers),
             _ => None,
         }
@@ -319,6 +327,12 @@ pub struct UiState {
     panel_lock: Option<PanelTarget>,
     pub sidebar_width: f32,
     pub right_width: f32,
+    /// The panel's width while it shows the assistant; the other tabs keep `right_width`.
+    #[serde(default = "default_assistant_width")]
+    pub assistant_width: f32,
+    /// The assistant conversation the tab shows; `None` shows this computer's newest.
+    #[serde(default)]
+    pub assistant_session: Option<SessionId>,
     pub sidebar_collapsed: bool,
     pub settings_section: SettingsSection,
     /// Filter the sidebar to one device (only shown when devices are registered).
@@ -354,6 +368,8 @@ impl Default for UiState {
             panel_lock: None,
             sidebar_width: crate::theme::size::SIDEBAR,
             right_width: crate::theme::size::RIGHT_PANEL,
+            assistant_width: crate::theme::size::ASSISTANT_PANEL,
+            assistant_session: None,
             sidebar_collapsed: false,
             settings_section: SettingsSection::General,
             device_filter: None,
@@ -363,6 +379,10 @@ impl Default for UiState {
             next_tab_id: 1,
         }
     }
+}
+
+fn default_assistant_width() -> f32 {
+    crate::theme::size::ASSISTANT_PANEL
 }
 
 pub fn ws_storage_key(ws: &WsKey) -> String {
@@ -417,7 +437,7 @@ impl UiState {
             } else {
                 crate::theme::size::RIGHT_PANEL
             };
-            if self.right.is_some() && self.right != Some(RightPanel::Memo) {
+            if self.right.is_some_and(|tab| !tab.is_global()) {
                 self.right = Some(p.selected);
             }
             self.panel_workspace = Some(key);
@@ -438,6 +458,31 @@ impl UiState {
         p.width = width;
     }
 
+    /// The right panel's width for the tab it shows: the assistant has its own.
+    pub fn panel_width(&self) -> f32 {
+        use crate::theme::size;
+        if self.right == Some(RightPanel::Assistant) {
+            if self.assistant_width.is_finite() {
+                self.assistant_width.clamp(size::ASSISTANT_PANEL_MIN, size::RIGHT_PANEL_MAX)
+            } else {
+                size::ASSISTANT_PANEL
+            }
+        } else {
+            self.right_width.clamp(size::RIGHT_PANEL_MIN, size::RIGHT_PANEL_MAX)
+        }
+    }
+
+    /// Drag the panel's left edge by `dx`: only the width of the tab it shows changes.
+    pub fn resize_panel(&mut self, dx: f32) {
+        use crate::theme::size;
+        if self.right == Some(RightPanel::Assistant) {
+            self.assistant_width = (self.panel_width() - dx).clamp(size::ASSISTANT_PANEL_MIN, size::RIGHT_PANEL_MAX);
+        } else {
+            self.right_width = (self.panel_width() - dx).clamp(size::RIGHT_PANEL_MIN, size::RIGHT_PANEL_MAX);
+            self.panel_mut().width = self.right_width;
+        }
+    }
+
     pub fn pin_panel(&mut self, pinned: bool) {
         self.panel_lock = if pinned { self.panel_target() } else { None };
         self.panel_mut().pin(pinned);
@@ -445,7 +490,7 @@ impl UiState {
 
     pub fn panel_entry_matches(&self, tab: RightPanel, target: Option<PanelTarget>) -> bool {
         self.right == Some(tab)
-            && (if matches!(tab, RightPanel::Activity | RightPanel::Memo) {
+            && (if matches!(tab, RightPanel::Activity) || tab.is_global() {
                 self.panel().is_none_or(|p| p.current().is_none())
             } else {
                 self.panel_target() == target
@@ -613,7 +658,11 @@ mod tests {
 
     #[test]
     fn panel_tabs_have_a_fixed_order_and_unresolved_details_do_not_claim_another_session() {
-        assert_eq!(RightPanel::ALL.map(|(_, label)| label), ["활동", "기록", "핀", "작업자", "메모"]);
+        assert_eq!(
+            RightPanel::ALL.map(|(_, label)| label).as_slice(),
+            ["활동", "기록", "핀", "작업자", "메모", "비서"]
+        );
+        assert_eq!(RightPanel::ALL.last().map(|(tab, _)| *tab), Some(RightPanel::Assistant));
         let (mut ui, _, _, _) = panel_sessions();
         ui.push_panel(RightPanel::Workers, PanelDetail::Result { host: HostKey::Local, request: Uuid::new_v4() }, None);
         assert_eq!(ui.panel_target(), None);
@@ -791,6 +840,60 @@ mod tests {
             assert_eq!(restored.tabset(&ws).unwrap().tabs.len(), 2);
             assert!(RightPanel::ALL.iter().any(|(tab, _)| Some(*tab) == restored.right));
         }
+    }
+
+    #[test]
+    fn a_saved_assistant_tab_comes_back_and_older_layouts_get_the_assistant_defaults() {
+        let (ui, _, _, _) = panel_sessions();
+        let mut value = serde_json::to_value(&ui).unwrap();
+        value["right"] = serde_json::json!("Assistant");
+        let mut restored: UiState = serde_json::from_value(value.clone()).unwrap();
+        restored.sync_panel();
+        assert_eq!(restored.right, Some(RightPanel::Assistant));
+        let fields = value.as_object_mut().unwrap();
+        fields.remove("assistant_width");
+        fields.remove("assistant_session");
+        let older: UiState = serde_json::from_value(value).unwrap();
+        assert_eq!(older.assistant_width, 560.0);
+        assert_eq!(older.assistant_session, None);
+    }
+
+    #[test]
+    fn the_assistant_tab_has_its_own_width() {
+        let (mut ui, _, _, _) = panel_sessions();
+        ui.show_panel(RightPanel::History, None);
+        ui.resize_panel(-30.0);
+        let others = ui.right_width;
+        assert_eq!(others, 410.0);
+        ui.show_panel(RightPanel::Assistant, None);
+        assert_eq!(ui.panel_width(), 560.0, "the assistant does not take the other tabs' width");
+        ui.resize_panel(40.0);
+        assert_eq!((ui.assistant_width, ui.right_width), (520.0, others));
+        ui.resize_panel(200.0);
+        assert_eq!(ui.panel_width(), 480.0, "never narrower than the assistant's minimum");
+        ui.resize_panel(-400.0);
+        assert_eq!(ui.panel_width(), 640.0, "never wider than the panel's maximum");
+        ui.show_panel(RightPanel::Pins, None);
+        assert_eq!(ui.panel_width(), others);
+        ui.resize_panel(50.0);
+        assert_eq!((ui.right_width, ui.assistant_width), (360.0, 640.0));
+        ui.sync_panel();
+        let mut restored: UiState = serde_json::from_value(serde_json::to_value(&ui).unwrap()).unwrap();
+        restored.sync_panel();
+        assert_eq!((restored.right_width, restored.assistant_width), (360.0, 640.0));
+    }
+
+    #[test]
+    fn the_assistant_stays_open_across_workspaces_whatever_session_is_focused() {
+        let (mut ui, _, left, right) = panel_sessions();
+        ui.show_panel(RightPanel::Assistant, None);
+        assert!(ui.panel_entry_matches(RightPanel::Assistant, Some(left)));
+        assert!(ui.panel_entry_matches(RightPanel::Assistant, Some(right)));
+        let other = WsKey { host: HostKey::Local, id: Uuid::new_v4() };
+        ui.panels.entry(ws_storage_key(&other)).or_default().selected = RightPanel::Pins;
+        ui.selected_ws = Some(other);
+        ui.sync_panel();
+        assert_eq!(ui.right, Some(RightPanel::Assistant));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Custom title bar (44): breadcrumb, command search, activity, settings. The empty area drags
+//! Custom title bar (44): breadcrumb, command search, assistant, activity, settings. The empty area drags
 //! the window; a double-click zooms it. Room is left for the macOS traffic lights.
 
 use super::{actions, data, widgets};
@@ -164,7 +164,7 @@ fn search_box(app: &mut App, ui: &mut egui::Ui, bar: Rect, right_x: f32) -> Rect
     rect
 }
 
-/// Activity pill, connection state and settings, right-aligned. Returns the left edge used.
+/// Assistant, activity pill, connection state and settings, right-aligned. Returns the left edge used.
 fn right_side(app: &mut App, ui: &mut egui::Ui, bar: Rect, welcome: bool) -> f32 {
     let cy = bar.center().y;
     let mut x = bar.right() - 10.0;
@@ -194,6 +194,7 @@ fn right_side(app: &mut App, ui: &mut egui::Ui, bar: Rect, welcome: bool) -> f32
         }
         x = r.left() - 4.0;
         x = activity_pill(app, ui, x, cy);
+        x = assistant_button(app, ui, x, cy);
     }
     connection(app, ui, x, cy)
 }
@@ -245,6 +246,26 @@ fn activity_pill(app: &mut App, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
     if resp.on_hover_text(label).clicked() {
         app.ui.page = Page::Work;
         actions::toggle_right(app, RightPanel::Activity);
+    }
+    r.left() - 8.0
+}
+
+/// Opens and closes the assistant's tab of the right panel (also ⌘J).
+fn assistant_button(app: &mut App, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
+    let r = Rect::from_min_size(Pos2::new(right - 28.0, cy - 14.0), Vec2::splat(28.0));
+    let open = app.ui.page == Page::Work && app.ui.right == Some(RightPanel::Assistant);
+    let resp = ui.interact(r, ui.scope_id().with("assistant"), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, "비서"));
+    let hovered = resp.hovered() || resp.has_focus();
+    if hovered || open {
+        ui.painter().rect_filled(r, CornerRadius::same(size::RADIUS), if open { c::CONTROL } else { c::ROW });
+    }
+    let fg = if hovered || open { c::TEXT_STRONG } else { c::TEXT_2 };
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, icons::BOT, icon_font(15.0), fg);
+    crate::theme::focus_ring(ui, &resp, CornerRadius::same(size::RADIUS));
+    crate::terminal::verify::target("assistant:open", r);
+    if resp.on_hover_text("비서 (⌘J)").clicked() {
+        crate::views::assistant::toggle(app);
     }
     r.left() - 8.0
 }

@@ -124,6 +124,10 @@ pub fn apply_open_request(app: &mut App) {
             let Some(list) = data::all_sessions(app, HostKey::Local).data else {
                 return;
             };
+            // Whether it is the assistant (opened in its tab) is known once its list arrives.
+            if crate::views::assistant::conversations(app).is_first_load() {
+                return;
+            }
             match list.iter().find(|s| s.session.id == id).map(|s| s.session.clone()) {
                 Some(s) => {
                     let ws = WsKey { host: HostKey::Local, id: s.workspace_id };

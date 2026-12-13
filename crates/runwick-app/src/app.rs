@@ -24,6 +24,7 @@ pub struct Features {
     pub devices: views::devices::State,
     pub backup: views::backup::State,
     pub update: views::update::State,
+    pub assistant: views::assistant::State,
 }
 
 pub struct App {

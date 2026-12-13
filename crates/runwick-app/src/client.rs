@@ -351,6 +351,14 @@ impl Hub {
         }
     }
 
+    /// Tests: answer a query from the cache as if the host had sent `data`.
+    #[cfg(test)]
+    pub(crate) fn seed<M: Method>(&mut self, host: HostKey, params: &M::Params, data: M::Output) {
+        let key = QKey { host, method: M::NAME, params: serde_json::to_string(params).unwrap_or_default() };
+        let data = Some(Arc::new(data) as AnyArc);
+        self.entries.insert(key, Entry { data, error: None, in_flight: false, stale: false, topics: M::TOPICS });
+    }
+
     pub fn new(ctx: egui::Context, exe: PathBuf) -> Self {
         let inbox = Arc::new(Mutex::new(Inbox { results: vec![], events: vec![], tasks: vec![] }));
         let mut hub = Hub { conns: HashMap::new(), entries: HashMap::new(), inbox, ctx };

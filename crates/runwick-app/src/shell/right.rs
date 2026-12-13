@@ -1,5 +1,6 @@
-//! Right detail panel (380, resizable): panel head with the open items and a close button,
-//! then the feature's body. When the center would drop below 520 it floats over the center.
+//! Right detail panel (380, resizable; the assistant tab keeps its own width, 560): panel head
+//! with the open items and a close button, then the feature's body. When the center would drop
+//! below 520 it floats over the center.
 //! Closing (× or Esc) returns keyboard focus to where it was.
 
 use super::{data, widgets};
@@ -43,7 +44,7 @@ pub fn close(app: &mut App, ctx: &egui::Context) {
 
 /// Docked panel at the right edge.
 pub fn show_docked(app: &mut App, ui: &mut egui::Ui, panel: &RightPanel) {
-    let width = app.ui.right_width.clamp(size::RIGHT_PANEL_MIN, size::RIGHT_PANEL_MAX);
+    let width = app.ui.panel_width();
     let resp = egui::Panel::right("right-panel")
         .exact_size(width)
         .resizable(false)
@@ -54,15 +55,14 @@ pub fn show_docked(app: &mut App, ui: &mut egui::Ui, panel: &RightPanel) {
     app.shell.right.rect = Some(rect);
     let handle = Rect::from_x_y_ranges(rect.left() - 2.0..=rect.left() + 4.0, rect.y_range());
     if let Some(dx) = super::resize_handle(ui, handle, "right-resize") {
-        app.ui.right_width = (app.ui.right_width - dx).clamp(size::RIGHT_PANEL_MIN, size::RIGHT_PANEL_MAX);
-        app.ui.panel_mut().width = app.ui.right_width;
+        app.ui.resize_panel(dx);
     }
 }
 
 /// Panel floating over the center (narrow windows).
 pub fn show_overlay(app: &mut App, ctx: &egui::Context, panel: &RightPanel) {
     let screen = ctx.content_rect();
-    let width = app.ui.right_width.clamp(size::RIGHT_PANEL_MIN, size::RIGHT_PANEL_MAX).min(screen.width());
+    let width = app.ui.panel_width().min(screen.width());
     let rect = Rect::from_min_max(Pos2::new(screen.right() - width, screen.top() + size::TITLEBAR), screen.max);
     app.shell.right.rect = Some(rect);
     egui::Area::new(egui::Id::unique("right-overlay")).order(egui::Order::Middle).fixed_pos(rect.min).show(ctx, |ui| {
@@ -91,7 +91,7 @@ fn body(app: &mut App, ui: &mut egui::Ui, panel: &RightPanel) {
         UiBuilder::new().max_rect(rest).id_salt("right-body").layout(egui::Layout::top_down(egui::Align::Min)),
     );
     child.set_clip_rect(rest.intersect(ui.clip_rect()));
-    if !matches!(panel, RightPanel::Activity | RightPanel::Memo) {
+    if !matches!(panel, RightPanel::Activity | RightPanel::Memo | RightPanel::Assistant) {
         target_row(app, &mut child);
     }
     navigation(app, &mut child);
