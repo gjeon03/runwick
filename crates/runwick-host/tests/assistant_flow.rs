@@ -2582,9 +2582,11 @@ async fn what_a_failed_delegation_leaves_behind_is_on_its_card() {
 /// Prints words of its own after every line it gets and keeps no record of them.
 const TALKS: &str = "#!/bin/sh
 stty -echo 2>/dev/null
+printf '\\033[?2004h'
+NEXT_INPUT
 idle() { printf '────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n'; }
 idle
-while IFS= read -r line; do
+while next; do
   for i in 1 2 3 4; do printf 'SCREEN-WORDS %s\\r\\n' \"$i\"; sleep 0.5; done
   idle
 done
@@ -2665,7 +2667,7 @@ async fn a_workers_screen_is_kept_from_the_assistant() {
     let (ws, _dir) = t.repo();
     let me = assistant(&t).await;
     let persons = t.parent(ws).await;
-    with_cli(&t, "claude", TALKS);
+    with_cli(&t, "claude", &with_next_input(TALKS));
     let row = ctl::<CtlDelegate>(&t, me, work(&place_of(&t, ws), Tool::Claude, "say it")).await.unwrap();
     let mine = work_of(&t, session_of(&t, &row.session).id).await;
     let theirs = delegate(persons, Tool::Claude, "say it", "k");

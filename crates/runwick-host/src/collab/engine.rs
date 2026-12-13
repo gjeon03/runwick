@@ -7,7 +7,10 @@
 //!   no prompt for the person, nobody typed into it just now, a person is not talking to it
 //!   directly, its parent is not held, earlier requests to it are finished, and — for work an
 //!   agent assigned — the automatic assignment limit has room ([`in_use`]). The text goes in as
-//!   a bracketed paste, then Enter.
+//!   a bracketed paste, then Enter, with these checks again at the last moment ([`type_whole`]):
+//!   refused there, nothing is typed; a text that needs bracketed paste waits for a CLI that has
+//!   it; a question or the person's typing before Enter leaves the text in the input line, and
+//!   the request with the person.
 //! - **Tracking**: output that keeps coming after the delivery means the worker took it
 //!   (running); a recognised prompt means it needs the person; the conversation record's turn
 //!   end — or, without one, a quiet screen after running — means it answered (done). No
@@ -16,6 +19,7 @@
 
 use super::{changes, db, guidance};
 use crate::host::Host;
+use crate::sessions::Untyped;
 use runwick_core::Ts;
 use runwick_core::api::collab::{ReqStatus, Request, RequestId, Source, Via};
 use runwick_core::api::sessions::{AttentionKind, Phase, SessionId, SessionLive, Tool};
@@ -77,6 +81,9 @@ pub struct Runtime {
     version: tokio::sync::watch::Sender<u64>,
     /// Requests whose worker was already asked to stop its current answer (`--now`).
     interrupted: Mutex<HashSet<uuid::Uuid>>,
+    /// Requests whose text was typed without Enter: it stands in the worker's input line until the
+    /// person sends or deletes it ([`deliver`]). In memory: after a restart the runs are gone.
+    left_unsent: Mutex<HashSet<RequestId>>,
     /// Serialises "is a slot free?" with starting the worker.
     pub assign: tokio::sync::Mutex<()>,
 }
@@ -88,6 +95,7 @@ impl Runtime {
             wake: tokio::sync::Notify::new(),
             version: tokio::sync::watch::channel(0).0,
             interrupted: Mutex::new(HashSet::new()),
+            left_unsent: Mutex::new(HashSet::new()),
             assign: tokio::sync::Mutex::new(()),
         }
     }
@@ -100,6 +108,10 @@ impl Runtime {
 
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
         self.version.subscribe()
+    }
+
+    fn left_unsent(&self) -> std::sync::MutexGuard<'_, HashSet<RequestId>> {
+        self.left_unsent.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -160,6 +172,7 @@ async fn tick(host: &Arc<Host>, rt: &Runtime) -> bool {
             return true;
         }
     };
+    rt.left_unsent().retain(|id| open.iter().any(|r| r.id == *id));
     if open.is_empty() {
         return false;
     }
@@ -337,7 +350,6 @@ fn wait_reason(
     slots: &HashSet<SessionId>,
     ctx: &Ctx,
 ) -> Option<String> {
-    let t = &rt.timing;
     if r.interrupt && slots.contains(&r.worker_id) {
         return Some(INTERRUPT_SLOT_BUSY.into());
     }
@@ -352,28 +364,35 @@ fn wait_reason(
     }
     // A shell shows no input prompt, and work is never typed into one.
     let no_prompt = (!r.tool.is_agent()).then_some(Blocked::NoPrompt);
-    let blocked = blocked(host, t, r.worker_id, r.tool, live).or(no_prompt);
-    match blocked {
-        Some(Blocked::NotRunning) => return Some("작업자가 실행 중이 아니에요 · 다시 실행하면 전달해요".into()),
-        Some(Blocked::Starting) => return Some("작업자 CLI가 시작되는 중이에요".into()),
-        Some(Blocked::Asks) => return Some("작업자가 답변을 기다려요 · CLI 화면에서 답해 주세요".into()),
-        _ => {}
+    let blocked = blocked(host, &rt.timing, r.worker_id, r.tool, live).or(no_prompt);
+    if let Some(why @ (Blocked::NotRunning | Blocked::Starting | Blocked::Asks)) = blocked {
+        return Some(waits_for(host, rt, r, why));
     }
     // The person hears of the limit before what would pass by itself.
     let limited = r.source == Source::Agent && !ctx.over_limit.contains(&r.id);
     if limited && in_use(slots, &ctx.busy, r.parent_id) >= ctx.limit {
         return Some(limit_reason(ctx.limit));
     }
+    blocked.map(|why| waits_for(host, rt, r, why))
+}
+
+/// What a queued request waits for while `why` keeps its text from being typed. A request sent
+/// with `--now` asks its worker once to stop the answer it gives.
+fn waits_for(host: &Host, rt: &Runtime, r: &Request, why: Blocked) -> String {
+    let t = &rt.timing;
     let since_input = host.sessions.since_input(r.worker_id);
-    match blocked? {
+    match why {
+        Blocked::NotRunning => "작업자가 실행 중이 아니에요 · 다시 실행하면 전달해요".into(),
+        Blocked::Starting => "작업자 CLI가 시작되는 중이에요".into(),
+        Blocked::Asks => "작업자가 답변을 기다려요 · CLI 화면에서 답해 주세요".into(),
         // After a while say plainly that a line was left unsent.
         Blocked::UnsentLine if since_input.is_none_or(|d| d >= t.typed_line_notice) => {
-            Some("사람이 입력 중이라 대기 · 보내거나 지우거나 다시 맡기면 전달해요".into())
+            "사람이 입력 중이라 대기 · 보내거나 지우거나 다시 맡기면 전달해요".into()
         }
-        Blocked::PersonTypes | Blocked::UnsentLine => Some("사람이 입력하고 있어 잠시 기다려요".into()),
+        Blocked::PersonTypes | Blocked::UnsentLine => "사람이 입력하고 있어 잠시 기다려요".into(),
         // `--now` stops the answer only when nobody has typed into the worker for a while.
         Blocked::Works if r.interrupt && since_input.is_some_and(|d| d < t.interrupt_quiet) => {
-            Some("사람이 쓰던 작업자라 응답을 멈추지 않고 기다려요".into())
+            "사람이 쓰던 작업자라 응답을 멈추지 않고 기다려요".into()
         }
         Blocked::Works if r.interrupt => {
             let first_ask = rt.interrupted.lock().map(|mut s| s.insert(r.id)).unwrap_or(false);
@@ -381,12 +400,63 @@ fn wait_reason(
                 // Esc stops the current answer in Claude Code and Codex.
                 host.sessions.type_into(r.worker_id, b"\x1b");
             }
-            Some("현재 응답을 멈추도록 요청했어요 · 멈추면 전달해요".into())
+            "현재 응답을 멈추도록 요청했어요 · 멈추면 전달해요".into()
         }
-        Blocked::Works => Some("작업자가 응답 중이에요 · 끝나면 전달해요".into()),
-        _ => Some("작업자 화면이 입력 대기 상태로 보이지 않아요 · CLI 화면을 확인해 주세요".into()),
+        Blocked::Works => "작업자가 응답 중이에요 · 끝나면 전달해요".into(),
+        Blocked::Job | Blocked::NoPrompt => {
+            "작업자 화면이 입력 대기 상태로 보이지 않아요 · CLI 화면을 확인해 주세요".into()
+        }
     }
 }
+
+/// Why a text was not typed and sent ([`type_whole`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotTyped {
+    /// Nothing was typed.
+    Blocked(Blocked),
+    /// Nothing was typed: the text has a line break or a tab, and the CLI takes no bracketed
+    /// paste, so it would arrive changed.
+    OneLineOnly,
+    /// The text stands in the input line without Enter: a question came up or the person began to
+    /// type after the paste, or the run ended.
+    NoEnter(Untyped),
+}
+
+/// Whether `text` may be typed into session `id` now and arrives there as it is: [`blocked`], and
+/// the screen of this very moment.
+pub fn may_type(host: &Host, t: &Timing, id: SessionId, tool: Tool, text: &str) -> Result<(), NotTyped> {
+    let live = host.sessions.live(host, id);
+    if let Some(why) = blocked(host, t, id, tool, live.as_ref()) {
+        return Err(NotTyped::Blocked(why));
+    }
+    host.sessions.takes_whole(id, text).map_err(nothing_typed)
+}
+
+fn nothing_typed(why: Untyped) -> NotTyped {
+    match why {
+        Untyped::NotRunning => NotTyped::Blocked(Blocked::NotRunning),
+        Untyped::Asks => NotTyped::Blocked(Blocked::Asks),
+        Untyped::PersonTypes => NotTyped::Blocked(Blocked::PersonTypes),
+        Untyped::OneLineOnly => NotTyped::OneLineOnly,
+    }
+}
+
+/// Type `text` into session `id` and press Enter, at the last moment: [`may_type`] right before
+/// the paste, the paste whole and in one step with a fresh look at the screen, and Enter only if
+/// nothing came up and nobody typed since. The engine delivers this way and the assistant types
+/// this way: text and Enter in the wrong place answer a question for permission. The caller holds
+/// [`Runtime::assign`], so that two texts never mix. Returns the time just before Enter.
+pub async fn type_whole(host: &Host, t: &Timing, id: SessionId, tool: Tool, text: &str) -> Result<Ts, NotTyped> {
+    may_type(host, t, id, tool, text)?;
+    host.sessions.paste_whole(id, text).map_err(nothing_typed)?;
+    tokio::time::sleep(t.enter_delay).await;
+    let at = runwick_core::now();
+    host.sessions.press_enter(id).map_err(NotTyped::NoEnter)?;
+    Ok(at)
+}
+
+/// Why a request whose text went in without Enter waits.
+const LEFT_IN_INPUT: &str = "전달할 글을 입력줄에 넣었지만 Enter는 누르지 않았어요 · CLI 화면에서 보내거나 지워 주세요";
 
 /// Why automatic work waits for a slot.
 pub fn limit_reason(limit: usize) -> String {
@@ -415,6 +485,10 @@ pub fn delivery_text(r: &Request, guidance_on: bool) -> String {
     text
 }
 
+/// Type a request's text into its worker. Git runs first, for the state of the folder, and what
+/// the worker shows may change meanwhile: the checks come again at the last moment
+/// ([`type_whole`]). Refused there, nothing is typed and the request waits on. Without Enter, the
+/// text stands in the input line, the person decides, and it is never typed again.
 async fn deliver(host: &Arc<Host>, rt: &Runtime, r: &mut Request) {
     let tree = if let Some(cwd) = worker_cwd(host, r.worker_id) {
         r.start_rev = changes::head(&cwd).await;
@@ -423,22 +497,35 @@ async fn deliver(host: &Arc<Host>, rt: &Runtime, r: &mut Request) {
         r.start_rev = None;
         None
     };
+    // A try that types nothing leaves its state here; the next try saves its own over it.
     if let Err(e) = db::save_start(&host.store, r, tree.as_ref()) {
         r.reason = Some(format!("전달 전 변경 상태를 저장하지 못했어요: {}", e.message));
         return;
     }
     let text = delivery_text(r, guidance::load(&host.store).guidance);
-    if !host.sessions.paste(r.worker_id, &text) {
-        r.reason = Some("전달하지 못했어요 · 작업자가 실행 중이 아니에요".into());
-        return;
+    match type_whole(host, &rt.timing, r.worker_id, r.tool, &text).await {
+        Ok(_) => {
+            r.status = ReqStatus::Delivered;
+            r.reason = None;
+            tracing::info!(request = %r.id, worker = %r.worker_id, "collab: delivered");
+        }
+        Err(NotTyped::Blocked(why)) => {
+            r.reason = Some(waits_for(host, rt, r, why));
+            return;
+        }
+        Err(NotTyped::OneLineOnly) => {
+            r.reason = Some("작업자 CLI가 여러 줄을 그대로 받지 못해 기다려요 · CLI 화면을 확인해 주세요".into());
+            return;
+        }
+        Err(NotTyped::NoEnter(why)) => {
+            r.status = ReqStatus::NeedsInput;
+            r.reason = Some(LEFT_IN_INPUT.into());
+            rt.left_unsent().insert(r.id);
+            tracing::info!(request = %r.id, worker = %r.worker_id, ?why, "collab: typed, Enter not pressed");
+        }
     }
-    tokio::time::sleep(rt.timing.enter_delay).await;
-    host.sessions.type_into(r.worker_id, b"\r");
-    r.status = ReqStatus::Delivered;
     r.via = Via::Typed;
     r.delivered_at = Some(runwick_core::now());
-    r.reason = None;
-    tracing::info!(request = %r.id, worker = %r.worker_id, "collab: delivered");
 }
 
 /// Why the worker waits, in words only: what its screen says stays on its screen (it is not
@@ -482,6 +569,16 @@ fn track(host: &Arc<Host>, rt: &Runtime, r: &mut Request, live: Option<&SessionL
         return;
     };
     let delivered = r.delivered_at.unwrap_or(r.created_at);
+    // Its text stands in the input line until the person sends it, and then the record tells the
+    // end of the turn. Nothing on the screen moves it on: what came up there may be anything.
+    if rt.left_unsent().contains(&r.id) {
+        if !turn_ended_after(host, r.worker_id, delivered) {
+            r.status = ReqStatus::NeedsInput;
+            r.reason = Some(LEFT_IN_INPUT.into());
+            return;
+        }
+        rt.left_unsent().remove(&r.id);
+    }
     if let Some(a) = l.attention.as_ref().filter(|a| a.kind != AttentionKind::Notify) {
         r.status = ReqStatus::NeedsInput;
         r.reason = Some(attention_reason(a.kind));

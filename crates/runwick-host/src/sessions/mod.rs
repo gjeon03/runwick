@@ -221,7 +221,8 @@ impl Manager {
         st.send_input(data)
     }
 
-    /// Whether `text` would arrive as it is and answer no question, by the screen of this moment.
+    /// Whether `text` would arrive as it is, answer no question and go behind no line the person
+    /// left, by the screen of this moment.
     pub fn takes_whole(&self, id: SessionId, text: &str) -> Result<(), Untyped> {
         let rt = self.get(id).ok_or(Untyped::NotRunning)?;
         Self::check_whole(&rt, &rt.lock(), text)
@@ -233,6 +234,9 @@ impl Manager {
         }
         if rt.asks(st) {
             return Err(Untyped::Asks);
+        }
+        if st.typed_line {
+            return Err(Untyped::PersonTypes);
         }
         if text.contains(['\n', '\t']) && !st.brackets_pastes() {
             return Err(Untyped::OneLineOnly);

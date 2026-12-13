@@ -10,7 +10,7 @@ use super::sessions::{Filtered, about, busy, row_of, session_target, state_of};
 use super::{begins_with_words, is_mine};
 use crate::assistant::cards::{self, Done};
 use crate::assistant::{gate, refs};
-use crate::collab::engine::{self, Blocked};
+use crate::collab::engine::{self, Blocked, NotTyped};
 use crate::collab::{self, Caller};
 use crate::host::{Client, Ctx, Host};
 use crate::router::Router;
@@ -101,29 +101,31 @@ struct NotSent {
     left: bool,
 }
 
-/// Type `text` into a session and press Enter. The engine delivers under the same lock, so that
-/// two texts never mix, and it is held from the check to Enter. Call it without any other lock
-/// (see `assistant::Runtime`).
+/// Type `text` into a session and press Enter, as the engine delivers ([`engine::type_whole`]).
+/// The engine's lock is held from the check to Enter, so that two texts never mix. Call it without
+/// any other lock (see `assistant::Runtime`).
 async fn type_in(host: &Arc<Host>, s: &Session, text: &str) -> Result<(), NotSent> {
-    let nothing = |error| NotSent { error, left: false };
     let rt = engine::of(host);
     let _assign = rt.assign.lock().await;
-    may_type(host, s, text).map_err(nothing)?;
-    host.sessions.paste_whole(s.id, text).map_err(|why| nothing(untyped(why)))?;
-    tokio::time::sleep(rt.timing.enter_delay).await;
     // From before Enter: whatever the CLI says of its answer comes later.
-    let at = runwick_core::now();
-    host.sessions.press_enter(s.id).map_err(|why| NotSent { error: no_enter(why), left: true })?;
+    let at = engine::type_whole(host, &rt.timing, s.id, s.tool, text).await.map_err(|why| match why {
+        NotTyped::NoEnter(why) => NotSent { error: no_enter(why), left: true },
+        why => NotSent { error: not_typed(why), left: false },
+    })?;
     host.assistant.note_sent(s.id, at);
     Ok(())
 }
 
-/// Whether `text` may be typed into a session now and arrives as it is.
+/// Whether `text` may be typed into a session now and arrives as it is ([`engine::may_type`]).
 fn may_type(host: &Arc<Host>, s: &Session, text: &str) -> Result<(), RpcError> {
-    let live = host.sessions.live(host, s.id);
-    match engine::blocked(host, &engine::of(host).timing, s.id, s.tool, live.as_ref()) {
-        Some(why) => Err(not_now(why)),
-        None => host.sessions.takes_whole(s.id, text).map_err(untyped),
+    engine::may_type(host, &engine::of(host).timing, s.id, s.tool, text).map_err(not_typed)
+}
+
+fn not_typed(why: NotTyped) -> RpcError {
+    match why {
+        NotTyped::Blocked(why) => not_now(why),
+        NotTyped::OneLineOnly => one_line_only(),
+        NotTyped::NoEnter(why) => no_enter(why),
     }
 }
 
@@ -161,15 +163,6 @@ fn not_now(why: Blocked) -> RpcError {
             "입력을 기다리는 화면이 아니어서 보내지 않았어요. 사람이 창에서 확인해야 해요 / its screen does not wait for input, so nothing was sent; the person has to look at it in the window"
         }
     })
-}
-
-fn untyped(why: Untyped) -> RpcError {
-    match why {
-        Untyped::NotRunning => not_now(Blocked::NotRunning),
-        Untyped::Asks => not_now(Blocked::Asks),
-        Untyped::PersonTypes => not_now(Blocked::PersonTypes),
-        Untyped::OneLineOnly => one_line_only(),
-    }
 }
 
 /// The text was typed, and Enter was not pressed.

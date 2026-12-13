@@ -22,12 +22,39 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-/// A fake agent CLI: shows Claude Code's input box and works on every typed line by printing
-/// progress for ~2 s, writes what it got to `got-<n>.txt`, then prints `ANSWER: …`.
-/// A line starting with `approve` first shows a Claude-style permission prompt (cleared once
-/// answered, like the real dialog).
+/// A shell function for fake CLIs: `next` reads one input into `$line`, a typed line or a whole
+/// bracketed paste, whose lines it trims and joins with spaces. Put it in with `NEXT_INPUT`
+/// ([`with_next_input`]). The CLI turns bracketed paste on itself, as the real ones do.
+const NEXT_INPUT: &str = r#"esc=$(printf '\033')
+next() {
+  IFS= read -r line || return 1
+  case "$line" in
+    "$esc[200~"*)
+      all=${line#"$esc[200~"}
+      while :; do
+        case "$all" in *"$esc[201~"*) break;; esac
+        IFS= read -r more || return 1
+        all="$all
+$more"
+      done
+      line=$(printf '%s\n' "${all%%"$esc[201~"*}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | grep -v '^$' | paste -sd ' ' -)
+      ;;
+  esac
+}"#;
+
+/// A fake CLI script with `NEXT_INPUT` in it replaced by the shell function [`NEXT_INPUT`].
+pub fn with_next_input(script: &str) -> String {
+    script.replace("NEXT_INPUT", NEXT_INPUT)
+}
+
+/// A fake agent CLI: shows Claude Code's input box and works on every input (a line, or a whole
+/// paste) by printing progress for ~2 s, writes what it got to `got-<n>.txt`, then prints
+/// `ANSWER: …`. An input starting with `approve` first shows a Claude-style permission prompt
+/// (cleared once answered, like the real dialog).
 const FAKE_AGENT: &str = r#"#!/bin/sh
 stty -echo 2>/dev/null
+printf '\033[?2004h'
+NEXT_INPUT
 n=0
 work() {
   n=$((n+1)); i=0
@@ -41,7 +68,7 @@ work() {
 # The input box of Claude Code 2.1.319: `❯` between two rules.
 idle() { printf '────────────────────\r\n❯ \r\n────────────────────\r\n'; }
 idle
-while IFS= read -r line; do
+while next; do
   case "$line" in
     approve*) printf 'Do you want to proceed?\r\n> 1. Yes\r\n  2. No\r\n'; IFS= read -r ans; printf '\033[2J\033[H'; work "$line";;
     hang*) i=0; while [ $i -lt 8 ]; do printf 'program output %s\r\n' "$i"; sleep 0.2; i=$((i+1)); done; IFS= read -r x; work "$x";;
@@ -52,10 +79,11 @@ while IFS= read -r line; do
 done
 "#;
 
-/// A CLI that starts and then ignores everything (no echo, no output). Raw mode like a real TUI,
-/// so a long first instruction is not cut (with a bell) by the terminal's line limit.
+/// A CLI that starts and then ignores everything (no echo, no output). Raw mode and bracketed
+/// paste like a real TUI, so a long first instruction is not cut (with a bell) by the terminal's
+/// line limit.
 const DEAF_AGENT: &str =
-    "#!/bin/sh\nstty raw -echo 2>/dev/null\nprintf '› Ask Codex to do anything\\r\\n'\nexec sleep 600\n";
+    "#!/bin/sh\nstty raw -echo 2>/dev/null\nprintf '\\033[?2004h› Ask Codex to do anything\\r\\n'\nexec sleep 600\n";
 
 pub struct Env {
     pub bin: PathBuf,
@@ -76,7 +104,7 @@ pub fn env() -> &'static Env {
         for (name, body) in [("claude", FAKE_AGENT), ("codex", DEAF_AGENT)] {
             use std::os::unix::fs::PermissionsExt;
             let p = bin.join(name);
-            std::fs::write(&p, body).unwrap();
+            std::fs::write(&p, with_next_input(body)).unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         // Set before any host thread starts; every test goes through here first.

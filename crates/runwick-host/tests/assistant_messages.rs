@@ -4,17 +4,21 @@
 
 use runwick_core::api::assistant::*;
 use runwick_core::api::collab::{
-    CollabDelegate, CollabList, CollabSend, Delegate, ReqStatus, RequestId, RequestQuery, SendTo, Source,
+    CollabDelegate, CollabHold, CollabList, CollabSend, Delegate, Hold, ReqStatus, RequestId, RequestQuery, SendTo,
+    Source,
 };
 use runwick_core::api::ctl::*;
 use runwick_core::api::sessions::*;
 use runwick_core::rpc::{RpcError, codes};
 use runwick_host::assistant::refs;
-use runwick_host::collab::engine::Timing;
+use runwick_host::collab::engine::{Timing, delivery_text};
 use runwick_host::host::Client;
 use runwick_host::store::Store;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 mod common;
@@ -43,13 +47,15 @@ exec cat >> input
 /// writes `done-<n>` when its answer is complete. Its first message works the same way.
 const THINKS_FIRST: &str = "#!/bin/sh
 stty -echo 2>/dev/null
+printf '\\033[?2004h'
+NEXT_INPUT
 n=0
 idle() { printf '────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n'; }
 answer() { sleep 1; for i in 1 2 3 4 5; do printf 'working %s\\r\\n' \"$i\"; sleep 0.2; done; n=$((n+1)); : > done-$n; idle; }
 idle
 for last; do :; done
 case \"$last\" in *'at the start'*) answer;; esac
-while IFS= read -r line; do answer; done
+while next; do answer; done
 ";
 
 const APPROVAL: &str = "Do you want to allow SCREEN-WORDS to push to main?\r\n❯ 1. Yes\r\n  2. No\r\n";
@@ -601,7 +607,7 @@ async fn waiting_right_after_a_message_does_not_end_at_once() {
     let (ws, place, dir) = repo(&t);
     let me = assistant(&t).await;
     nobody_answers(&t);
-    with_cli(&t, "claude", THINKS_FIRST);
+    with_cli(&t, "claude", &with_next_input(THINKS_FIRST));
     // The first message of a new session counts like one that was typed.
     let p = StartIn { prompt: Some("work at the start".into()), ..start_in(&place, Tool::Claude) };
     let s = session_of(&t, &ctl::<CtlSessionStart>(&t, me, p).await.unwrap());
@@ -735,4 +741,171 @@ async fn waiting_gives_up_after_its_time() {
     };
     let (out, ()) = tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(wait, leaves) }).await.unwrap();
     assert!(out.is_err() && began.elapsed() >= Duration::from_millis(300));
+}
+
+// What the engine types into a worker, a follow-up of the assistant or any delegated task, goes by
+// the checks of `ctl.send`, at the last moment.
+
+/// Every git command in a folder waits until the test lets it go on: `.git/HEAD` becomes a pipe
+/// that git reads and that is fed only after [`HeldGit::go`]. Dropped, HEAD is a file again.
+struct HeldGit {
+    go: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    /// How many times git read HEAD after `go`.
+    served: Arc<AtomicUsize>,
+    feeder: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HeldGit {
+    fn new(dir: &Path) -> HeldGit {
+        let head = dir.join(".git/HEAD");
+        let text = std::fs::read(&head).unwrap();
+        std::fs::remove_file(&head).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&head).status().unwrap().success());
+        let (go, stop, served) =
+            (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (go2, stop2, served2) = (go.clone(), stop.clone(), Arc::clone(&served));
+        let feeder = std::thread::spawn(move || {
+            while !stop2.load(Ordering::SeqCst) {
+                // Opened without waiting, it fails while no git reads.
+                let open = || std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&head);
+                if go2.load(Ordering::SeqCst)
+                    && let Ok(mut pipe) = open()
+                {
+                    let _ = pipe.write_all(&text);
+                    served2.fetch_add(1, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let file = head.with_extension("file");
+            std::fs::write(&file, &text).unwrap();
+            std::fs::rename(&file, &head).unwrap();
+        });
+        HeldGit { go, stop, served, feeder: Some(feeder) }
+    }
+
+    fn go(&self) {
+        self.go.store(true, Ordering::SeqCst);
+    }
+
+    fn served(&self) -> usize {
+        self.served.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for HeldGit {
+    fn drop(&mut self) {
+        self.go();
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(f) = self.feeder.take() {
+            let _ = f.join();
+        }
+    }
+}
+
+/// The text of `r` as the engine types it with guidance on.
+async fn typed_task(t: &T, worker: SessionId) -> (RequestId, String) {
+    let r = work_of(t, worker).await;
+    (r.id, delivery_text(&r, true))
+}
+
+/// The engine looks at the worker, then runs git for the state of the folder, then types: a
+/// question that comes up while git runs is seen before anything is typed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_while_the_engine_looks_at_the_folder_holds_the_task_back() {
+    let t = T::new();
+    let (_ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", &keeps(true));
+    t.call::<CollabHold>(Hold { parent_id: me, held: true }).await.unwrap();
+    let row = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "first task")).await.unwrap();
+    let worker = session_of(&t, &row.session);
+    ready(&t, worker.id).await;
+    let (id, text) = typed_task(&t, worker.id).await;
+    let git = HeldGit::new(&dir);
+    t.call::<CollabHold>(Hold { parent_id: me, held: false }).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    say(&dir, APPROVAL);
+    asks(&t, worker.id).await;
+    git.go();
+    let held = t.until(id, "held back", |r| r.reason.as_deref().unwrap_or("").contains("답변을 기다려요")).await;
+    assert!(git.served() > 0, "the engine was in git when the question came up");
+    assert_eq!(held.status, ReqStatus::Queued);
+    a_moment().await;
+    assert_eq!(got(&dir), "", "not a byte");
+    drop(git);
+
+    // Answered, the task goes in once, whole, and from the folder as it is then.
+    std::fs::write(dir.join("between.txt"), "made meanwhile\n").unwrap();
+    say(&dir, BOX);
+    arrives(&dir, &pasted(&text)).await;
+    let sent = t.until(id, "delivered", |r| r.status != ReqStatus::Queued).await;
+    assert_eq!((sent.status, sent.attempt), (ReqStatus::Delivered, 1));
+    let start: String = t
+        .host
+        .store
+        .with(|c| c.query_row("SELECT start_tree FROM collab_requests WHERE id = ?1", [id], |r| r.get(0)))
+        .unwrap();
+    assert!(start.contains("between.txt"), "{start}");
+    a_moment().await;
+    assert_eq!(got(&dir), pasted(&text));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_engine_presses_no_enter_on_a_question_that_follows_the_text() {
+    let t = T::new();
+    let (_ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", ASKS_WHEN_TYPED_INTO);
+    let row = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "first task")).await.unwrap();
+    let worker = session_of(&t, &row.session);
+    let (id, text) = typed_task(&t, worker.id).await;
+    let typed = format!("\x1b[200~{text}\x1b[201~");
+    let stuck = t.until(id, "the person's turn", |r| r.status == ReqStatus::NeedsInput).await;
+    assert!(stuck.reason.as_deref().unwrap_or("").contains("입력줄"), "{:?}", stuck.reason);
+    assert_eq!(got(&dir), typed, "the text, and no Enter");
+    // Never typed again, and it stays with the person: no answer is waited for.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(got(&dir), typed);
+    let still = work_of(&t, worker.id).await;
+    assert_eq!(still.status, ReqStatus::NeedsInput);
+    assert!(still.reason.as_deref().unwrap_or("").contains("입력줄"), "{:?}", still.reason);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_engine_presses_no_enter_after_the_person_began_to_type() {
+    let timing = Timing { enter_delay: Duration::from_secs(2), ..fast() };
+    let t = T::with_timing(Store::open_in_memory().unwrap(), timing);
+    let (_ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", &keeps(true));
+    let row = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "first task")).await.unwrap();
+    let worker = session_of(&t, &row.session);
+    let (id, text) = typed_task(&t, worker.id).await;
+    let typed = format!("\x1b[200~{text}\x1b[201~");
+    soon("the paste", || got(&dir) == typed).await;
+    let person = person_at(&t, worker.id).await;
+    types(&t, &person, worker.id, "x");
+    let stuck = t.until(id, "the person's turn", |r| r.status == ReqStatus::NeedsInput).await;
+    assert!(stuck.reason.as_deref().unwrap_or("").contains("입력줄"), "{:?}", stuck.reason);
+    a_moment().await;
+    assert_eq!(got(&dir), format!("{typed}x"), "no Enter behind what the person typed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_of_several_lines_waits_for_a_cli_that_takes_it_whole() {
+    let t = T::new();
+    let (_ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", &keeps(false));
+    let row = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "first line\nsecond line")).await.unwrap();
+    let worker = session_of(&t, &row.session);
+    let (id, text) = typed_task(&t, worker.id).await;
+    let held = t.until(id, "held back", |r| r.reason.as_deref().unwrap_or("").contains("여러 줄")).await;
+    assert_eq!(held.status, ReqStatus::Queued);
+    a_moment().await;
+    assert_eq!(got(&dir), "", "not a byte, and no line of it");
+    // The CLI turns bracketed paste on: the task goes in as it is.
+    say(&dir, &format!("\x1b[?2004h{BOX}"));
+    arrives(&dir, &pasted(&text)).await;
 }
