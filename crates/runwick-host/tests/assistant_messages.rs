@@ -22,11 +22,11 @@ use common::assistant::*;
 use common::*;
 
 /// Keeps every byte it gets in `input`. It draws its input box, and then what the test puts into
-/// `say` ([`say`]). `PASTES` turns on bracketed paste, as the real CLIs do.
+/// `say` ([`say`]), which it moves away first: a new one that comes meanwhile waits for its turn. `PASTES` turns on bracketed paste, as the real CLIs do.
 const KEEPS: &str = "#!/bin/sh
 stty raw -echo 2>/dev/null
 printf 'PASTES────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n'
-(while :; do [ -f say ] && cat say && rm -f say; sleep 0.05; done) &
+(while :; do [ -f say ] && mv -f say said && cat said; sleep 0.05; done) &
 exec cat > input
 ";
 
