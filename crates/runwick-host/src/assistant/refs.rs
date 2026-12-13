@@ -2,8 +2,8 @@
 //! `w:<project>/<workspace>`, `s:<id>`, `n:<id>`.
 //!
 //! A reference reaches only what the assistant may work with on this computer. Assistant
-//! projects, anything archived, projects and workspaces of another device and closed tabs are
-//! not found, like places that do not exist. A reference that fits several places is refused
+//! projects, anything archived, projects and workspaces of another device, conversations synced
+//! from another computer and closed tabs are not found, like places that do not exist. A reference that fits several places is refused
 //! with the list of them; the host never picks one. Reading a record reaches further
 //! ([`find_record`]).
 
@@ -226,9 +226,15 @@ pub fn workspace_in_reach(store: &Store, id: WorkspaceId) -> Result<Option<(Proj
 
 /// The session with this id, unless references cannot reach it or the workspace it lives in.
 pub fn session_in_reach(store: &Store, id: SessionId) -> Result<Option<Session>, RpcError> {
-    let Some(s) = known(session_record(store, id))?.filter(|s| !s.archived && !s.hidden) else { return Ok(None) };
+    let Some(s) = known(session_record(store, id))?.filter(session_itself_in_reach) else { return Ok(None) };
     let home = workspace_in_reach(store, s.workspace_id)?;
     Ok(home.filter(|(p, _)| p.id == s.project_id).map(|_| s))
+}
+
+/// A conversation synced from another computer is only a record here: it never runs or resumes
+/// on this one, and the computer that ran it owns its title and archive state.
+pub fn session_itself_in_reach(s: &Session) -> bool {
+    !s.archived && !s.hidden && s.origin_device.is_none()
 }
 
 /// A project synced from another computer but without a folder here lives only there, like one

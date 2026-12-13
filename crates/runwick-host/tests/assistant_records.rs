@@ -176,7 +176,7 @@ async fn finished_work_can_be_read_but_not_operated() {
             c.execute("UPDATE sessions SET workspace_id = ?1 WHERE id = ?2", rusqlite::params![space, removed.id])
         })
         .unwrap();
-    // Synced from another computer: a record that never runs here.
+    // Synced from another computer: a record that never runs here, in the project's own workspace.
     let synced = record_session(&t, ws, "다른 컴퓨터");
     t.host
         .store
@@ -187,8 +187,8 @@ async fn finished_work_can_be_read_but_not_operated() {
             )
         })
         .unwrap();
-    let finished = [&archived, &closed, &in_archived_project, &removed];
-    for (i, s) in finished.iter().chain([&&open, &&synced]).enumerate() {
+    let finished = [&archived, &closed, &in_archived_project, &removed, &synced];
+    for (i, s) in finished.iter().chain([&&open]).enumerate() {
         line(&t, s, i as i64, "assistant", &format!("finished work {i}"), false);
     }
 
@@ -210,8 +210,12 @@ async fn finished_work_can_be_read_but_not_operated() {
         let e = ctl::<CtlShow>(&t, me, Target { target }).await.unwrap_err();
         assert_eq!(e.code, codes::NOT_FOUND, "{}", s.title);
     }
-    let hit = |s: &Session| found.hits.iter().find(|h| h.session.reference == reference(&t, s)).unwrap().in_reach;
-    assert!(hit(&open) && hit(&synced), "a synced conversation in a project here is in reach as any other");
+    let hit = found.hits.iter().find(|h| h.session.reference == reference(&t, &open)).unwrap();
+    assert!(hit.in_reach);
+    // The list of sessions shows only what the other commands reach.
+    let listed = ctl::<CtlSessions>(&t, me, SessionsIn::default()).await.unwrap();
+    let listed: Vec<&str> = listed.iter().map(|r| r.place.label.as_str()).collect();
+    assert_eq!(listed, ["열린 세션"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

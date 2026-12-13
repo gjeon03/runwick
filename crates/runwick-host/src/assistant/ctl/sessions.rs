@@ -121,7 +121,7 @@ fn list(host: &Host, me: SessionId, p: SessionsIn) -> Result<Vec<SessionRow>, Rp
                 (Some(SessionFilter::Running), state) => state != SessionState::Stopped,
                 (Some(SessionFilter::Waiting), state) => state == SessionState::Waiting,
             };
-            if wanted && !is_assistant(store, &info.session) {
+            if wanted && refs::session_itself_in_reach(&info.session) && !is_assistant(store, &info.session) {
                 let place =
                     places.entry(space.id).or_insert_with(|| refs::workspace_place(store, project, space)).clone();
                 found.push((info, place));
