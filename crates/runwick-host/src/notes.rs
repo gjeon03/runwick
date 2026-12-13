@@ -210,7 +210,6 @@ fn project_exists(c: &Connection, project: ProjectId) -> rusqlite::Result<bool> 
     crate::sync::kinds::project_exists(c, project)
 }
 
-#[cfg(test)]
 pub fn list(store: &Store, project: Option<ProjectId>) -> Result<Vec<Note>, RpcError> {
     list_range(store, project, 0, i64::MAX)
 }
@@ -373,9 +372,18 @@ pub fn remember_legacy_source(c: &Connection, project: ProjectId, hash: &str, at
 }
 
 pub fn delete(store: &Store, id: Uuid) -> Result<(), RpcError> {
+    delete_revision(store, id, None)
+}
+
+/// [`delete`] that refuses (`CONFLICT`) a note whose revision is not `expected`, checked in the
+/// same transaction as the delete.
+pub fn delete_revision(store: &Store, id: Uuid, expected: Option<Ts>) -> Result<(), RpcError> {
     store
         .tx(|c| {
             let Some(note) = read(c, id)? else { return Ok(Err(not_found())) };
+            if expected.is_some_and(|at| at != note.updated_at) {
+                return Ok(Err(RpcError::new(codes::CONFLICT, "다른 곳에서 메모를 바꿨어요")));
+            }
             let Some(project) = note.project_id else {
                 return Ok(Err(RpcError::invalid("공용 메모는 삭제할 수 없어요")));
             };

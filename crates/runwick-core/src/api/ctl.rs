@@ -295,3 +295,45 @@ pub struct FoundRow {
 
 method!(CtlRead, "ctl.read", ReadLast => ReadLines);
 method!(CtlSearch, "ctl.search", SearchText => Found);
+
+/// Which notes `ctl.notes` lists: the notes of one project, or without it the shared note and the
+/// notes of every project in reach.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NotesIn {
+    #[serde(default)]
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NoteAdd {
+    /// A project is required: the shared note is one note, and is only appended to.
+    pub project: String,
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NoteAppend {
+    /// `n:<id>`.
+    pub target: String,
+    pub text: String,
+}
+
+/// A note as the commands print it. Title and body passed the card filter.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NoteRow {
+    /// `n:<id>`.
+    pub reference: String,
+    /// `None` for the shared note.
+    pub project: Option<Place>,
+    pub title: String,
+    pub body: String,
+    /// The body is longer than shown here.
+    pub cut: bool,
+    pub updated_at: Ts,
+}
+
+method!(CtlNotes, "ctl.notes", NotesIn => Vec<NoteRow>);
+method!(CtlNoteAdd, "ctl.note_add", NoteAdd => NoteRow);
+method!(CtlNoteAppend, "ctl.note_append", NoteAppend => NoteRow);
+method!(CtlNoteDelete, "ctl.note_delete", Target => ());

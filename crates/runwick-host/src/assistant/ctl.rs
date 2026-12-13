@@ -1,8 +1,9 @@
 //! The `ctl` methods: what the assistant does to Runwick. Register each through [`gate::add`].
 //! Those about sessions are in `sessions`, what is said to them in `messages`, and reading their
-//! records in `records`.
+//! records in `records`. The person's notes are in `notes`.
 
 mod messages;
+mod notes;
 mod records;
 mod sessions;
 
@@ -46,6 +47,7 @@ pub fn register(r: &mut Router) {
     sessions::register(r);
     messages::register(r);
     records::register(r);
+    notes::register(r);
 }
 
 /// Whether the assistant `me` started the session for the person, or gave it its work.

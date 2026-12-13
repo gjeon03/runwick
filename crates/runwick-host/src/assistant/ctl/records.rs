@@ -44,7 +44,7 @@ fn read(host: &Host, p: ReadLast) -> Result<ReadLines, RpcError> {
 }
 
 /// A text as a card shows it, and whether it had to be cut at [`MAX_TEXT`].
-fn cut(text: &str) -> (String, bool) {
+pub(super) fn cut(text: &str) -> (String, bool) {
     let text = shown(text.trim());
     match text.char_indices().nth(MAX_TEXT) {
         // Filtered again: the cut may leave a joiner at the end with nothing to join.
