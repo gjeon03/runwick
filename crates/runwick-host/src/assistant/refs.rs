@@ -4,7 +4,8 @@
 //! A reference reaches only what the assistant may work with on this computer. Assistant
 //! projects, anything archived, projects and workspaces of another device and closed tabs are
 //! not found, like places that do not exist. A reference that fits several places is refused
-//! with the list of them; the host never picks one.
+//! with the list of them; the host never picks one. Reading a record reaches further
+//! ([`find_record`]).
 
 use crate::collab::plain;
 use crate::notes;
@@ -167,6 +168,33 @@ pub fn find_session(store: &Store, reference: &str) -> Result<Session, RpcError>
         hits.extend(session_in_reach(store, id)?);
     }
     one_of(hits, NO_SESSION, |s| Place { reference: format!("s:{}", s.id), label: session_label(s) }, BY_FULL_ID)
+}
+
+/// A session whose conversation record may be read, by the last 8 digits of its id or the whole
+/// id. Reading is not operating it, so unlike [`find_session`] this also reaches archived sessions
+/// and closed tabs, sessions of removed worktrees and of archived projects, and conversations
+/// synced from other computers. An assistant conversation is never found.
+pub fn find_record(store: &Store, reference: &str) -> Result<Session, RpcError> {
+    let mut hits = Vec::new();
+    for id in ids_called(store, "sessions", strip(reference, "s:"))? {
+        hits.extend(record_in_reach(store, id)?);
+    }
+    one_of(hits, NO_SESSION, |s| Place { reference: format!("s:{}", s.id), label: session_label(s) }, BY_FULL_ID)
+}
+
+/// The session with this id, unless it is an assistant conversation (see [`find_record`]).
+pub fn record_in_reach(store: &Store, id: SessionId) -> Result<Option<Session>, RpcError> {
+    let Some(s) = known(session_record(store, id))? else { return Ok(None) };
+    let sql = format!("SELECT {} FROM sessions s WHERE s.id = ?1", crate::assistant::CONVERSATION_SQL);
+    let talk: bool = store.with(|c| c.query_row(&sql, [id], |r| r.get(0))).map_err(db_err)?;
+    Ok((!talk).then_some(s))
+}
+
+/// [`session_place`] for a record: the reference leads back through [`find_record`].
+pub fn record_place(store: &Store, s: &Session) -> Place {
+    let short = session_ref(s.id);
+    let clear = find_record(store, &short).is_ok_and(|found| found.id == s.id);
+    Place { reference: if clear { short } else { format!("s:{}", s.id) }, label: session_label(s) }
 }
 
 /// A note by the last 8 digits of its id, or the whole id. The global memo has no project.

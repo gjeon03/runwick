@@ -6,6 +6,7 @@
 use crate::Ts;
 use crate::api::collab::ReqStatus;
 use crate::api::projects::{Project, Workspace};
+use crate::api::records::Role;
 use crate::api::sessions::Tool;
 use crate::method;
 use serde::{Deserialize, Serialize};
@@ -232,3 +233,65 @@ pub struct Waited {
 
 method!(CtlSend, "ctl.send", SendText => Sent);
 method!(CtlWait, "ctl.wait", WaitTurn => Waited);
+
+/// The last lines of a session's conversation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReadLast {
+    pub target: String,
+    /// 1 to 200; 0 means 20.
+    #[serde(default)]
+    pub last: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReadLines {
+    pub place: Place,
+    /// Oldest first.
+    pub lines: Vec<Line>,
+    /// Older lines exist.
+    pub more: bool,
+}
+
+/// What the person or the agent wrote: never a tool's output, nor what a CLI's own subagent wrote.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Line {
+    /// [`Role::User`] or [`Role::Assistant`].
+    pub role: Role,
+    pub text: String,
+    pub at: Ts,
+    /// The text was longer and is cut here.
+    pub cut: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SearchText {
+    /// Words that all appear; `"quoted text"` is one.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Found {
+    /// The newest, at most 20.
+    pub hits: Vec<FoundRow>,
+    /// All that match.
+    pub total: u64,
+    /// Sessions whose record could not be read whole: they may hold more.
+    pub incomplete: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FoundRow {
+    pub session: Place,
+    /// The name of its project.
+    pub project: String,
+    pub tool: Tool,
+    pub role: Role,
+    pub at: Ts,
+    pub snippet: String,
+    /// The other commands reach the session. Archived ones, closed tabs and conversations of
+    /// other computers can only be read.
+    pub in_reach: bool,
+}
+
+method!(CtlRead, "ctl.read", ReadLast => ReadLines);
+method!(CtlSearch, "ctl.search", SearchText => Found);

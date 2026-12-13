@@ -65,7 +65,8 @@ fn data() -> Data {
 }
 
 fn find(d: &Data, text: &str, scope: Scope) -> SearchResult {
-    search::search(&d.store, &SearchQuery { text: text.into(), scope, ..Default::default() }).unwrap()
+    search::search(&d.store, &SearchQuery { text: text.into(), scope, ..Default::default() }, search::Among::All)
+        .unwrap()
 }
 
 #[test]
@@ -102,23 +103,23 @@ fn scope_tool_date_and_pinned_filters() {
     assert_eq!(find(&d, "만료", Scope::Project { id: d.other_project }).total, 1);
     assert_eq!(find(&d, "만료", Scope::Session { id: d.codex }).total, 1);
     let by_tool = SearchQuery { text: "만료".into(), tool: Some(Tool::Codex), ..Default::default() };
-    assert_eq!(search::search(&d.store, &by_tool).unwrap().total, 1);
+    assert_eq!(search::search(&d.store, &by_tool, search::Among::All).unwrap().total, 1);
     let to = chrono::DateTime::parse_from_rfc3339("2026-11-05T02:03:00Z").unwrap().with_timezone(&chrono::Utc);
     let early = SearchQuery { text: "만료".into(), to: Some(to), ..Default::default() };
-    assert_eq!(search::search(&d.store, &early).unwrap().total, 1);
+    assert_eq!(search::search(&d.store, &early, search::Among::All).unwrap().total, 1);
     let limited = SearchQuery { text: "만료".into(), limit: 1, ..Default::default() };
-    let r = search::search(&d.store, &limited).unwrap();
+    let r = search::search(&d.store, &limited, search::Among::All).unwrap();
     assert_eq!((r.hits.len(), r.total), (1, 3));
 
     pins::create(&d.store, &NewPin { source: PinSource::Message { message_id: d.ids[1] }, title: None, note: None })
         .unwrap();
     let pinned = SearchQuery { text: "만료".into(), pinned_only: true, ..Default::default() };
-    let r = search::search(&d.store, &pinned).unwrap();
+    let r = search::search(&d.store, &pinned, search::Among::All).unwrap();
     assert_eq!(r.total, 1);
     assert!(r.hits[0].pinned);
     // "핀만 보기" without words lists pinned messages.
     let all_pinned = SearchQuery { pinned_only: true, ..Default::default() };
-    assert_eq!(search::search(&d.store, &all_pinned).unwrap().total, 1);
+    assert_eq!(search::search(&d.store, &all_pinned, search::Among::All).unwrap().total, 1);
 }
 
 #[test]

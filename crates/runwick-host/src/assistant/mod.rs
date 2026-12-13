@@ -53,6 +53,13 @@ const CLAUDE_MD: &str = "@AGENTS.md\n";
 /// `runwick ctl` commands the assistant may run without asking the CLI for permission.
 const CTL_COMMANDS: [&str; 7] = ["where", "projects", "sessions", "search", "read", "show", "wait"];
 
+/// Whether the session `s` of a query is an assistant conversation, this computer's or one synced
+/// from another. Another computer's sessions are only records here, so its project's kind is
+/// enough to tell them; it never makes one the assistant ([`is_assistant`]).
+pub(crate) const CONVERSATION_SQL: &str = "(s.parent_id IS NULL
+    AND (s.id IN (SELECT session_id FROM assistant_sessions)
+         OR (s.origin_device IS NOT NULL AND s.project_id IN (SELECT id FROM projects WHERE kind = 'assistant'))))";
+
 /// What the assistant feature keeps in memory, one per host (`Host::assistant`).
 #[derive(Default)]
 pub struct Runtime {
@@ -233,19 +240,12 @@ fn own_ids(store: &Store) -> Result<Option<(Uuid, Uuid)>, RpcError> {
 
 fn state(host: &Arc<Host>) -> Result<AssistantState, RpcError> {
     let own = own_ids(&host.store)?;
-    // Another computer's sessions are only records here, so its project's kind is enough to list
-    // them; it never makes one the assistant.
     let ids: Vec<SessionId> = host
         .store
         .with(|c| {
-            c.prepare(
-                "SELECT s.id FROM sessions s JOIN projects p ON p.id = s.project_id
-                 WHERE s.archived = 0 AND s.parent_id IS NULL
-                   AND (s.id IN (SELECT session_id FROM assistant_sessions)
-                        OR (p.kind = 'assistant' AND s.origin_device IS NOT NULL))",
-            )?
-            .query_map([], |r| r.get(0))?
-            .collect()
+            c.prepare(&format!("SELECT s.id FROM sessions s WHERE s.archived = 0 AND {CONVERSATION_SQL}"))?
+                .query_map([], |r| r.get(0))?
+                .collect()
         })
         .map_err(db_err)?;
     let mut conversations =

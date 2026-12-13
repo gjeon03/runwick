@@ -70,13 +70,22 @@ fn like_pattern(term: &str) -> String {
     s
 }
 
+/// Which messages a search looks at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Among {
+    All,
+    /// What the person and the agents wrote, outside assistant conversations: no tool rows and
+    /// nothing a CLI's own subagent wrote (for the assistant, `ctl.search`).
+    Conversations,
+}
+
 struct Built {
     where_sql: String,
     params: Vec<SqlValue>,
 }
 
 /// WHERE clause for the query; `index` false matches every word by scanning.
-fn build(q: &SearchQuery, terms: &[String], index: bool) -> Built {
+fn build(q: &SearchQuery, terms: &[String], index: bool, among: Among) -> Built {
     let mut conds: Vec<String> = Vec::new();
     let mut params: Vec<SqlValue> = Vec::new();
     let mut push = |cond: &str, v: SqlValue, conds: &mut Vec<String>| {
@@ -117,6 +126,11 @@ fn build(q: &SearchQuery, terms: &[String], index: bool) -> Built {
     if q.pinned_only {
         conds.push("EXISTS (SELECT 1 FROM pins WHERE pins.message_id = m.id)".into());
     }
+    if among == Among::Conversations {
+        // In the query, so that `total` counts the same.
+        conds.push("m.role IN ('user', 'assistant') AND m.sidechain = 0".into());
+        conds.push(format!("NOT {}", crate::assistant::CONVERSATION_SQL));
+    }
     let where_sql = if conds.is_empty() { String::new() } else { format!("WHERE {}", conds.join(" AND ")) };
     Built { where_sql, params }
 }
@@ -127,8 +141,9 @@ fn run(
     terms: &[String],
     index: bool,
     limit: u32,
+    among: Among,
 ) -> rusqlite::Result<(Vec<Hit>, u64)> {
-    let b = build(q, terms, index);
+    let b = build(q, terms, index, among);
     let from = "FROM messages m JOIN sessions s ON s.id = m.session_id LEFT JOIN projects p ON p.id = m.project_id";
     let total: i64 = c.query_row(
         &format!("SELECT COUNT(*) {from} {}", b.where_sql),
@@ -160,7 +175,7 @@ fn run(
 }
 
 /// Sessions in scope whose collection is still running / incomplete.
-fn scope_counts(c: &Connection, scope: &Scope) -> rusqlite::Result<(u32, u32)> {
+fn scope_counts(c: &Connection, scope: &Scope, among: Among) -> rusqlite::Result<(u32, u32)> {
     let (cond, param): (&str, Option<SessionId>) = match scope {
         Scope::Session { id } => ("s.id = ?1", Some(*id)),
         Scope::Project { id } => ("s.project_id = ?1", Some(*id)),
@@ -169,7 +184,11 @@ fn scope_counts(c: &Connection, scope: &Scope) -> rusqlite::Result<(u32, u32)> {
     c.query_row(
         &format!(
             "SELECT COALESCE(SUM(rs.state = 'collecting'), 0), COALESCE(SUM(rs.state IN ('error', 'no_file')), 0)
-             FROM sessions s JOIN record_sources rs ON rs.session_id = s.id WHERE {cond}"
+             FROM sessions s JOIN record_sources rs ON rs.session_id = s.id WHERE {cond} {}",
+            match among {
+                Among::All => String::new(),
+                Among::Conversations => format!("AND NOT {}", crate::assistant::CONVERSATION_SQL),
+            }
         ),
         [param],
         |r| Ok((r.get::<_, i64>(0)? as u32, r.get::<_, i64>(1)? as u32)),
@@ -178,16 +197,16 @@ fn scope_counts(c: &Connection, scope: &Scope) -> rusqlite::Result<(u32, u32)> {
 
 static REINDEXING: AtomicBool = AtomicBool::new(false);
 
-pub fn search(store: &Store, q: &SearchQuery) -> rusqlite::Result<SearchResult> {
+pub fn search(store: &Store, q: &SearchQuery, among: Among) -> rusqlite::Result<SearchResult> {
     let terms = terms(&q.text);
     let limit = if q.limit == 0 { DEFAULT_LIMIT } else { q.limit.min(MAX_LIMIT) };
-    let (collecting, incomplete) = store.with(|c| scope_counts(c, &q.scope))?;
+    let (collecting, incomplete) = store.with(|c| scope_counts(c, &q.scope, among))?;
     let mut out = SearchResult { collecting, incomplete, ..Default::default() };
     if terms.is_empty() && !q.pinned_only {
         return Ok(out);
     }
     out.scanned = !terms.is_empty() && match_expr(&terms).is_none();
-    match store.with(|c| run(c, q, &terms, true, limit)) {
+    match store.with(|c| run(c, q, &terms, true, limit, among)) {
         Ok((hits, total)) => {
             out.hits = hits;
             out.total = total;
@@ -196,7 +215,7 @@ pub fn search(store: &Store, q: &SearchQuery) -> rusqlite::Result<SearchResult> 
             tracing::warn!("search index failed, scanning instead: {e}");
             out.index_error =
                 Some(format!("검색 색인을 쓰지 못해 전체를 훑어 찾았어요 ({e}). 색인을 다시 만드는 중이에요."));
-            let (hits, total) = store.with(|c| run(c, q, &terms, false, limit))?;
+            let (hits, total) = store.with(|c| run(c, q, &terms, false, limit, among))?;
             out.hits = hits;
             out.total = total;
             out.scanned = true;

@@ -145,18 +145,9 @@ pub fn register(r: &mut Router) {
         let f = db::StatusFilter { project_id: q.project_id, session_id: q.session_id };
         blocking(&ctx.host, move |s| s.with(|c| db::statuses(c, &f, &running)).map_err(db_err)).await
     });
-    r.add::<RecordsSearch, _, _>(|ctx: Ctx, q: SearchQuery| async move {
-        let host = ctx.host.clone();
-        let out = blocking(&host, move |s| search::search(s, &q).map_err(db_err)).await?;
-        if out.index_error.is_some() && search::begin_reindex() {
-            let h = host.clone();
-            tokio::task::spawn_blocking(move || match search::reindex(&h.store) {
-                Ok(()) => tracing::info!("search index rebuilt"),
-                Err(e) => tracing::error!("search index rebuild failed: {e}"),
-            });
-        }
-        Ok(out)
-    });
+    r.add::<RecordsSearch, _, _>(
+        |ctx: Ctx, q: SearchQuery| async move { searched(&ctx.host, q, search::Among::All).await },
+    );
     r.add::<RecordsContext, _, _>(|ctx: Ctx, q: ContextQuery| async move {
         blocking(&ctx.host, move |s| {
             s.with(|c| db::context(c, &q))
@@ -205,6 +196,45 @@ pub fn register(r: &mut Router) {
         }
         Ok(())
     });
+}
+
+/// Search, and rebuild the index when it failed.
+async fn searched(host: &Arc<Host>, q: SearchQuery, among: search::Among) -> Result<SearchResult, RpcError> {
+    let out = blocking(host, move |s| search::search(s, &q, among).map_err(db_err)).await?;
+    if out.index_error.is_some() && search::begin_reindex() {
+        let h = host.clone();
+        tokio::task::spawn_blocking(move || match search::reindex(&h.store) {
+            Ok(()) => tracing::info!("search index rebuilt"),
+            Err(e) => tracing::error!("search index rebuild failed: {e}"),
+        });
+    }
+    Ok(out)
+}
+
+/// [`RecordsSearch`] of every project for `text`, the newest `limit` hits, among what the person
+/// and the agents wrote (`search::Among::Conversations`).
+pub async fn search_conversations(host: &Arc<Host>, text: &str, limit: u32) -> Result<SearchResult, RpcError> {
+    let q = SearchQuery { text: text.to_string(), limit, ..Default::default() };
+    searched(host, q, search::Among::Conversations).await
+}
+
+/// What the person and the agent wrote in a session, without tool rows and what a CLI's own
+/// subagent wrote: the newest `limit` lines, oldest first, and whether there are older ones.
+pub fn conversation_tail(store: &Store, session: SessionId, limit: usize) -> Result<(Vec<Message>, bool), RpcError> {
+    let mut lines = store
+        .with(|c| {
+            db::messages_where(
+                c,
+                "WHERE m.session_id = ?1 AND m.role IN ('user', 'assistant') AND m.sidechain = 0
+                 ORDER BY m.seq DESC, m.id DESC LIMIT ?2",
+                rusqlite::params![session, limit as i64 + 1],
+            )
+        })
+        .map_err(db_err)?;
+    let more = lines.len() > limit;
+    lines.truncate(limit);
+    lines.reverse();
+    Ok((lines, more))
 }
 
 /// The newest `limit` messages of a session (all roles; tool rows are "도구 사용: …"), oldest
