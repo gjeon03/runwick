@@ -173,13 +173,14 @@ pub fn find_session(store: &Store, reference: &str) -> Result<Session, RpcError>
 /// A session whose conversation record may be read, by the last 8 digits of its id or the whole
 /// id. Reading is not operating it, so unlike [`find_session`] this also reaches archived sessions
 /// and closed tabs, sessions of removed worktrees and of archived projects, and conversations
-/// synced from other computers. An assistant conversation is never found.
+/// synced from other computers. An assistant conversation is never found. Where several fit, the
+/// error lists their references only: what the person named finished work stays out of it.
 pub fn find_record(store: &Store, reference: &str) -> Result<Session, RpcError> {
     let mut hits = Vec::new();
     for id in ids_called(store, "sessions", strip(reference, "s:"))? {
         hits.extend(record_in_reach(store, id)?);
     }
-    one_of(hits, NO_SESSION, |s| Place { reference: format!("s:{}", s.id), label: session_label(s) }, BY_FULL_ID)
+    choose(hits, NO_SESSION, |s| format!("s:{}", s.id), BY_FULL_ID)
 }
 
 /// The session with this id, unless it is an assistant conversation (see [`find_record`]).
@@ -287,15 +288,25 @@ fn ids_called(store: &Store, table: &'static str, text: &str) -> Result<Vec<Uuid
 }
 
 /// The only hit; the list of all of them when there are more.
-fn one_of<T>(mut hits: Vec<T>, none: &str, place: impl Fn(&T) -> Place, hint: &str) -> Result<T, RpcError> {
+fn one_of<T>(hits: Vec<T>, none: &str, place: impl Fn(&T) -> Place, hint: &str) -> Result<T, RpcError> {
+    choose(
+        hits,
+        none,
+        |hit| {
+            let p = place(hit);
+            format!("{} ({})", p.reference, p.label)
+        },
+        hint,
+    )
+}
+
+/// [`one_of`], with each candidate shown as `line` says.
+fn choose<T>(mut hits: Vec<T>, none: &str, line: impl Fn(&T) -> String, hint: &str) -> Result<T, RpcError> {
     if hits.len() < 2 {
         return hits.pop().ok_or_else(|| RpcError::not_found(none));
     }
     let mut lines = vec!["여러 개가 맞아요 / more than one matches:".to_string()];
-    lines.extend(hits.iter().take(MAX_CANDIDATES).map(|hit| {
-        let p = place(hit);
-        format!("{} ({})", p.reference, p.label)
-    }));
+    lines.extend(hits.iter().take(MAX_CANDIDATES).map(line));
     let more = hits.len().saturating_sub(MAX_CANDIDATES);
     if more > 0 {
         lines.push(format!("외 {more}개 / and {more} more"));

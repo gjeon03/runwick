@@ -72,7 +72,8 @@ pub struct Runtime {
     /// The delegations that run now, by conversation and key ([`Runtime::turn`]).
     turns: Mutex<HashMap<(SessionId, String), Weak<Turn>>>,
     /// When the assistant last typed into a session or started one with a message, which is what
-    /// `ctl.wait` waits for the answer to. After a restart of the host nothing was sent.
+    /// `ctl.wait` waits for the answer to. Only of runs that go on: after the end of a run, and
+    /// after a restart of the host, nothing was sent.
     sent: Mutex<HashMap<SessionId, Ts>>,
 }
 
@@ -129,8 +130,14 @@ impl Runtime {
         self.sent.lock().unwrap_or_else(|e| e.into_inner()).insert(session, at);
     }
 
-    fn last_sent(&self, session: SessionId) -> Option<Ts> {
+    /// When the assistant last typed into `session` in its present run.
+    pub fn last_sent(&self, session: SessionId) -> Option<Ts> {
         self.sent.lock().unwrap_or_else(|e| e.into_inner()).get(&session).copied()
+    }
+
+    /// The run of `session` ended or the session was archived: what was sent belongs to that run.
+    pub(crate) fn forget_sent(&self, session: SessionId) {
+        self.sent.lock().unwrap_or_else(|e| e.into_inner()).remove(&session);
     }
 
     /// Wait for a delegation of `me` with the same key to end, and hold up the next one: whoever

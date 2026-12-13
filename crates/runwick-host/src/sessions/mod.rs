@@ -695,6 +695,9 @@ pub fn update_session(host: &Host, u: SessionUpdate) -> Result<Session, RpcError
     }
     if let Some(a) = u.archived {
         record::set_flag(&host.store, u.id, record::Flag::Archived, a)?;
+        if a {
+            host.assistant.forget_sent(u.id);
+        }
     }
     if u.clear_interrupted && host.sessions.get(u.id).is_none_or(|rt| !run::is_running(&rt)) {
         record::set_flag(&host.store, u.id, record::Flag::WasRunning, false)?;

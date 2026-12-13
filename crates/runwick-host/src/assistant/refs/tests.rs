@@ -106,6 +106,28 @@ fn short_session_refs_use_the_random_tail_of_v7_ids() {
     }
 }
 
+/// A record may be archived, closed or another computer's: what the person named it stays out of
+/// the error, which lists the references only.
+#[test]
+fn records_that_share_a_tail_are_listed_without_their_titles() {
+    let store = Store::open_in_memory().unwrap();
+    let place = project(&store, "api", "/w/api");
+    let a = Uuid::now_v7();
+    let mut bytes = *a.as_bytes();
+    bytes[0] ^= 1;
+    let b = Uuid::from_bytes(bytes);
+    session(&store, a, place, "TITLE-ONE");
+    session(&store, b, place, "TITLE-TWO");
+    set(&store, "sessions", b, "archived = 1");
+    let e = find_record(&store, &session_ref(a)).unwrap_err();
+    assert_eq!(e.code, codes::CONFLICT);
+    assert!(!e.message.contains("TITLE"), "{}", e.message);
+    let (lines, _) = candidates(&e);
+    assert_eq!(lines.len(), 2, "{}", e.message);
+    assert!(lines.contains(&format!("s:{a}").as_str()) && lines.contains(&format!("s:{b}").as_str()), "{lines:?}");
+    assert_eq!(find_record(&store, &format!("s:{b}")).unwrap().id, b);
+}
+
 #[test]
 fn sessions_that_share_a_tail_are_listed_with_their_full_ids() {
     let store = Store::open_in_memory().unwrap();

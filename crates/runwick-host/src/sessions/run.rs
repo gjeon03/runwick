@@ -287,6 +287,7 @@ fn finish(host: &Arc<Host>, rt: &Arc<Rt>, seq: u64, code: Option<i32>) {
     if let Err(e) = record::mark_ended(&host.store, rt.id, &runwick_core::now(), code) {
         tracing::warn!(session = %rt.id, "record end failed: {e}");
     }
+    host.assistant.forget_sent(rt.id);
     {
         let mut st = rt.lock();
         if st.run_seq == seq {

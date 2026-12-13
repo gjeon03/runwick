@@ -545,12 +545,20 @@ fn turn_ended_after(host: &Host, id: SessionId, since: Ts) -> bool {
     crate::records::turn_info(&host.store, id).ok().and_then(|t| t.turn_ended_at).is_some_and(|e| e > since)
 }
 
-/// Whether the turn that a text typed at `since` began is over: by the record, or without a turn
-/// end there by a screen that stayed quiet as long as it must for a worker's. The quiet before the
-/// CLI took the text up does not count.
+/// Whether the turn that a text typed at `since` began is over. Where the CLI's record has told
+/// turn ends, only a turn end there after `since` says so. Without one, a screen quiet for
+/// `quiet_done` does, once the CLI printed something later than `since + confirm_typed`: before
+/// that it has not taken the text up, however long it is silent.
 pub fn turn_is_over(host: &Host, t: &Timing, id: SessionId, since: Ts, live: &SessionLive) -> bool {
-    let quiet_from = live.last_output_at.map_or(since, |o| o.max(since));
-    !live.busy && (turn_ended_after(host, id, since) || elapsed(quiet_from, runwick_core::now()) >= t.quiet_done)
+    if live.busy {
+        return false;
+    }
+    match crate::records::turn_info(&host.store, id).ok().and_then(|i| i.turn_ended_at) {
+        Some(ended) => ended > since,
+        None => live
+            .last_output_at
+            .is_some_and(|o| o > after(since, t.confirm_typed) && elapsed(o, runwick_core::now()) >= t.quiet_done),
+    }
 }
 
 /// Follow a delivered request (pure on observed state, except reading the turn record).

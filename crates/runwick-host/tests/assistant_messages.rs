@@ -58,6 +58,15 @@ case \"$last\" in *'at the start'*) answer;; esac
 while next; do answer; done
 ";
 
+/// Reads a line and stays silent for 3 s, longer than any quiet a turn's end is told by, before
+/// it answers and writes `answered`.
+const SILENT_FIRST: &str = "#!/bin/sh
+stty -echo 2>/dev/null
+idle() { printf '────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n'; }
+idle
+while IFS= read -r line; do sleep 3; printf 'answer\\r\\n'; : > answered; idle; done
+";
+
 const APPROVAL: &str = "Do you want to allow SCREEN-WORDS to push to main?\r\n❯ 1. Yes\r\n  2. No\r\n";
 const CHOICE: &str = "SCREEN-WORDS is available\r\n\r\n❯ 1. Update now\r\n  2. Skip\r\n";
 const BOX: &str = "────────────────────\r\n❯ \r\n────────────────────\r\n";
@@ -741,6 +750,53 @@ async fn waiting_gives_up_after_its_time() {
     };
     let (out, ()) = tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(wait, leaves) }).await.unwrap();
     assert!(out.is_err() && began.elapsed() >= Duration::from_millis(300));
+}
+
+/// Nothing printed after the text is no turn's end, however long it lasts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_silent_cli_is_not_done_before_it_answers() {
+    let t = T::new();
+    let (_ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", SILENT_FIRST);
+    let s = own(&t, me, &place, Tool::Claude).await;
+    ctl::<CtlSend>(&t, me, text_to(&t, &s, "go on")).await.unwrap();
+    let (w, took) = waited(&t, me, wait_for(&t, &s, 30)).await;
+    assert!(!w.timed_out && took >= Duration::from_secs(3), "{took:?}");
+    assert!(dir.join("answered").exists());
+}
+
+/// Where the CLI keeps a record of its turns, a quiet screen ends no wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_a_record_only_its_turn_end_counts() {
+    let t = T::new();
+    let (_ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", &keeps(true));
+    let s = own(&t, me, &place, Tool::Claude).await;
+    turn_ends(&t, s.id);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    ctl::<CtlSend>(&t, me, text_to(&t, &s, "go on")).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    say(&dir, &format!("an answer\r\n{BOX}"));
+    let (w, took) = waited(&t, me, wait_for(&t, &s, 4)).await;
+    assert!(w.timed_out, "the screen was quiet long enough, and the record told no end: {took:?}");
+    turn_ends(&t, s.id);
+    let (w, took) = waited(&t, me, wait_for(&t, &s, 30)).await;
+    assert!(!w.timed_out && took < Duration::from_secs(2), "{took:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_was_sent_is_forgotten_when_the_run_ends() {
+    let t = T::new();
+    let (_ws, place, _dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", &keeps(true));
+    let s = own(&t, me, &place, Tool::Claude).await;
+    ctl::<CtlSend>(&t, me, text_to(&t, &s, "go on")).await.unwrap();
+    assert!(t.host.assistant.last_sent(s.id).is_some());
+    end(&t, s.id).await;
+    soon("forgotten", || t.host.assistant.last_sent(s.id).is_none()).await;
 }
 
 // What the engine types into a worker, a follow-up of the assistant or any delegated task, goes by
