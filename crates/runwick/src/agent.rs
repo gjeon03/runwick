@@ -10,7 +10,7 @@ use runwick_core::api::host::{Hello, HostHello};
 use runwick_core::api::projects::ById;
 use runwick_core::api::sessions::{SessionId, SessionsGet, Tool};
 use runwick_core::paths;
-use runwick_core::rpc::{Message, Method, ResBody, RpcError};
+use runwick_core::rpc::{Message, Method, ResBody, RpcError, codes};
 use runwick_core::wire::{Decoder, Frame};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::net::UnixStream;
@@ -33,7 +33,7 @@ pub mod exit {
     pub const NOT_ANSWERED: i32 = 6;
 }
 
-const CODES: &str = "종료 코드 / exit codes: 0 성공 ok · 1 요청 실패 error · 3 Runwick 터미널 밖 not in a Runwick session · 4 호스트 연결 실패 host unreachable · 5 대기 시간 초과 wait timed out · 6 답 없이 끝남 ended without an answer";
+pub(crate) const CODES: &str = "종료 코드 / exit codes: 0 성공 ok · 1 요청 실패 error · 3 Runwick 터미널 밖 not in a Runwick session · 4 호스트 연결 실패 host unreachable · 5 대기 시간 초과 wait timed out · 6 답 없이 끝남 ended without an answer";
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum ToolArg {
@@ -140,23 +140,32 @@ pub struct ReportArgs {
     not_done: Vec<String>,
 }
 
-struct Fail(i32, String);
+/// A command that failed: its exit code and the whole message for the person (or the agent).
+pub(crate) struct Fail(pub(crate) i32, pub(crate) String);
 
 impl From<RpcError> for Fail {
     fn from(e: RpcError) -> Self {
-        Fail(exit::ERROR, e.message)
+        // A request the person declined, or left unanswered, is its own end: not a fault.
+        let code = if e.code == codes::DECLINED { exit::NOT_ANSWERED } else { exit::ERROR };
+        Fail(code, e.message)
+    }
+}
+
+/// The exit code of a command's outcome; a failure's message goes to `err` whole, line breaks
+/// included (a list of candidates must reach the reader uncut).
+pub(crate) fn finish(outcome: Result<i32, Fail>, err: &mut dyn Write) -> i32 {
+    match outcome {
+        Ok(code) => code,
+        Err(Fail(code, msg)) => {
+            let _ = writeln!(err, "runwick: {msg}");
+            code
+        }
     }
 }
 
 /// Run an agent command; returns the process exit code.
 pub fn run(cmd: AgentCommand) -> i32 {
-    match dispatch(cmd) {
-        Ok(code) => code,
-        Err(Fail(code, msg)) => {
-            eprintln!("runwick: {msg}");
-            code
-        }
-    }
+    finish(dispatch(cmd), &mut std::io::stderr())
 }
 
 fn dispatch(cmd: AgentCommand) -> Result<i32, Fail> {
@@ -226,7 +235,7 @@ fn session_id() -> Result<SessionId, Fail> {
     })
 }
 
-fn read_arg(v: String) -> Result<String, Fail> {
+pub(crate) fn read_arg(v: String) -> Result<String, Fail> {
     if v != "-" {
         return Ok(v);
     }
@@ -309,14 +318,15 @@ fn print_wait(w: &Waited, json: bool) {
         eprintln!("아직 끝나지 않았어요 ({}) · 다시 기다리거나 runwick result {}로 보세요", r.status.label(), r.id);
         return;
     }
+    // Without an answer the host's own sentence (`reason`) says why; nothing is added above it.
     let from = match w.answer_from {
-        Some(SummaryFrom::Report) => "작업자 보고",
-        Some(SummaryFrom::Transcript) => "대화 기록의 마지막 답",
-        Some(SummaryFrom::Screen) => "화면의 마지막 부분 (대화 기록 없음)",
-        None => "답 없음",
+        Some(SummaryFrom::Report) => " · 작업자 보고",
+        Some(SummaryFrom::Transcript) => " · 대화 기록의 마지막 답",
+        Some(SummaryFrom::Screen) => " · 화면의 마지막 부분 (대화 기록 없음)",
+        None => "",
     };
     eprintln!(
-        "{} · {} · {from}{}",
+        "{} · {}{from}{}",
         r.receipt(),
         r.status.label(),
         r.reason.as_deref().map(|x| format!(" · {x}")).unwrap_or_default()
@@ -487,14 +497,14 @@ fn status(me: SessionId, json: bool) -> Result<i32, Fail> {
 }
 
 /// A blocking protocol client for one command.
-struct Client {
+pub(crate) struct Client {
     s: UnixStream,
     dec: Decoder,
     next: u64,
 }
 
 impl Client {
-    fn connect(read_timeout: Option<Duration>) -> Result<Client, Fail> {
+    pub(crate) fn connect(read_timeout: Option<Duration>) -> Result<Client, Fail> {
         let sock = paths::socket_path();
         let s = UnixStream::connect(&sock).map_err(|e| {
             Fail(
@@ -519,7 +529,7 @@ impl Client {
         Ok(c)
     }
 
-    fn call<M: Method>(&mut self, params: M::Params) -> Result<M::Output, Fail> {
+    pub(crate) fn call<M: Method>(&mut self, params: M::Params) -> Result<M::Output, Fail> {
         let id = self.next;
         self.next += 1;
         let req = Message::Req { id, method: M::NAME.into(), params: serde_json::to_value(params).unwrap_or_default() };
@@ -591,6 +601,15 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_declined_request_has_its_own_exit_code() {
+        use runwick_core::rpc::codes;
+        let declined = Fail::from(RpcError::new(codes::DECLINED, "거절했어요"));
+        assert_eq!((declined.0, declined.1.as_str()), (exit::NOT_ANSWERED, "거절했어요"));
+        assert_eq!(Fail::from(RpcError::new(codes::DENIED, "no")).0, exit::ERROR);
+        assert_eq!(Fail::from(RpcError::not_found("x")).0, exit::ERROR);
+    }
 
     #[test]
     fn check_specs() {

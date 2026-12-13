@@ -4,6 +4,7 @@
 //! menu bar while the window is closed (see `menubar`).
 
 mod agent;
+mod ctl;
 mod menubar;
 
 use clap::{Parser, Subcommand};
@@ -31,6 +32,12 @@ enum Command {
     },
     /// Show running work in the macOS menu bar while the window is closed (started by the app).
     Menubar(menubar::MenubarArgs),
+    /// Runwick 비서가 Runwick을 다루는 명령 / How the Runwick assistant operates Runwick (assistant only)
+    #[command(after_help = ctl::CODES)]
+    Ctl {
+        #[command(subcommand)]
+        cmd: ctl::CtlCommand,
+    },
     #[command(flatten)]
     Agent(agent::AgentCommand),
 }
@@ -57,6 +64,7 @@ fn main() -> anyhow::Result<()> {
             runwick_host::run()
         }
         Some(Command::Menubar(args)) => menubar::run(&exe, args),
+        Some(Command::Ctl { cmd }) => std::process::exit(ctl::run(cmd)),
         Some(Command::Agent(cmd)) => std::process::exit(agent::run(cmd)),
     }
 }

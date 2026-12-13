@@ -51,7 +51,8 @@ const AGENTS_MD: &str = "# 내 비서 안내\nRunwick 비서에게 늘 지킬 �
 const CLAUDE_MD: &str = "@AGENTS.md\n";
 
 /// `runwick ctl` commands the assistant may run without asking the CLI for permission.
-const CTL_COMMANDS: [&str; 7] = ["where", "projects", "sessions", "search", "read", "show", "wait"];
+pub const CTL_COMMANDS: [&str; 9] =
+    ["where", "projects", "workspaces", "sessions", "search", "read", "show", "wait", "notes"];
 
 /// Whether the session `s` of a query is an assistant conversation, this computer's or one synced
 /// from another. Another computer's sessions are only records here, so its project's kind is
@@ -486,7 +487,7 @@ mod tests {
         let allow: Vec<&str> =
             settings["permissions"]["allow"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
         let mut want = Vec::new();
-        for n in ["where", "projects", "sessions", "search", "read", "show", "wait"] {
+        for n in ["where", "projects", "workspaces", "sessions", "search", "read", "show", "wait", "notes"] {
             want.push(format!("Bash(runwick ctl {n})"));
             want.push(format!("Bash(runwick ctl {n} *)"));
         }
