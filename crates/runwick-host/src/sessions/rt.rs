@@ -22,6 +22,12 @@ impl Rt {
         Self { id, tool, st: Mutex::new(RtState::new(size)) }
     }
 
+    /// Whether a question for the person is on the screen right now. `RtState::attention` says the
+    /// same a moment later.
+    pub fn asks(&self, st: &RtState) -> bool {
+        super::attention::detect(self.tool, &st.term.screen_lines(), st.term.cursor_row()).is_some()
+    }
+
     /// The state lock. Held briefly; the PTY reader takes it for every chunk of output.
     pub fn lock(&self) -> MutexGuard<'_, RtState> {
         self.st.lock().unwrap_or_else(|e| e.into_inner())
@@ -123,6 +129,11 @@ impl RtState {
         }
         self.has_input = true;
         true
+    }
+
+    /// The program tells a paste from typed keys, so that all of it arrives as one input.
+    pub fn brackets_pastes(&self) -> bool {
+        self.term.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE)
     }
 
     pub fn attachment(&self, client: ClientId) -> Option<&Attachment> {

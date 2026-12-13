@@ -1,0 +1,738 @@
+//! What the assistant says to sessions (`ctl.send`) and how it waits for them (`ctl.wait`), with
+//! fake agent CLIs that keep every byte they get. Text and Enter in the wrong place can answer a
+//! CLI's question for permission, so most of this is about what must not be typed.
+
+use runwick_core::api::assistant::*;
+use runwick_core::api::collab::{
+    CollabDelegate, CollabList, CollabSend, Delegate, ReqStatus, RequestId, RequestQuery, SendTo, Source,
+};
+use runwick_core::api::ctl::*;
+use runwick_core::api::sessions::*;
+use runwick_core::rpc::{RpcError, codes};
+use runwick_host::assistant::refs;
+use runwick_host::collab::engine::Timing;
+use runwick_host::host::Client;
+use runwick_host::store::Store;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+mod common;
+use common::assistant::*;
+use common::*;
+
+/// Keeps every byte it gets in `input`. It draws its input box, and then what the test puts into
+/// `say` ([`say`]). `PASTES` turns on bracketed paste, as the real CLIs do.
+const KEEPS: &str = "#!/bin/sh
+stty raw -echo 2>/dev/null
+printf 'PASTES────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n'
+(while :; do [ -f say ] && cat say && rm -f say; sleep 0.05; done) &
+exec cat > input
+";
+
+/// [`KEEPS`], but a question comes up the moment something is typed.
+const ASKS_WHEN_TYPED_INTO: &str = "#!/bin/sh
+stty raw -echo 2>/dev/null
+printf '\\033[?2004h────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n'
+dd bs=1 count=1 2>/dev/null > input
+printf '\\033[2J\\033[HDo you want to allow SCREEN-WORDS?\\r\\n❯ 1. Yes\\r\\n  2. No\\r\\n'
+exec cat >> input
+";
+
+/// Reads a line, stays silent for a second as a CLI that still thinks, works for another one, and
+/// writes `done-<n>` when its answer is complete. Its first message works the same way.
+const THINKS_FIRST: &str = "#!/bin/sh
+stty -echo 2>/dev/null
+n=0
+idle() { printf '────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n'; }
+answer() { sleep 1; for i in 1 2 3 4 5; do printf 'working %s\\r\\n' \"$i\"; sleep 0.2; done; n=$((n+1)); : > done-$n; idle; }
+idle
+for last; do :; done
+case \"$last\" in *'at the start'*) answer;; esac
+while IFS= read -r line; do answer; done
+";
+
+const APPROVAL: &str = "Do you want to allow SCREEN-WORDS to push to main?\r\n❯ 1. Yes\r\n  2. No\r\n";
+const CHOICE: &str = "SCREEN-WORDS is available\r\n\r\n❯ 1. Update now\r\n  2. Skip\r\n";
+const BOX: &str = "────────────────────\r\n❯ \r\n────────────────────\r\n";
+
+fn keeps(pastes: bool) -> String {
+    KEEPS.replace("PASTES", if pastes { "\\033[?2004h" } else { "" })
+}
+
+/// Have the CLI in `dir` draw a new screen.
+fn say(dir: &Path, screen: &str) {
+    std::fs::write(dir.join("say.new"), format!("\x1b[2J\x1b[H{screen}")).unwrap();
+    std::fs::rename(dir.join("say.new"), dir.join("say")).unwrap();
+}
+
+/// What the CLI in `dir` got so far.
+fn got(dir: &Path) -> String {
+    String::from_utf8(std::fs::read(dir.join("input")).unwrap_or_default()).unwrap()
+}
+
+async fn soon(what: &str, ok: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+async fn arrives(dir: &Path, text: &str) {
+    for _ in 0..200 {
+        if got(dir) == text {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(got(dir), text);
+}
+
+/// What is typed for `text`: one paste, then Enter.
+fn pasted(text: &str) -> String {
+    format!("\x1b[200~{text}\x1b[201~\r")
+}
+
+/// Long enough for anything typed by mistake to show up.
+async fn a_moment() {
+    tokio::time::sleep(Duration::from_millis(400)).await;
+}
+
+/// Wait until the CLI shows its input box and has been quiet.
+async fn ready(t: &T, id: SessionId) {
+    soon("a CLI that waits for input", || {
+        let live = t.host.sessions.live(&t.host, id).unwrap();
+        live.phase == Phase::Running && !live.busy && t.host.sessions.ready_for_input(id)
+    })
+    .await;
+}
+
+async fn asks(t: &T, id: SessionId) {
+    soon("the question", || t.host.sessions.live(&t.host, id).unwrap().attention.is_some()).await;
+}
+
+/// A repository, what `ctl` calls its folder, and the folder.
+fn repo(t: &T) -> (uuid::Uuid, String, PathBuf) {
+    let (ws, dir) = t.repo();
+    (ws, place_of(t, ws), dir)
+}
+
+/// A session the assistant started, ready for input.
+async fn own(t: &T, me: SessionId, place: &str, tool: Tool) -> Session {
+    let row = ctl::<CtlSessionStart>(t, me, start_in(place, tool)).await.unwrap();
+    let s = session_of(t, &row);
+    if tool.is_agent() {
+        ready(t, s.id).await;
+    } else {
+        soon("a shell", || t.host.sessions.live(&t.host, s.id).unwrap().phase == Phase::Running).await;
+    }
+    s
+}
+
+/// A session of the person, ready for input.
+async fn persons(t: &T, ws: uuid::Uuid) -> Session {
+    let s = window_start(t, ws).await.session;
+    ready(t, s.id).await;
+    s
+}
+
+fn text_to(t: &T, s: &Session, text: &str) -> SendText {
+    SendText { target: refs::session_place(&t.host.store, s).reference, text: text.into() }
+}
+
+fn wait_for(t: &T, s: &Session, timeout_secs: u32) -> WaitTurn {
+    WaitTurn { target: refs::session_place(&t.host.store, s).reference, timeout_secs }
+}
+
+/// The person at a window that holds the input of `id`.
+async fn person_at(t: &T, id: SessionId) -> Arc<Client> {
+    let (person, frames) = t.window();
+    std::mem::forget(frames);
+    t.call_on::<SessionsAttach>(&person, Attach { id, cols: 100, rows: 30, interactive: true }).await.unwrap();
+    person
+}
+
+fn types(t: &T, person: &Arc<Client>, id: SessionId, keys: &str) {
+    runwick_host::sessions::on_input(&t.host, person, id, keys.as_bytes().to_vec());
+}
+
+/// The error of a command that typed nothing: in the host's words, and no card more than before.
+async fn refused(t: &T, me: SessionId, p: SendText, code: &str) -> RpcError {
+    let cards = cards_of(t, me).await.len();
+    let e = ctl::<CtlSend>(t, me, p.clone()).await.expect_err(&p.text);
+    assert_eq!(e.code, code, "{:?}: {}", p.text, e.message);
+    assert!(!e.message.contains("SCREEN-WORDS"), "{}", e.message);
+    assert_eq!(cards_of(t, me).await.len(), cards, "{:?}", p.text);
+    e
+}
+
+/// Answer the waiting card once `before` is over, which runs while it waits.
+async fn allow_after(t: &T, me: SessionId, before: impl Future<Output = ()>) -> Card {
+    let mut waiting = None;
+    for _ in 0..200 {
+        waiting = cards_of(t, me).await.into_iter().find(|c| c.status == CardStatus::Waiting);
+        if waiting.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let id = waiting.expect("no card waited").id;
+    before.await;
+    t.call::<AssistantDecide>(Decide { card_id: id, allow: true }).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_the_assistant_started_takes_its_messages_without_asking() {
+    let t = T::new();
+    let (_ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", &keeps(true));
+    let s = own(&t, me, &place, Tool::Claude).await;
+    nobody_answers(&t);
+    let text = "로그인 화면을 고쳐 줘\n\n\t그리고 테스트도 돌려 줘";
+    let sent = ctl::<CtlSend>(&t, me, text_to(&t, &s, text)).await.unwrap();
+    assert_eq!(sent.receipt, None);
+    assert!(sent.session.mine && sent.session.state != SessionState::Stopped);
+    assert_eq!(session_of(&t, &sent.session).id, s.id);
+    arrives(&dir, &pasted(text)).await;
+
+    let card = cards_of(&t, me).await.remove(0);
+    assert_eq!((card.kind, card.status, card.can_undo), (CardKind::Send, CardStatus::Done, false));
+    assert_eq!(card.target, target_of(&s));
+    assert!(card.summary.ends_with(&s.title), "{}", card.summary);
+    let detail = card.detail.unwrap();
+    assert!(detail.contains(&place) && detail.ends_with(&format!("\n{text}")), "{detail}");
+    // Once more: the first one was sent with Enter, so nothing is left in its line.
+    ctl::<CtlSend>(&t, me, text_to(&t, &s, "more")).await.unwrap();
+    arrives(&dir, &format!("{}{}", pasted(text), pasted("more"))).await;
+
+    refused(&t, me, text_to(&t, &s, " \u{200b}\n"), codes::INVALID).await;
+    refused(&t, me, text_to(&t, &s, &"가".repeat(12_000)), codes::INVALID).await;
+    // A card that cannot be stored does not hide that the text is on its way.
+    let no_cards = "CREATE TRIGGER no_cards BEFORE INSERT ON assistant_cards BEGIN SELECT RAISE(ABORT, 'full'); END;";
+    t.host.store.with(|c| c.execute_batch(no_cards)).unwrap();
+    let e = refused(&t, me, text_to(&t, &s, "last"), codes::INTERNAL).await;
+    assert!(e.message.contains("보냈지만"), "{}", e.message);
+    arrives(&dir, &[pasted(text), pasted("more"), pasted("last")].concat()).await;
+    // Nothing runs, so nothing can be typed.
+    end(&t, s.id).await;
+    let e = refused(&t, me, text_to(&t, &s, "anybody?"), codes::INVALID).await;
+    assert!(e.message.contains("실행 중이 아니"), "{}", e.message);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn typing_into_the_persons_session_needs_permission() {
+    let t = T::new();
+    let (ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", &keeps(true));
+    let s = persons(&t, ws).await;
+    let text = format!("첫 줄\n{}\n마지막 줄", "긴 글 ".repeat(1000).trim());
+    let (out, card) = asked_with_card::<CtlSend>(&t, me, text_to(&t, &s, &text), false).await;
+    assert_eq!(out.unwrap_err().code, codes::DECLINED);
+    assert_eq!((card.kind, card.status, card.target), (CardKind::Send, CardStatus::Denied, target_of(&s)));
+    let detail = card.detail.unwrap();
+    assert!(detail.contains(&place) && detail.ends_with(&format!("\n{text}")), "{detail}");
+    a_moment().await;
+    assert_eq!(got(&dir), "");
+
+    let (out, card) = asked_with_card::<CtlSend>(&t, me, text_to(&t, &s, &text), true).await;
+    let sent = out.unwrap();
+    assert_eq!((sent.receipt, sent.session.mine), (None, false));
+    assert_eq!((card.status, card.can_undo), (CardStatus::Done, false));
+    arrives(&dir, &pasted(&text)).await;
+    // Another assistant's session is not this one's either.
+    let other = assistant(&t).await;
+    mark_owned(&t, s.id, other);
+    let (out, _) = asked_with_card::<CtlSend>(&t, me, text_to(&t, &s, "mine?"), false).await;
+    assert_eq!(out.unwrap_err().code, codes::DECLINED);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_to_a_worker_is_queued_like_collab_send() {
+    let t = T::new();
+    let (_ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    nobody_answers(&t);
+    let row = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "first")).await.unwrap();
+    let worker = session_of(&t, &row.session);
+    // Typed into at once it would mix with the first task: it waits for the end of that.
+    let sent = ctl::<CtlSend>(&t, me, text_to(&t, &worker, " then this\u{200b}\r\n")).await.unwrap();
+    let receipt = sent.receipt.expect("the work it became");
+    assert!(sent.session.mine && receipt != row.receipt);
+    let q = RequestQuery { worker_id: Some(worker.id), ..Default::default() };
+    let all = t.call::<CollabList>(q).await.unwrap();
+    let r = all.iter().find(|r| r.receipt() == receipt).unwrap();
+    assert_eq!((r.parent_id, r.source, r.prompt.as_str()), (Some(me), Source::Agent, "then this"));
+    assert_eq!(r.status, ReqStatus::Queued);
+    let first: RequestId = all.iter().find(|r| r.receipt() == row.receipt).unwrap().id;
+
+    let card = cards_of(&t, me).await.remove(0);
+    assert_eq!((card.kind, card.status, card.can_undo), (CardKind::Send, CardStatus::Done, false));
+    assert_eq!(card.target, target_of(&worker));
+    assert!(card.detail.unwrap().ends_with("\nthen this"));
+    let second = t.until(r.id, "the follow-up", |r| r.status == ReqStatus::Done).await;
+    let first = t.until(first, "the first task", |r| r.status == ReqStatus::Done).await;
+    assert!(second.delivered_at.unwrap() >= first.finished_at.unwrap());
+    assert!(std::fs::read_to_string(dir.join("got-2.txt")).unwrap().starts_with("then this"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_is_typed_while_a_question_is_on_the_screen() {
+    let t = T::new();
+    let (_ws, place, dir) = repo(&t);
+    let (persons_ws, _, persons_dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", &keeps(true));
+    let mine = own(&t, me, &place, Tool::Claude).await;
+    let theirs = persons(&t, persons_ws).await;
+    for question in [APPROVAL, CHOICE] {
+        // Refused before anybody is asked, also where the person would be.
+        for (s, dir) in [(&mine, &dir), (&theirs, &persons_dir)] {
+            say(dir, question);
+            asks(&t, s.id).await;
+            for text in ["1", "hello"] {
+                let e = refused(&t, me, text_to(&t, s, text), codes::BUSY).await;
+                assert!(e.message.contains("답을 기다리"), "{}", e.message);
+            }
+        }
+        for (s, dir) in [(&mine, &dir), (&theirs, &persons_dir)] {
+            say(dir, BOX);
+            ready(&t, s.id).await;
+        }
+        // It comes up while the card waits. The person allowed a text, and not an answer.
+        let send = ctl::<CtlSend>(&t, me, text_to(&t, &theirs, "1"));
+        let (out, answered) = tokio::join!(
+            send,
+            allow_after(&t, me, async {
+                say(&persons_dir, question);
+                asks(&t, theirs.id).await;
+            })
+        );
+        let e = out.unwrap_err();
+        assert!(e.code == codes::BUSY && e.message.contains("답을 기다리"), "{e:?}");
+        let card = card(&t, me, answered.id).await;
+        assert_eq!(card.status, CardStatus::Failed);
+        assert!(!serde_json::to_string(&card).unwrap().contains("SCREEN-WORDS"));
+        say(&persons_dir, BOX);
+        ready(&t, theirs.id).await;
+    }
+    // A question that nothing recognises leaves no input box either.
+    say(&dir, "Some other program\r\n(y/n) ");
+    soon("the new screen", || !t.host.sessions.ready_for_input(mine.id)).await;
+    soon("a quiet screen", || !t.host.sessions.live(&t.host, mine.id).unwrap().busy).await;
+    refused(&t, me, text_to(&t, &mine, "y"), codes::BUSY).await;
+    a_moment().await;
+    assert_eq!((got(&dir).as_str(), got(&persons_dir).as_str()), ("", ""), "not a single byte");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn enter_is_not_pressed_on_a_question_that_follows_the_text() {
+    let timing = Timing { enter_delay: Duration::from_secs(2), ..fast() };
+    let t = T::with_timing(Store::open_in_memory().unwrap(), timing);
+    let (_ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", ASKS_WHEN_TYPED_INTO);
+    let s = own(&t, me, &place, Tool::Claude).await;
+    let e = ctl::<CtlSend>(&t, me, text_to(&t, &s, "go on")).await.unwrap_err();
+    assert_eq!(e.code, codes::BUSY);
+    assert!(e.message.contains("입력줄에 남") && !e.message.contains("SCREEN-WORDS"), "{}", e.message);
+    // It changed something there, so a card says so.
+    let card = cards_of(&t, me).await.remove(0);
+    assert_eq!((card.kind, card.status), (CardKind::Send, CardStatus::Failed));
+    assert!(card.error.unwrap().contains("입력줄에 남"));
+    a_moment().await;
+    assert_eq!(got(&dir), "\x1b[200~go on\x1b[201~", "the text, and no Enter");
+    assert!(t.host.sessions.typed_line(s.id), "nothing else is put behind it");
+
+    // The person begins to type in between: Enter would send their words too.
+    let (_ws, place, dir) = repo(&t);
+    with_cli(&t, "claude", &keeps(true));
+    let s = own(&t, me, &place, Tool::Claude).await;
+    let person = person_at(&t, s.id).await;
+    let send = ctl::<CtlSend>(&t, me, text_to(&t, &s, "go on"));
+    let typing = async {
+        soon("the text", || got(&dir).ends_with("\x1b[201~")).await;
+        types(&t, &person, s.id, " but");
+    };
+    let (out, ()) = tokio::join!(send, typing);
+    let e = out.unwrap_err();
+    assert!(e.code == codes::BUSY && e.message.contains("입력줄에 남"), "{e:?}");
+    assert_eq!(cards_of(&t, me).await.remove(0).status, CardStatus::Failed);
+    a_moment().await;
+    assert_eq!(got(&dir), "\x1b[200~go on\x1b[201~ but");
+}
+
+/// The engine delivers into the same sessions: check, text and Enter are one delivery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_waits_for_a_delivery_and_a_card_holds_up_none() {
+    let t = T::new();
+    let (_ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", &keeps(true));
+    let mine = own(&t, me, &place, Tool::Claude).await;
+    let deliveries = runwick_host::collab::engine::of(&t.host);
+    let delivering = deliveries.assign.lock().await;
+    let send = ctl::<CtlSend>(&t, me, text_to(&t, &mine, "after it"));
+    let delivery = async {
+        a_moment().await;
+        assert_eq!(got(&dir), "");
+        // What it finds once it is its turn counts, not what it found before.
+        say(&dir, APPROVAL);
+        asks(&t, mine.id).await;
+        drop(delivering);
+    };
+    let (out, ()) = tokio::join!(send, delivery);
+    assert_eq!(out.unwrap_err().code, codes::BUSY);
+    say(&dir, BOX);
+
+    let (ws, _, theirs_dir) = repo(&t);
+    let theirs = persons(&t, ws).await;
+    let send = ctl::<CtlSend>(&t, me, text_to(&t, &theirs, "hello"));
+    let free = async { assert!(deliveries.assign.try_lock().is_ok(), "nothing is held while the card waits") };
+    let (out, _) = tokio::join!(send, allow_after(&t, me, free));
+    out.unwrap();
+    arrives(&theirs_dir, &pasted("hello")).await;
+    ready(&t, theirs.id).await;
+    // Its tab was closed while the card waited.
+    let send = ctl::<CtlSend>(&t, me, text_to(&t, &theirs, "still there?"));
+    let close = async {
+        let hide = SessionUpdate { id: theirs.id, hidden: Some(true), ..Default::default() };
+        t.call::<SessionsUpdate>(hide).await.unwrap();
+    };
+    let (out, _) = tokio::join!(send, allow_after(&t, me, close));
+    assert_eq!(out.unwrap_err().code, codes::NOT_FOUND);
+    a_moment().await;
+    assert_eq!((got(&dir), got(&theirs_dir)), (String::new(), pasted("hello")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_is_typed_while_the_person_types_there() {
+    let timing = Timing { human_quiet: Duration::from_secs(3), ..fast() };
+    let t = T::with_timing(Store::open_in_memory().unwrap(), timing);
+    let (_ws, place, dir) = repo(&t);
+    let (persons_ws, _, persons_dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", &keeps(true));
+    let mine = own(&t, me, &place, Tool::Claude).await;
+    let theirs = persons(&t, persons_ws).await;
+    let person = person_at(&t, mine.id).await;
+    types(&t, &person, mine.id, "half a ");
+    let e = refused(&t, me, text_to(&t, &mine, "go on"), codes::BUSY).await;
+    assert!(e.message.contains("입력하고 있"), "{}", e.message);
+    // Long after the last key the line is still not sent.
+    tokio::time::sleep(Duration::from_millis(3200)).await;
+    let e = refused(&t, me, text_to(&t, &mine, "go on"), codes::BUSY).await;
+    assert!(e.message.contains("보내지 않은 글"), "{}", e.message);
+    types(&t, &person, mine.id, "thought\r");
+    refused(&t, me, text_to(&t, &mine, "go on"), codes::BUSY).await;
+    a_moment().await;
+    assert_eq!(got(&dir), "half a thought\r");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    ctl::<CtlSend>(&t, me, text_to(&t, &mine, "go on")).await.unwrap();
+    arrives(&dir, &format!("half a thought\r{}", pasted("go on"))).await;
+
+    // The person starts to type while the card waits.
+    let person = person_at(&t, theirs.id).await;
+    let send = ctl::<CtlSend>(&t, me, text_to(&t, &theirs, "go on"));
+    let typing = async { types(&t, &person, theirs.id, "rm -r") };
+    let (out, _) = tokio::join!(send, allow_after(&t, me, typing));
+    assert_eq!(out.unwrap_err().code, codes::BUSY);
+    a_moment().await;
+    assert_eq!(got(&persons_dir), "rm -r");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shell_always_asks_and_takes_one_line() {
+    let t = T::new();
+    let (ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    let mine = own(&t, me, &place, Tool::Shell).await;
+    let theirs = t.parent(ws).await;
+    let theirs = runwick_host::sessions::session_record(&t.host.store, theirs).unwrap();
+    for (s, name) in [(&mine, "mine"), (&theirs, "theirs")] {
+        // A path is an ordinary command here.
+        let command = format!("/usr/bin/touch {name}");
+        let p = text_to(&t, s, &command);
+        let (out, card) = asked_with_card::<CtlSend>(&t, me, p.clone(), false).await;
+        assert_eq!(out.unwrap_err().code, codes::DECLINED);
+        assert!(card.detail.unwrap().ends_with(&format!("\n{command}")));
+        a_moment().await;
+        assert!(!dir.join(name).exists());
+        let sent = asked::<CtlSend>(&t, me, p, true).await.unwrap();
+        assert_eq!((sent.receipt, sent.session.tool), (None, Tool::Shell));
+        soon("the command", || dir.join(name).exists()).await;
+        for text in ["echo a\necho b", "echo a\r\necho b", "echo a\tb", "echo a\u{2028}echo b"] {
+            let e = refused(&t, me, text_to(&t, s, text), codes::INVALID).await;
+            assert!(e.message.contains("한 줄"), "{}", e.message);
+        }
+        // Another program has the terminal: the line would be its input.
+        assert!(t.host.sessions.type_into(s.id, b"sleep 60\r"));
+        soon("a job", || t.host.sessions.live(&t.host, s.id).unwrap().foreground_job).await;
+        let e = refused(&t, me, text_to(&t, s, "touch never"), codes::BUSY).await;
+        assert!(e.message.contains("다른 프로그램"), "{}", e.message);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn commands_of_the_cli_are_refused() {
+    let t = T::new();
+    let (ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    let row = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Codex, "stay open")).await.unwrap();
+    let worker = session_of(&t, &row.session);
+    with_cli(&t, "claude", &keeps(true));
+    let mine = own(&t, me, &place, Tool::Claude).await;
+    for mark in ['!', '/', '#', '！', '／', '＃'] {
+        for front in ["", " \n\t ", "\u{200b}", "\n\u{feff}\u{2060} \r\n"] {
+            let text = format!("{front}{mark}touch owned");
+            for s in [&mine, &worker] {
+                let e = refused(&t, me, text_to(&t, s, &text), codes::INVALID).await;
+                assert!(e.message.contains("낱말로 시작"), "{}", e.message);
+            }
+        }
+    }
+    a_moment().await;
+    assert_eq!(got(&dir), "");
+
+    // The collaboration command has no such check and no card: it is closed to the assistant.
+    let follow_up = |worker_id, parent, prompt: &str| SendTo {
+        worker_id,
+        parent_id: Some(parent),
+        prompt: prompt.into(),
+        now: false,
+        key: None,
+        source: Source::Agent,
+    };
+    let count = || async {
+        let q = RequestQuery { worker_id: Some(worker.id), ..Default::default() };
+        t.call::<CollabList>(q).await.unwrap().len()
+    };
+    for now in [false, true] {
+        let p = SendTo { now, ..follow_up(worker.id, me, "!touch owned") };
+        for e in [
+            t.call_as::<CollabSend>(Some(me), p.clone()).await.unwrap_err(),
+            t.call_from_pid::<CollabSend>(t.pid_of(me), None, p).await.unwrap_err(),
+        ] {
+            assert_eq!(e.code, codes::DENIED);
+            assert!(e.message.contains("runwick ctl send"), "{}", e.message);
+        }
+    }
+    assert_eq!(count().await, 1, "nothing was queued");
+    // The person in the window, and other sessions with their own workers, keep it.
+    t.call::<CollabSend>(follow_up(worker.id, me, "from the window")).await.unwrap();
+    assert_eq!(count().await, 2);
+    let parent = t.parent(ws).await;
+    let theirs = Delegate {
+        parent_id: Some(parent),
+        workspace_id: None,
+        tool: Tool::Codex,
+        role: None,
+        title: None,
+        prompt: "theirs".into(),
+        split: None,
+        key: None,
+        source: Source::Agent,
+        cols: 100,
+        rows: 30,
+    };
+    let theirs = t.call_as::<CollabDelegate>(Some(parent), theirs).await.unwrap().worker.session.id;
+    t.call_as::<CollabSend>(Some(parent), follow_up(theirs, parent, "/review")).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_text_arrives_as_the_card_shows_it() {
+    let t = T::new();
+    let (_ws, place, dir) = repo(&t);
+    let (_, plain_place, plain_dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", &keeps(true));
+    let s = own(&t, me, &place, Tool::Claude).await;
+    with_cli(&t, "claude", &keeps(false));
+    let plain = own(&t, me, &plain_place, Tool::Claude).await;
+    let shown_in_card = || async { cards_of(&t, me).await.remove(0).detail.unwrap() };
+
+    let text = " run\u{200b} the\x1b[201~\r tests\u{e0041}\r\n\r\nthen\u{2028}stop ❤\u{fe0f}\r\n ";
+    let shown = "run the[201~\n tests\n\nthen\nstop ❤\u{fe0f}";
+    ctl::<CtlSend>(&t, me, text_to(&t, &s, text)).await.unwrap();
+    assert!(shown_in_card().await.ends_with(&format!("\n{shown}")), "{:?}", shown_in_card().await);
+    arrives(&dir, &pasted(shown)).await;
+
+    // Without bracketed paste a line break would be Enter, and a tab a key.
+    for text in ["one\ntwo", "one\r\ntwo", "one\u{2028}two", "one\ttwo"] {
+        let e = refused(&t, me, text_to(&t, &plain, text), codes::INVALID).await;
+        assert!(e.message.contains("한 줄"), "{}", e.message);
+    }
+    ctl::<CtlSend>(&t, me, text_to(&t, &plain, "\r\n one\u{200b}  line \n")).await.unwrap();
+    assert!(shown_in_card().await.ends_with("\none  line"));
+    arrives(&plain_dir, "one  line\r").await;
+}
+
+// --- Waiting ---
+
+/// What a wait came to, and how long it took.
+async fn waited(t: &T, me: SessionId, p: WaitTurn) -> (Waited, Duration) {
+    let began = Instant::now();
+    let out = tokio::time::timeout(Duration::from_secs(40), ctl::<CtlWait>(t, me, p)).await.expect("it ends");
+    (out.unwrap(), began.elapsed())
+}
+
+/// Record for `id` that a turn ended now, as its CLI's transcript would.
+fn turn_ends(t: &T, id: SessionId) {
+    let at = runwick_host::store::ts_to_sql(&runwick_core::now());
+    t.host
+        .store
+        .with(|c| {
+            c.execute(
+                "INSERT INTO record_sources (session_id, path, state, turn_ended_at) VALUES (?1, '/none', 'ok', ?2)
+                 ON CONFLICT (session_id) DO UPDATE SET turn_ended_at = ?2",
+                rusqlite::params![id, at],
+            )
+        })
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn waiting_right_after_a_message_does_not_end_at_once() {
+    let t = T::new();
+    let (ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    nobody_answers(&t);
+    with_cli(&t, "claude", THINKS_FIRST);
+    // The first message of a new session counts like one that was typed.
+    let p = StartIn { prompt: Some("work at the start".into()), ..start_in(&place, Tool::Claude) };
+    let s = session_of(&t, &ctl::<CtlSessionStart>(&t, me, p).await.unwrap());
+    for n in 1..=3 {
+        let (w, _) = waited(&t, me, wait_for(&t, &s, 30)).await;
+        assert!(dir.join(format!("done-{n}")).exists(), "answer {n} is complete");
+        assert_eq!((w.timed_out, w.session.state), (false, SessionState::Idle));
+        assert_eq!(session_of(&t, &w.session).id, s.id);
+        // It has ended already.
+        let (w, took) = waited(&t, me, wait_for(&t, &s, 30)).await;
+        assert!(!w.timed_out && took < Duration::from_secs(2), "{took:?}");
+        ctl::<CtlSend>(&t, me, text_to(&t, &s, "again")).await.unwrap();
+    }
+    // Where it sent nothing it waits only for the work that goes on.
+    let theirs = persons(&t, ws).await;
+    let (w, took) = waited(&t, me, wait_for(&t, &theirs, 30)).await;
+    assert!(!w.timed_out && took < Duration::from_secs(1), "{took:?}");
+    assert!(t.host.sessions.type_into(theirs.id, b"the person's\r"));
+    soon("its work", || t.host.sessions.live(&t.host, theirs.id).unwrap().busy).await;
+    let (w, _) = waited(&t, me, wait_for(&t, &theirs, 30)).await;
+    assert!(!w.timed_out && w.session.state == SessionState::Idle);
+
+    // The work of a worker, its follow-ups included.
+    let row = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "first")).await.unwrap();
+    let worker = session_of(&t, &row.session);
+    let sent = ctl::<CtlSend>(&t, me, text_to(&t, &worker, "second")).await.unwrap();
+    let (w, _) = waited(&t, me, wait_for(&t, &worker, 30)).await;
+    assert!(!w.timed_out && w.session.mine);
+    let q = RequestQuery { worker_id: Some(worker.id), ..Default::default() };
+    let all = t.call::<CollabList>(q).await.unwrap();
+    assert!(all.len() == 2 && all.iter().all(|r| r.status == ReqStatus::Done), "{all:?}");
+    assert!(all.iter().any(|r| Some(r.receipt()) == sent.receipt));
+    assert_eq!(waited(&t, me, wait_for(&t, &worker, 30)).await.0.session.state, SessionState::Idle);
+}
+
+/// The record tells the end of a turn where the CLI left one, and only of the turn that followed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn waiting_follows_the_record_of_the_turn() {
+    let timing = Timing { quiet_done: Duration::from_secs(600), ..fast() };
+    let t = T::with_timing(Store::open_in_memory().unwrap(), timing);
+    let (_ws, place, _dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", &keeps(true));
+    let s = own(&t, me, &place, Tool::Claude).await;
+    turn_ends(&t, s.id);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    ctl::<CtlSend>(&t, me, text_to(&t, &s, "go on")).await.unwrap();
+    let (w, _) = waited(&t, me, wait_for(&t, &s, 1)).await;
+    assert!(w.timed_out, "that turn had ended before the message");
+    let wait = waited(&t, me, wait_for(&t, &s, 30));
+    let ends = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        turn_ends(&t, s.id);
+    };
+    let ((w, took), ()) = tokio::join!(wait, ends);
+    assert!(!w.timed_out && took >= Duration::from_millis(500), "{took:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn waiting_ends_when_the_session_asks_the_person() {
+    let timing = Timing { quiet_done: Duration::from_secs(600), ..fast() };
+    let t = T::with_timing(Store::open_in_memory().unwrap(), timing);
+    let (ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    let row = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "approve this")).await.unwrap();
+    let worker = session_of(&t, &row.session);
+    with_cli(&t, "claude", &keeps(true));
+    let s = own(&t, me, &place, Tool::Claude).await;
+    for _ in 0..2 {
+        ctl::<CtlSend>(&t, me, text_to(&t, &s, "go on")).await.unwrap();
+        let wait = waited(&t, me, wait_for(&t, &s, 30));
+        let question = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            say(&dir, APPROVAL);
+        };
+        let ((w, took), ()) = tokio::join!(wait, question);
+        assert_eq!((w.timed_out, w.session.state), (false, SessionState::Waiting));
+        assert!(took >= Duration::from_millis(400), "{took:?}");
+        assert!(!serde_json::to_string(&w).unwrap().contains("SCREEN-WORDS"));
+        say(&dir, BOX);
+        ready(&t, s.id).await;
+    }
+    // A worker that needs the person.
+    let (w, _) = waited(&t, me, wait_for(&t, &worker, 30)).await;
+    assert_eq!((w.timed_out, w.session.state), (false, SessionState::Waiting));
+    // And one that does not run any more, or never did.
+    ctl::<CtlSend>(&t, me, text_to(&t, &s, "go on")).await.unwrap();
+    let (wait, ()) = tokio::join!(waited(&t, me, wait_for(&t, &s, 30)), end(&t, s.id));
+    assert_eq!((wait.0.timed_out, wait.0.session.state), (false, SessionState::Stopped));
+
+    let shell = runwick_host::sessions::session_record(&t.host.store, t.parent(ws).await).unwrap();
+    let e = ctl::<CtlWait>(&t, me, wait_for(&t, &shell, 1)).await.unwrap_err();
+    assert_eq!(e.code, codes::INVALID);
+    let e = ctl::<CtlWait>(&t, me, WaitTurn { target: "s:00000000".into(), timeout_secs: 1 }).await.unwrap_err();
+    assert_eq!(e.code, codes::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn waiting_gives_up_after_its_time() {
+    let timing = Timing { quiet_done: Duration::from_secs(600), ..fast() };
+    let t = T::with_timing(Store::open_in_memory().unwrap(), timing);
+    let (_ws, place, _dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", &keeps(true));
+    let s = own(&t, me, &place, Tool::Claude).await;
+    ctl::<CtlSend>(&t, me, text_to(&t, &s, "go on")).await.unwrap();
+    for secs in [0, 1, 2] {
+        let (w, took) = waited(&t, me, wait_for(&t, &s, secs)).await;
+        assert!(w.timed_out && w.session.state != SessionState::Stopped);
+        let least = Duration::from_secs(secs.max(1).into());
+        assert!(took >= least && took < least + Duration::from_secs(5), "{secs}: {took:?}");
+    }
+    // It holds up nothing else meanwhile.
+    let wait = waited(&t, me, wait_for(&t, &s, 3));
+    let others = async {
+        let began = Instant::now();
+        ctl::<CtlSend>(&t, me, text_to(&t, &s, "meanwhile")).await.unwrap();
+        ctl::<CtlDelegate>(&t, me, work(&place, Tool::Codex, "meanwhile")).await.unwrap();
+        began.elapsed()
+    };
+    let ((w, _), took) = tokio::join!(wait, others);
+    assert!(w.timed_out && took < Duration::from_secs(3), "{took:?}");
+    // The command was given up (Ctrl-C in the CLI): nobody waits any more.
+    let (client, frames) = t.connect();
+    client.set_peer_pid(t.pid_of(me));
+    let began = Instant::now();
+    let wait = t.call_on::<CtlWait>(&client, wait_for(&t, &s, 3600));
+    let leaves = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        drop(frames);
+    };
+    let (out, ()) = tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(wait, leaves) }).await.unwrap();
+    assert!(out.is_err() && began.elapsed() >= Duration::from_millis(300));
+}

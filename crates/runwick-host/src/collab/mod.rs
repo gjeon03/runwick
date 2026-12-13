@@ -65,6 +65,7 @@ pub fn register(r: &mut Router) {
     // knows. (`delegate` and `retry`, which also return requests, are closed to both.)
     r.add::<CollabSend, _, _>(|ctx: Ctx, p: SendTo| async move {
         let caller = identity::caller(&ctx.host, &ctx.client);
+        not_the_assistant(&ctx.host, caller, SEND_WITH_CTL)?;
         without_screen(&ctx.host, caller, send(&ctx.host, caller, p)?)
     });
     r.add::<CollabWait, _, _>(|ctx: Ctx, p: WaitFor| async move {
@@ -204,6 +205,7 @@ fn person_or_owner(caller: Caller, owner: Option<SessionId>) -> Result<Source, R
 }
 
 const DELEGATE_WITH_CTL: &str = "비서는 이 명령으로 일을 맡길 수 없어요. runwick ctl delegate를 쓰세요 / the assistant cannot give work with this command; use runwick ctl delegate";
+const SEND_WITH_CTL: &str = "비서는 이 명령으로 지시를 보낼 수 없어요. runwick ctl send를 쓰세요 / the assistant cannot send with this command; use runwick ctl send";
 const HOLD_IS_THE_PERSONS: &str =
     "비서의 새 배정은 사람만 보류하거나 재개할 수 있어요 / only the person can pause or resume the assistant's work";
 
@@ -215,9 +217,9 @@ fn is_the_assistant(host: &Host, caller: Caller) -> Result<bool, RpcError> {
     Ok(crate::assistant::is_assistant(&host.store, &crate::sessions::session_record(&host.store, me)?))
 }
 
-/// The assistant starts work with `ctl`, where its run limit holds and the person sees a card and
-/// may be asked: what would do the same without them is refused to it. A window that acts on the
-/// assistant's work is the person and passes.
+/// The assistant starts and steers work with `ctl`, where its run limit holds and the person sees
+/// a card and may be asked: what would do the same without them is refused to it. A window that
+/// acts on the assistant's work is the person and passes.
 fn not_the_assistant(host: &Host, caller: Caller, message: &str) -> Result<(), RpcError> {
     if is_the_assistant(host, caller)? { Err(denied(message)) } else { Ok(()) }
 }
@@ -720,6 +722,19 @@ fn resolve(host: &Host, id: Uuid) -> Result<Request, RpcError> {
         return Ok(r);
     }
     db::latest_for_worker(&host.store, id, &[])?.ok_or_else(|| RpcError::not_found("그 ID로 맡긴 일을 찾을 수 없어요"))
+}
+
+/// The newest work of a worker that is not finished.
+pub(crate) fn open_work(host: &Host, worker: SessionId) -> Result<Option<RequestId>, RpcError> {
+    let open =
+        [ReqStatus::Queued, ReqStatus::Delivered, ReqStatus::Running, ReqStatus::NeedsInput, ReqStatus::Uncertain];
+    Ok(db::latest_for_worker(&host.store, worker, &open)?.map(|r| r.id))
+}
+
+/// Whether work is finished or goes on only once the person did something.
+pub(crate) fn is_finished_or_stuck(host: &Host, id: RequestId) -> Result<bool, RpcError> {
+    let status = db::get(&host.store, id)?.status;
+    Ok(!status.is_open() || matches!(status, ReqStatus::NeedsInput | ReqStatus::Uncertain))
 }
 
 pub async fn wait(host: &Arc<Host>, p: WaitFor) -> Result<Waited, RpcError> {

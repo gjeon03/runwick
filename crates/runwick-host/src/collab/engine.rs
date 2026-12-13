@@ -273,6 +273,58 @@ fn shares_folder(host: &Host, r: &Request, working: &[(SessionId, PathBuf)]) -> 
     })
 }
 
+/// What keeps text from being typed into a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blocked {
+    NotRunning,
+    Starting,
+    /// An approval, a choice or a sign-in is on the screen: Enter could answer it.
+    Asks,
+    PersonTypes,
+    /// The person typed a line and did not send it.
+    UnsentLine,
+    Works,
+    /// A program the shell runs has the terminal.
+    Job,
+    /// The screen does not show the CLI's own input prompt.
+    NoPrompt,
+}
+
+/// Why no text may be typed into a session now (`None`: it may), the first reason in this order.
+/// Text and Enter in the wrong place can answer a question for permission, so what the engine
+/// delivers and what the assistant sends go by the same checks.
+pub fn blocked(host: &Host, t: &Timing, id: SessionId, tool: Tool, live: Option<&SessionLive>) -> Option<Blocked> {
+    let Some(l) = live else {
+        return Some(Blocked::NotRunning);
+    };
+    match l.phase {
+        Phase::Starting => return Some(Blocked::Starting),
+        Phase::Exited | Phase::NotRunning => return Some(Blocked::NotRunning),
+        Phase::Running => {}
+    }
+    // A bell alone is not a question; a dialog is.
+    if l.attention.as_ref().is_some_and(|a| a.kind != AttentionKind::Notify) {
+        return Some(Blocked::Asks);
+    }
+    if host.sessions.since_input(id).is_some_and(|d| d < t.human_quiet) {
+        return Some(Blocked::PersonTypes);
+    }
+    // Never press Enter on a line the person typed and did not send.
+    if host.sessions.typed_line(id) {
+        return Some(Blocked::UnsentLine);
+    }
+    if !tool.is_agent() {
+        return l.foreground_job.then_some(Blocked::Job);
+    }
+    let quiet = l.last_output_at.is_none_or(|o| elapsed(o, runwick_core::now()) >= t.ready_quiet);
+    if l.busy || !quiet {
+        return Some(Blocked::Works);
+    }
+    // Typed only where the CLI shows its own input prompt; any other screen (a dialog, a
+    // program it runs, something unknown) waits for the person.
+    (!host.sessions.ready_for_input(id)).then_some(Blocked::NoPrompt)
+}
+
 pub const INTERRUPT_SLOT_BUSY: &str = "이미 맡긴 일이 진행 중이라 안전하게 중단하고 전송할 수 없어요. 대기열에 추가하거나 현재 응답을 직접 멈춘 뒤 다시 보내 주세요";
 
 /// Why a queued request cannot be delivered now (`None`: deliver it).
@@ -298,60 +350,42 @@ fn wait_reason(
     if ctx.direct.contains(&r.worker_id) {
         return Some("직접 조작 중이에요 · 다시 맡기면 전달해요".into());
     }
-    let Some(l) = live else {
-        return Some("작업자가 실행 중이 아니에요 · 다시 실행하면 전달해요".into());
-    };
-    match l.phase {
-        Phase::Starting => return Some("작업자 CLI가 시작되는 중이에요".into()),
-        Phase::Exited | Phase::NotRunning => {
-            return Some("작업자가 실행 중이 아니에요 · 다시 실행하면 전달해요".into());
-        }
-        Phase::Running => {}
+    // A shell shows no input prompt, and work is never typed into one.
+    let no_prompt = (!r.tool.is_agent()).then_some(Blocked::NoPrompt);
+    let blocked = blocked(host, t, r.worker_id, r.tool, live).or(no_prompt);
+    match blocked {
+        Some(Blocked::NotRunning) => return Some("작업자가 실행 중이 아니에요 · 다시 실행하면 전달해요".into()),
+        Some(Blocked::Starting) => return Some("작업자 CLI가 시작되는 중이에요".into()),
+        Some(Blocked::Asks) => return Some("작업자가 답변을 기다려요 · CLI 화면에서 답해 주세요".into()),
+        _ => {}
     }
-    // A bell alone is not a question; a dialog is.
-    if l.attention.as_ref().is_some_and(|a| a.kind != AttentionKind::Notify) {
-        return Some("작업자가 답변을 기다려요 · CLI 화면에서 답해 주세요".into());
-    }
+    // The person hears of the limit before what would pass by itself.
     let limited = r.source == Source::Agent && !ctx.over_limit.contains(&r.id);
     if limited && in_use(slots, &ctx.busy, r.parent_id) >= ctx.limit {
         return Some(limit_reason(ctx.limit));
     }
-    if host.sessions.since_input(r.worker_id).is_some_and(|d| d < t.human_quiet) {
-        return Some("사람이 입력하고 있어 잠시 기다려요".into());
-    }
-    // Never press Enter on a line the person typed and did not send; after a while say so plainly.
-    if host.sessions.typed_line(r.worker_id) {
-        let long = host.sessions.since_input(r.worker_id).is_none_or(|d| d >= t.typed_line_notice);
-        return Some(if long {
-            "사람이 입력 중이라 대기 · 보내거나 지우거나 다시 맡기면 전달해요".into()
-        } else {
-            "사람이 입력하고 있어 잠시 기다려요".into()
-        });
-    }
-    let now = runwick_core::now();
-    let quiet = l.last_output_at.is_none_or(|o| elapsed(o, now) >= t.ready_quiet);
-    if l.busy || !quiet {
-        // `--now` stops the answer only when nobody has typed into the worker for a while.
-        let person_near = host.sessions.since_input(r.worker_id).is_some_and(|d| d < t.interrupt_quiet);
-        if r.interrupt && person_near {
-            return Some("사람이 쓰던 작업자라 응답을 멈추지 않고 기다려요".into());
+    let since_input = host.sessions.since_input(r.worker_id);
+    match blocked? {
+        // After a while say plainly that a line was left unsent.
+        Blocked::UnsentLine if since_input.is_none_or(|d| d >= t.typed_line_notice) => {
+            Some("사람이 입력 중이라 대기 · 보내거나 지우거나 다시 맡기면 전달해요".into())
         }
-        if r.interrupt {
+        Blocked::PersonTypes | Blocked::UnsentLine => Some("사람이 입력하고 있어 잠시 기다려요".into()),
+        // `--now` stops the answer only when nobody has typed into the worker for a while.
+        Blocked::Works if r.interrupt && since_input.is_some_and(|d| d < t.interrupt_quiet) => {
+            Some("사람이 쓰던 작업자라 응답을 멈추지 않고 기다려요".into())
+        }
+        Blocked::Works if r.interrupt => {
             let first_ask = rt.interrupted.lock().map(|mut s| s.insert(r.id)).unwrap_or(false);
             if first_ask {
                 // Esc stops the current answer in Claude Code and Codex.
                 host.sessions.type_into(r.worker_id, b"\x1b");
             }
-            return Some("현재 응답을 멈추도록 요청했어요 · 멈추면 전달해요".into());
+            Some("현재 응답을 멈추도록 요청했어요 · 멈추면 전달해요".into())
         }
-        return Some("작업자가 응답 중이에요 · 끝나면 전달해요".into());
+        Blocked::Works => Some("작업자가 응답 중이에요 · 끝나면 전달해요".into()),
+        _ => Some("작업자 화면이 입력 대기 상태로 보이지 않아요 · CLI 화면을 확인해 주세요".into()),
     }
-    // Typed only where the CLI shows its own input prompt; any other screen (a dialog, a
-    // program it runs, something unknown) waits for the person.
-    if !host.sessions.ready_for_input(r.worker_id) {
-        return Some("작업자 화면이 입력 대기 상태로 보이지 않아요 · CLI 화면을 확인해 주세요".into());
-    }
-    None
 }
 
 /// Why automatic work waits for a slot.
@@ -419,6 +453,19 @@ fn attention_reason(kind: AttentionKind) -> String {
     format!("{what} · CLI 화면에서 답해 주세요")
 }
 
+/// Whether the conversation record says that a turn ended after `since`.
+fn turn_ended_after(host: &Host, id: SessionId, since: Ts) -> bool {
+    crate::records::turn_info(&host.store, id).ok().and_then(|t| t.turn_ended_at).is_some_and(|e| e > since)
+}
+
+/// Whether the turn that a text typed at `since` began is over: by the record, or without a turn
+/// end there by a screen that stayed quiet as long as it must for a worker's. The quiet before the
+/// CLI took the text up does not count.
+pub fn turn_is_over(host: &Host, t: &Timing, id: SessionId, since: Ts, live: &SessionLive) -> bool {
+    let quiet_from = live.last_output_at.map_or(since, |o| o.max(since));
+    !live.busy && (turn_ended_after(host, id, since) || elapsed(quiet_from, runwick_core::now()) >= t.quiet_done)
+}
+
 /// Follow a delivered request (pure on observed state, except reading the turn record).
 fn track(host: &Arc<Host>, rt: &Runtime, r: &mut Request, live: Option<&SessionLive>) {
     let t = &rt.timing;
@@ -440,11 +487,7 @@ fn track(host: &Arc<Host>, rt: &Runtime, r: &mut Request, live: Option<&SessionL
         r.reason = Some(attention_reason(a.kind));
         return;
     }
-    let turn_ended = crate::records::turn_info(&host.store, r.worker_id)
-        .ok()
-        .and_then(|t| t.turn_ended_at)
-        .is_some_and(|e| e > delivered);
-    if turn_ended && !l.busy {
+    if turn_ended_after(host, r.worker_id, delivered) && !l.busy {
         r.status = ReqStatus::Done;
         r.reason = None;
         return;

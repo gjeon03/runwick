@@ -1,6 +1,7 @@
 //! The `ctl` methods: what the assistant does to Runwick. Register each through [`gate::add`].
-//! Those about sessions are in `sessions`.
+//! Those about sessions are in `sessions`, and what is said to them in `messages`.
 
+mod messages;
 mod sessions;
 
 use super::cards::{self, Done, one_line};
@@ -41,6 +42,7 @@ pub fn register(r: &mut Router) {
         worktree_remove(&ctx.host, me, &p.target).await
     });
     sessions::register(r);
+    messages::register(r);
 }
 
 /// Whether the assistant `me` started the session for the person, or gave it its work.

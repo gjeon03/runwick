@@ -4,6 +4,8 @@
 
 #![allow(dead_code)]
 
+pub mod assistant;
+
 use runwick_core::api::collab::{CollabGet, CollabIdentify, Identify, Request, RequestId};
 use runwick_core::api::host::HostInfo;
 use runwick_core::api::projects::ById;
@@ -118,6 +120,11 @@ impl T {
     }
 
     pub fn with_store(store: Store) -> T {
+        T::with_timing(store, fast())
+    }
+
+    /// For a test that looks at one of the waits itself.
+    pub fn with_timing(store: Store, timing: Timing) -> T {
         let e = env();
         let info = HostInfo {
             host_id: uuid::Uuid::now_v7(),
@@ -138,7 +145,7 @@ impl T {
             set: vec![("PATH".into(), path.clone())],
             unset: vec![],
         }));
-        engine::install(&host, fast());
+        engine::install(&host, timing);
         runwick_host::sessions::boot(&host);
         runwick_host::collab::boot(&host);
         let (tx, frames) = tokio::sync::mpsc::unbounded_channel();

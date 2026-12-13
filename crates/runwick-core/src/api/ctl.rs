@@ -200,3 +200,35 @@ method!(CtlSessionRename, "ctl.session_rename", Rename => SessionRow);
 method!(CtlSessionStop, "ctl.session_stop", Target => ());
 method!(CtlSessionArchive, "ctl.session_archive", Target => ());
 method!(CtlDelegate, "ctl.delegate", DelegateIn => DelegatedRow);
+
+/// A message for a session that runs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SendText {
+    pub target: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Sent {
+    pub session: SessionRow,
+    /// The work this became, for a worker of the assistant: queued while it is busy. What was
+    /// typed into any other session has none.
+    pub receipt: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WaitTurn {
+    pub target: String,
+    /// 1 to 3,600.
+    pub timeout_secs: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Waited {
+    pub session: SessionRow,
+    /// The time was up first: the session may still be at it.
+    pub timed_out: bool,
+}
+
+method!(CtlSend, "ctl.send", SendText => Sent);
+method!(CtlWait, "ctl.wait", WaitTurn => Waited);

@@ -99,6 +99,11 @@ impl Client {
         self.tx.send(frame).is_ok()
     }
 
+    /// Ends when the connection is over, for a request that waits long and nobody else would stop.
+    pub async fn gone(&self) {
+        self.tx.closed().await;
+    }
+
     /// Queued output was written. True when the queue is empty and sessions wait for a resync.
     pub fn output_written(&self, bytes: usize) -> bool {
         let before = self.queued_output.fetch_sub(bytes, Ordering::Relaxed);

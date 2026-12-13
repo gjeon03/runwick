@@ -202,7 +202,6 @@ async fn a_stored_screen_summary_is_kept_from_the_assistant() {
             serde_json::to_string(&t.call::<CollabList>(RequestQuery::default()).await.unwrap()).unwrap(),
             serde_json::to_string(&t.call::<CollabGet>(id.clone()).await.unwrap()).unwrap(),
             serde_json::to_string(&t.call::<CollabCheck>(id).await.unwrap()).unwrap(),
-            serde_json::to_string(&t.call::<CollabSend>(again.clone()).await.unwrap()).unwrap(),
         ];
         let wait = WaitFor { id: r.id, timeout_secs: 1 };
         out.push(serde_json::to_string(&t.call::<CollabWait>(wait).await.unwrap()).unwrap());
@@ -214,7 +213,8 @@ async fn a_stored_screen_summary_is_kept_from_the_assistant() {
     assert!(!list.contains("SCREEN-WORDS") && list.contains("not in the record"), "{list}");
     // That session itself.
     t.ctx.client.set_session(t.session);
-    for json in all().await {
+    let sent = serde_json::to_string(&t.call::<CollabSend>(again.clone()).await.unwrap()).unwrap();
+    for json in all().await.into_iter().chain([sent]) {
         assert!(json.contains("SCREEN-WORDS"), "{json}");
     }
     // The same session as the assistant.
@@ -222,6 +222,7 @@ async fn a_stored_screen_summary_is_kept_from_the_assistant() {
     for json in all().await {
         assert!(!json.contains("SCREEN-WORDS") && json.contains("not in the record"), "{json}");
     }
+    assert_eq!(t.call::<CollabSend>(again).await.unwrap_err().code, codes::DENIED);
     t.ctx.client.interactive.store(true, std::sync::atomic::Ordering::Relaxed);
     let list = t.call::<CollabList>(RequestQuery::default()).await.unwrap();
     assert_eq!(list[0].result, r.result, "the window gets what is stored");

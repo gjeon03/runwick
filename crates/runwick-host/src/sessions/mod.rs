@@ -84,6 +84,18 @@ pub type StartHook = Arc<dyn Fn(&Host, &Session, &EnvOverlay) + Send + Sync>;
 /// Extra instructions given to an agent CLI at launch (collaboration guidance), or `None`.
 pub type GuidanceHook = Arc<dyn Fn(&Host, &Session) -> Option<String> + Send + Sync>;
 
+/// Why the host did not go on typing into a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Untyped {
+    NotRunning,
+    /// An approval, a choice or a sign-in is on the screen.
+    Asks,
+    /// The person began to type behind the text.
+    PersonTypes,
+    /// The program takes a paste as keys: a line break would be Enter and a tab a key of its own.
+    OneLineOnly,
+}
+
 #[derive(Default)]
 pub struct Manager {
     rts: Mutex<HashMap<SessionId, Arc<Rt>>>,
@@ -194,18 +206,62 @@ impl Manager {
     /// Paste text into a running session like a terminal would: bracketed when the program
     /// asked for it, so a multi-line instruction arrives as one input. Enter is sent separately.
     pub fn paste(&self, id: SessionId, text: &str) -> bool {
-        let Some(rt) = self.get(id) else { return false };
-        let mut st = rt.lock();
-        let bracketed = st.term.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
+        self.get(id).is_some_and(|rt| Self::paste_into(&mut rt.lock(), text))
+    }
+
+    fn paste_into(st: &mut rt::RtState, text: &str) -> bool {
         // Control characters (ESC above all) could end the paste early and act as keys.
         let clean: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
-        let data = if bracketed {
+        let data = if st.brackets_pastes() {
             format!("\x1b[200~{clean}\x1b[201~").into_bytes()
         } else {
             // Without bracketed paste every newline would submit a line: send one line.
             clean.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ").into_bytes()
         };
         st.send_input(data)
+    }
+
+    /// Whether `text` would arrive as it is and answer no question, by the screen of this moment.
+    pub fn takes_whole(&self, id: SessionId, text: &str) -> Result<(), Untyped> {
+        let rt = self.get(id).ok_or(Untyped::NotRunning)?;
+        Self::check_whole(&rt, &rt.lock(), text)
+    }
+
+    fn check_whole(rt: &Rt, st: &rt::RtState, text: &str) -> Result<(), Untyped> {
+        if st.run.is_none() {
+            return Err(Untyped::NotRunning);
+        }
+        if rt.asks(st) {
+            return Err(Untyped::Asks);
+        }
+        if text.contains(['\n', '\t']) && !st.brackets_pastes() {
+            return Err(Untyped::OneLineOnly);
+        }
+        Ok(())
+    }
+
+    /// [`Self::paste`], but only where the text arrives as it is and answers no question. The
+    /// check and the paste are one step: no output of the program comes in between.
+    pub fn paste_whole(&self, id: SessionId, text: &str) -> Result<(), Untyped> {
+        let rt = self.get(id).ok_or(Untyped::NotRunning)?;
+        let mut st = rt.lock();
+        Self::check_whole(&rt, &st, text)?;
+        if Self::paste_into(&mut st, text) { Ok(()) } else { Err(Untyped::NotRunning) }
+    }
+
+    /// Send what was pasted, unless a question came up or the person began to type since. Then it
+    /// stays in the input line, which counts as a line left unsent: nothing is put behind it.
+    pub fn press_enter(&self, id: SessionId) -> Result<(), Untyped> {
+        let rt = self.get(id).ok_or(Untyped::NotRunning)?;
+        let mut st = rt.lock();
+        if st.run.is_some() && rt.asks(&st) {
+            st.typed_line = true;
+            return Err(Untyped::Asks);
+        }
+        if st.typed_line {
+            return Err(Untyped::PersonTypes);
+        }
+        if st.send_input(b"\r".to_vec()) { Ok(()) } else { Err(Untyped::NotRunning) }
     }
 
     /// Plain text of the session's screen (and up to `scrollback` lines above it).

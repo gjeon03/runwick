@@ -42,7 +42,7 @@ pub(super) fn register(r: &mut Router) {
 }
 
 /// What a run does, without a word of what its screen says.
-fn state_of(live: Option<&SessionLive>) -> SessionState {
+pub(super) fn state_of(live: Option<&SessionLive>) -> SessionState {
     let Some(l) = live.filter(|l| matches!(l.phase, Phase::Starting | Phase::Running)) else {
         return SessionState::Stopped;
     };
@@ -68,7 +68,7 @@ fn state_label(state: SessionState) -> &'static str {
     }
 }
 
-fn session_target(s: &Session) -> CardTarget {
+pub(super) fn session_target(s: &Session) -> CardTarget {
     CardTarget {
         project_id: Some(s.project_id),
         workspace_id: Some(s.workspace_id),
@@ -89,7 +89,7 @@ fn row(host: &Host, me: SessionId, info: &SessionInfo, place: Place, workspace: 
     })
 }
 
-fn row_of(host: &Host, me: SessionId, id: SessionId) -> Result<SessionRow, RpcError> {
+pub(super) fn row_of(host: &Host, me: SessionId, id: SessionId) -> Result<SessionRow, RpcError> {
     let info = sessions::session_info(host, id)?;
     let place = refs::session_place(&host.store, &info.session);
     row(host, me, &info, place, home(&host.store, &info.session)?.1)
@@ -171,35 +171,22 @@ fn optional(text: Option<&str>) -> Result<Option<String>, RpcError> {
     text.map(readable).filter(|t| !t.is_empty()).map(|t| given_name(&t)).transpose()
 }
 
-/// What a new session is told, cut out of the detail of its card. What the filter keeps of a
-/// character depends on all of the text around it, so a task filtered alone could differ from
-/// the one the person reads.
-struct Worded {
-    detail: String,
-    split: Option<String>,
-    role: Option<String>,
-    text: Option<String>,
+/// The detail of a card that ends with a text for a session, and that text cut out of it. What the
+/// filter keeps of a character depends on all of the text around it, so a text filtered alone
+/// could differ from the one the person reads.
+pub(super) struct Filtered {
+    pub detail: String,
+    /// The lines above the text.
+    head: Vec<String>,
+    pub text: Option<String>,
 }
 
-impl Worded {
-    /// `text` comes with its heading. `INVALID` for what a card cannot show whole: it is never
-    /// shortened, as the person would allow or undo something they did not see. So is a text that
-    /// the CLI would take for a command.
-    fn new(
-        at: &Place,
-        tool: Tool,
-        split: Option<&str>,
-        role: Option<&str>,
-        text: Option<(&str, &str)>,
-    ) -> Result<Self, RpcError> {
-        const SPLIT: &str = "새 worktree의 branch: ";
-        const ROLE: &str = "역할: ";
-        let mut head = vec![format!("공간: {} ({})", at.reference, at.label), format!("도구: {}", tool.label())];
-        head.extend(split.map(|branch| format!("{SPLIT}{}", one_line(branch))));
-        head.extend(role.map(|role| format!("{ROLE}{role}")));
-        head.extend(text.map(|(heading, _)| heading.to_string()));
+impl Filtered {
+    /// Every entry of `head` is one line. `INVALID` for what a card cannot show whole: it is never
+    /// shortened, as the person would allow or undo something they did not see.
+    pub(super) fn new(head: &[String], text: Option<&str>) -> Result<Self, RpcError> {
         let mut detail = head.join("\n");
-        if let Some((_, text)) = text {
+        if let Some(text) = text {
             let text = shown(text);
             if text.trim().is_empty() {
                 return Err(RpcError::invalid("보낼 내용이 비어 있어요 / there is nothing to send"));
@@ -213,11 +200,41 @@ impl Worded {
                 "글이 너무 길어 카드에 다 보여 줄 수 없어요. 파일에 적고 그 경로를 알려 주세요 / the text is too long to show on a card; write it to a file and give its path",
             ));
         }
-        // Every line of the head is one line, so the text is all that follows them.
+        // The text is all that follows the lines of the head.
         let mut lines = detail.splitn(head.len() + 1, '\n');
-        let filtered: Vec<&str> = lines.by_ref().take(head.len()).collect();
-        let given = |prefix| filtered.iter().find_map(|line| line.strip_prefix(prefix)).map(str::to_string);
-        let (text, split_line, role) = (lines.next().map(str::to_string), given(SPLIT), given(ROLE));
+        let head = lines.by_ref().take(head.len()).map(str::to_string).collect();
+        let text = lines.next().map(str::to_string);
+        Ok(Self { detail, head, text })
+    }
+}
+
+/// What a new session is told, as its card shows it ([`Filtered`]).
+struct Worded {
+    detail: String,
+    split: Option<String>,
+    role: Option<String>,
+    text: Option<String>,
+}
+
+impl Worded {
+    /// `text` comes with its heading. `INVALID` for what a card cannot show whole and for a text
+    /// that the CLI would take for a command.
+    fn new(
+        at: &Place,
+        tool: Tool,
+        split: Option<&str>,
+        role: Option<&str>,
+        text: Option<(&str, &str)>,
+    ) -> Result<Self, RpcError> {
+        const SPLIT: &str = "새 worktree의 branch: ";
+        const ROLE: &str = "역할: ";
+        let mut head = vec![format!("공간: {} ({})", at.reference, at.label), format!("도구: {}", tool.label())];
+        head.extend(split.map(|branch| format!("{SPLIT}{}", one_line(branch))));
+        head.extend(role.map(|role| format!("{ROLE}{role}")));
+        head.extend(text.map(|(heading, _)| heading.to_string()));
+        let Filtered { detail, head, text } = Filtered::new(&head, text.map(|(_, text)| text))?;
+        let given = |prefix| head.iter().find_map(|line| line.strip_prefix(prefix)).map(str::to_string);
+        let (split_line, role) = (given(SPLIT), given(ROLE));
         if split_line.as_deref() != split {
             return Err(RpcError::invalid(BRANCH_CHARACTERS));
         }
@@ -497,12 +514,16 @@ impl Order {
 
 async fn start_owned(host: &Arc<Host>, me: SessionId, p: StartSession) -> Outcome {
     let origin = sessions::Origin { owner: Some(me), ..Default::default() };
+    let (asked_at, prompted) = (runwick_core::now(), p.initial_prompt.is_some());
     let info = match sessions::start_session_from(host.clone(), p, origin).await {
         Ok(info) => info,
         Err(e) => return Outcome::nothing(e),
     };
     let s = &info.session;
     let error = info.live.as_ref().and_then(|l| l.error.as_deref()).map(one_line);
+    if prompted {
+        host.assistant.note_sent(s.id, asked_at);
+    }
     let answer = match &error {
         None => Ok(Begun { session: s.id, work: None }),
         Some(why) => Err(RpcError::invalid(format!(
@@ -569,7 +590,7 @@ fn rename(host: &Host, me: SessionId, p: Rename) -> Result<SessionRow, RpcError>
 }
 
 /// The detail of a card that asks about a session: which one it is, and what it does.
-fn about(host: &Host, s: &Session, state: SessionState) -> Result<String, RpcError> {
+pub(super) fn about(host: &Host, s: &Session, state: SessionState) -> Result<String, RpcError> {
     let (project, space) = home(&host.store, s)?;
     Ok(format!(
         "프로젝트: {}\n공간: {} ({})\n도구: {}\n상태: {}",
@@ -581,7 +602,7 @@ fn about(host: &Host, s: &Session, state: SessionState) -> Result<String, RpcErr
     ))
 }
 
-fn busy(message: impl Into<String>) -> RpcError {
+pub(super) fn busy(message: impl Into<String>) -> RpcError {
     RpcError::new(codes::BUSY, message)
 }
 

@@ -16,6 +16,7 @@ use crate::projects::{DEFAULT_WORKSPACE_NAME, get_project, get_workspace};
 use crate::router::Router;
 use crate::store::{Migration, Store, db_err, ts_to_sql};
 use crate::{collab, sessions};
+use runwick_core::Ts;
 use runwick_core::api::assistant::{
     AssistantCards, AssistantDecide, AssistantFocus, AssistantGet, AssistantStart, AssistantState, AssistantUndo,
     Decide, Focus, StartAssistant,
@@ -63,6 +64,9 @@ pub struct Runtime {
     starting: Mutex<Vec<SessionId>>,
     /// The delegations that run now, by conversation and key ([`Runtime::turn`]).
     turns: Mutex<HashMap<(SessionId, String), Weak<Turn>>>,
+    /// When the assistant last typed into a session or started one with a message, which is what
+    /// `ctl.wait` waits for the answer to. After a restart of the host nothing was sent.
+    sent: Mutex<HashMap<SessionId, Ts>>,
 }
 
 type Turn = tokio::sync::Mutex<()>;
@@ -112,6 +116,14 @@ impl Runtime {
         }
         starting.push(me);
         Ok(Some(Reserved { runtime: self, me }))
+    }
+
+    fn note_sent(&self, session: SessionId, at: Ts) {
+        self.sent.lock().unwrap_or_else(|e| e.into_inner()).insert(session, at);
+    }
+
+    fn last_sent(&self, session: SessionId) -> Option<Ts> {
+        self.sent.lock().unwrap_or_else(|e| e.into_inner()).get(&session).copied()
     }
 
     /// Wait for a delegation of `me` with the same key to end, and hold up the next one: whoever
