@@ -4,10 +4,11 @@
 
 use runwick_core::api::assistant::*;
 use runwick_core::api::collab::{
-    CollabDelegate, CollabHold, CollabList, CollabSend, Delegate, Hold, ReqStatus, RequestId, RequestQuery, SendTo,
-    Source,
+    CollabDelegate, CollabGet, CollabHold, CollabList, CollabReport, CollabSend, CollabWait, Delegate, Hold, Report,
+    ReqStatus, Request, RequestId, RequestQuery, SendTo, Source, WaitFor,
 };
 use runwick_core::api::ctl::*;
+use runwick_core::api::projects::ById;
 use runwick_core::api::sessions::*;
 use runwick_core::rpc::{RpcError, codes};
 use runwick_host::assistant::refs;
@@ -897,19 +898,39 @@ async fn a_question_while_the_engine_looks_at_the_folder_holds_the_task_back() {
     arrives(&dir, &pasted(&text)).await;
     let sent = t.until(id, "delivered", |r| r.status != ReqStatus::Queued).await;
     assert_eq!((sent.status, sent.attempt), (ReqStatus::Delivered, 1));
-    let start: String = t
-        .host
-        .store
-        .with(|c| c.query_row("SELECT start_tree FROM collab_requests WHERE id = ?1", [id], |r| r.get(0)))
-        .unwrap();
+    let start = start_tree(&t, id).unwrap();
     assert!(start.contains("between.txt"), "{start}");
     a_moment().await;
     assert_eq!(got(&dir), pasted(&text));
 }
 
+/// Text the engine put in without Enter is not followed: its work fails at once, says why in the
+/// host's words, and holds the worker no longer.
+const NOT_FOLLOWED: &str = "따라가지 않아요";
+
+/// The request a follow-up of the assistant became.
+async fn task_of(t: &T, worker: SessionId, receipt: &str) -> Request {
+    let q = RequestQuery { worker_id: Some(worker), ..Default::default() };
+    t.call::<CollabList>(q).await.unwrap().into_iter().find(|r| r.receipt() == receipt).unwrap()
+}
+
+async fn follow_up(t: &T, me: SessionId, worker: &Session, text: &str) -> Request {
+    let receipt = ctl::<CtlSend>(t, me, text_to(t, worker, text)).await.unwrap().receipt.expect("the work it became");
+    task_of(t, worker.id, &receipt).await
+}
+
+fn start_tree(t: &T, id: RequestId) -> Option<String> {
+    t.host
+        .store
+        .with(|c| c.query_row("SELECT start_tree FROM collab_requests WHERE id = ?1", [id], |r| r.get(0)))
+        .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_engine_presses_no_enter_on_a_question_that_follows_the_text() {
-    let t = T::new();
+    // Time for the question to come up before Enter, however slow the machine.
+    let timing = Timing { enter_delay: Duration::from_secs(2), ..fast() };
+    let t = T::with_timing(Store::open_in_memory().unwrap(), timing);
     let (_ws, place, dir) = repo(&t);
     let me = assistant(&t).await;
     with_cli(&t, "claude", ASKS_WHEN_TYPED_INTO);
@@ -917,15 +938,22 @@ async fn the_engine_presses_no_enter_on_a_question_that_follows_the_text() {
     let worker = session_of(&t, &row.session);
     let (id, text) = typed_task(&t, worker.id).await;
     let typed = format!("\x1b[200~{text}\x1b[201~");
-    let stuck = t.until(id, "the person's turn", |r| r.status == ReqStatus::NeedsInput).await;
-    assert!(stuck.reason.as_deref().unwrap_or("").contains("입력줄"), "{:?}", stuck.reason);
+    // The parent's wait ends with it.
+    let wait = t.call::<CollabWait>(WaitFor { id, timeout_secs: 10 });
+    let waited = tokio::time::timeout(Duration::from_secs(20), wait).await.expect("the wait ends").unwrap();
+    assert!(!waited.timed_out, "{:?}", waited.request.status);
+    let failed = waited.request;
+    assert_eq!(failed.status, ReqStatus::Failed);
+    let reason = failed.reason.clone().unwrap_or_default();
+    assert!(reason.contains("입력줄") && reason.contains(NOT_FOLLOWED), "{reason}");
+    assert!(!reason.contains("SCREEN-WORDS"), "{reason}");
+    assert_eq!((waited.answer, failed.delivered_at), (None, None));
     assert_eq!(got(&dir), typed, "the text, and no Enter");
-    // Never typed again, and it stays with the person: no answer is waited for.
+    // Never typed again, and nothing more is made of it.
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert_eq!(got(&dir), typed);
     let still = work_of(&t, worker.id).await;
-    assert_eq!(still.status, ReqStatus::NeedsInput);
-    assert!(still.reason.as_deref().unwrap_or("").contains("입력줄"), "{:?}", still.reason);
+    assert_eq!((still.status, still.reason), (ReqStatus::Failed, failed.reason));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -939,13 +967,145 @@ async fn the_engine_presses_no_enter_after_the_person_began_to_type() {
     let worker = session_of(&t, &row.session);
     let (id, text) = typed_task(&t, worker.id).await;
     let typed = format!("\x1b[200~{text}\x1b[201~");
-    soon("the paste", || got(&dir) == typed).await;
     let person = person_at(&t, worker.id).await;
+    soon("the paste", || got(&dir) == typed).await;
     types(&t, &person, worker.id, "x");
-    let stuck = t.until(id, "the person's turn", |r| r.status == ReqStatus::NeedsInput).await;
-    assert!(stuck.reason.as_deref().unwrap_or("").contains("입력줄"), "{:?}", stuck.reason);
+    let failed = t.until(id, "the end of it", |r| r.status != ReqStatus::Queued).await;
+    assert_eq!(failed.status, ReqStatus::Failed, "{:?}", failed.reason);
+    assert!(failed.reason.as_deref().unwrap_or("").contains(NOT_FOLLOWED), "{:?}", failed.reason);
     a_moment().await;
     assert_eq!(got(&dir), format!("{typed}x"), "no Enter behind what the person typed");
+    // The person deletes the line, and the worker is free for the next task.
+    types(&t, &person, worker.id, "\x15");
+    let next = follow_up(&t, me, &worker, "next task").await;
+    arrives(&dir, &format!("{typed}x\x15{}", pasted(&delivery_text(&next, true)))).await;
+}
+
+/// A key of any kind after the paste keeps Enter back, and the text left there is not typed after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_engine_presses_no_enter_after_any_key_of_the_person() {
+    let timing = Timing { enter_delay: Duration::from_secs(2), ..fast() };
+    let t = T::with_timing(Store::open_in_memory().unwrap(), timing);
+    let (_ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", &keeps(true));
+    let row = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "first task")).await.unwrap();
+    let worker = session_of(&t, &row.session);
+    let (id, text) = typed_task(&t, worker.id).await;
+    let person = person_at(&t, worker.id).await;
+    soon("the paste", || got(&dir).ends_with("\x1b[201~")).await;
+    types(&t, &person, worker.id, "\x1b[D");
+    let failed = t.until(id, "the end of it", |r| r.status != ReqStatus::Queued).await;
+    assert_eq!(failed.status, ReqStatus::Failed, "{:?}", failed.reason);
+    let next = follow_up(&t, me, &worker, "next task").await;
+    let waits = t.until(next.id, "held back", |r| r.reason.as_deref().unwrap_or("").contains("입력")).await;
+    assert_eq!(waits.status, ReqStatus::Queued);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(got(&dir), format!("\x1b[200~{text}\x1b[201~\x1b[D"), "no Enter, and nothing behind it");
+}
+
+/// What the person sends by hand after a refused Enter is theirs: neither the end of that turn,
+/// nor its answer, nor a report is taken for the work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_the_person_sends_by_hand_stays_failed() {
+    let timing = Timing { enter_delay: Duration::from_secs(2), ..fast() };
+    let t = T::with_timing(Store::open_in_memory().unwrap(), timing);
+    let (_ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", &keeps(true));
+    let row = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "first task")).await.unwrap();
+    let worker = session_of(&t, &row.session);
+    let (first, text) = typed_task(&t, worker.id).await;
+    let second = follow_up(&t, me, &worker, "second task").await;
+    let person = person_at(&t, worker.id).await;
+    arrives(&dir, &pasted(&text)).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    say(&dir, &format!("first answer\r\n{BOX}"));
+    t.until(first, "the first answer", |r| r.status == ReqStatus::Done).await;
+    // The second one goes in, and the person types before Enter.
+    let typed = format!("{}\x1b[200~{}\x1b[201~", pasted(&text), delivery_text(&second, true));
+    soon("the second paste", || got(&dir) == typed).await;
+    types(&t, &person, worker.id, "x");
+    let failed = t.until(second.id, "the end of it", |r| r.status != ReqStatus::Queued).await;
+    assert_eq!(failed.status, ReqStatus::Failed, "{:?}", failed.reason);
+    // The person sends it, and the CLI answers and ends its turn.
+    types(&t, &person, worker.id, "\r");
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    say(&dir, &format!("second answer\r\n{BOX}"));
+    answers(&t, worker.id, "second answer");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let view = t.call::<CollabGet>(ById { id: second.id }).await.unwrap();
+    assert_eq!((view.request.status, &view.request.reason), (ReqStatus::Failed, &failed.reason));
+    assert_eq!((view.answer, view.request.delivered_at), (None, None));
+    let w = t.call::<CollabWait>(WaitFor { id: second.id, timeout_secs: 5 }).await.unwrap();
+    assert!(!w.timed_out && w.answer.is_none(), "{w:?}");
+    // Its report finds no work: not the failed one, and not the one before.
+    let rep =
+        Report { worker_id: worker.id, summary: "second done".into(), files: vec![], checks: vec![], not_done: vec![] };
+    let e = t.call_as::<CollabReport>(Some(worker.id), rep).await.unwrap_err();
+    assert_eq!(e.code, codes::NOT_FOUND, "{}", e.message);
+    let first = t.call::<CollabGet>(ById { id: first }).await.unwrap().request;
+    assert_eq!(first.status, ReqStatus::Done);
+    assert!(first.result.and_then(|r| r.summary).is_none_or(|s| s != "second done"));
+}
+
+/// Record for `id` an answer and the end of its turn, as its CLI's transcript would.
+fn answers(t: &T, id: SessionId, text: &str) {
+    let at = runwick_host::store::ts_to_sql(&runwick_core::now());
+    t.host
+        .store
+        .with(|c| {
+            c.execute(
+                "INSERT INTO messages (id, session_id, project_id, workspace_id, provider_msg_id, seq, role, text, at, collected_at)
+                 SELECT ?2, id, project_id, workspace_id, 'answer', 1, 'assistant', ?3, ?4, ?4 FROM sessions WHERE id = ?1",
+                rusqlite::params![id, uuid::Uuid::now_v7(), text, at],
+            )
+        })
+        .unwrap();
+    turn_ends(t, id);
+}
+
+/// A line the person left unsent goes with the run: started again, the worker takes its next task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_line_left_unsent_ends_with_the_run() {
+    let t = T::new();
+    let (_ws, place, dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", &keeps(true));
+    let row = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "first task")).await.unwrap();
+    let worker = session_of(&t, &row.session);
+    let (first, text) = typed_task(&t, worker.id).await;
+    arrives(&dir, &pasted(&text)).await;
+    let person = person_at(&t, worker.id).await;
+    types(&t, &person, worker.id, "half a line");
+    let next = follow_up(&t, me, &worker, "next task").await;
+    end(&t, worker.id).await;
+    t.until(first, "the end of the run", |r| r.status == ReqStatus::Failed).await;
+    t.call::<SessionsRestart>(Restart { id: worker.id, resume: false, cols: 100, rows: 30 }).await.unwrap();
+    arrives(&dir, &pasted(&delivery_text(&next, true))).await;
+}
+
+/// [`KEEPS`]'s box, and the CLI ends with the first byte it gets.
+const ENDS_WHEN_TYPED_INTO: &str = "#!/bin/sh
+stty raw -echo 2>/dev/null
+printf '\\033[?2004h────────────────────\\r\\n❯ \\r\\n────────────────────\\r\\n'
+dd bs=1 count=1 2>/dev/null > input
+";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_that_ends_before_enter_fails_its_task() {
+    let timing = Timing { enter_delay: Duration::from_secs(2), ..fast() };
+    let t = T::with_timing(Store::open_in_memory().unwrap(), timing);
+    let (_ws, place, _dir) = repo(&t);
+    let me = assistant(&t).await;
+    with_cli(&t, "claude", ENDS_WHEN_TYPED_INTO);
+    let row = ctl::<CtlDelegate>(&t, me, work(&place, Tool::Claude, "first task")).await.unwrap();
+    let worker = session_of(&t, &row.session);
+    let (id, _) = typed_task(&t, worker.id).await;
+    let failed = t.until(id, "the end of it", |r| r.status != ReqStatus::Queued).await;
+    assert_eq!(failed.status, ReqStatus::Failed, "{:?}", failed.reason);
+    let reason = failed.reason.unwrap_or_default();
+    assert!(reason.contains("입력하는 사이에") && reason.contains(NOT_FOLLOWED), "{reason}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -961,7 +1121,10 @@ async fn a_task_of_several_lines_waits_for_a_cli_that_takes_it_whole() {
     assert_eq!(held.status, ReqStatus::Queued);
     a_moment().await;
     assert_eq!(got(&dir), "", "not a byte, and no line of it");
+    // Held back before git looks at the folder: no start of it is kept, on no look.
+    assert_eq!(start_tree(&t, id), None);
     // The CLI turns bracketed paste on: the task goes in as it is.
     say(&dir, &format!("\x1b[?2004h{BOX}"));
     arrives(&dir, &pasted(&text)).await;
+    assert!(start_tree(&t, id).is_some());
 }

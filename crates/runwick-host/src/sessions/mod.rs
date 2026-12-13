@@ -90,10 +90,17 @@ pub enum Untyped {
     NotRunning,
     /// An approval, a choice or a sign-in is on the screen.
     Asks,
-    /// The person began to type behind the text.
+    /// The person types there, or gave any input after the text went in.
     PersonTypes,
     /// The program takes a paste as keys: a line break would be Enter and a tab a key of its own.
     OneLineOnly,
+}
+
+/// A paste that Enter may follow ([`Manager::press_enter`]): the run it went into, and when.
+#[derive(Debug, Clone, Copy)]
+pub struct Pasted {
+    seq: u64,
+    at: Instant,
 }
 
 #[derive(Default)]
@@ -203,12 +210,8 @@ impl Manager {
         rt.lock().send_input(data.to_vec())
     }
 
-    /// Paste text into a running session like a terminal would: bracketed when the program
-    /// asked for it, so a multi-line instruction arrives as one input. Enter is sent separately.
-    pub fn paste(&self, id: SessionId, text: &str) -> bool {
-        self.get(id).is_some_and(|rt| Self::paste_into(&mut rt.lock(), text))
-    }
-
+    /// Paste text like a terminal would: bracketed when the program asked for it, so a multi-line
+    /// instruction arrives as one input. Enter is sent separately.
     fn paste_into(st: &mut rt::RtState, text: &str) -> bool {
         // Control characters (ESC above all) could end the paste early and act as keys.
         let clean: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
@@ -244,28 +247,42 @@ impl Manager {
         Ok(())
     }
 
-    /// [`Self::paste`], but only where the text arrives as it is and answers no question. The
-    /// check and the paste are one step: no output of the program comes in between.
-    pub fn paste_whole(&self, id: SessionId, text: &str) -> Result<(), Untyped> {
+    /// Paste text into a running session, only where it arrives as it is and answers no question.
+    /// The check and the paste are one step: no output of the program comes in between. Until
+    /// Enter ([`Self::press_enter`]) the text is a line left unsent, and what the person types
+    /// after it is judged with it (`rt::typed_line_after`).
+    pub fn paste_whole(&self, id: SessionId, text: &str) -> Result<Pasted, Untyped> {
         let rt = self.get(id).ok_or(Untyped::NotRunning)?;
         let mut st = rt.lock();
         Self::check_whole(&rt, &st, text)?;
-        if Self::paste_into(&mut st, text) { Ok(()) } else { Err(Untyped::NotRunning) }
+        let seq = st.run.as_ref().map(|r| r.seq).ok_or(Untyped::NotRunning)?;
+        if !Self::paste_into(&mut st, text) {
+            return Err(Untyped::NotRunning);
+        }
+        st.typed_line = true;
+        Ok(Pasted { seq, at: Instant::now() })
     }
 
-    /// Send what was pasted, unless a question came up or the person began to type since. Then it
-    /// stays in the input line, which counts as a line left unsent: nothing is put behind it.
-    pub fn press_enter(&self, id: SessionId) -> Result<(), Untyped> {
+    /// Send what was pasted, unless its run is gone, a question came up, or the person gave any
+    /// input after the paste: Enter then could answer the question or send their words. The text
+    /// stays in the input line as a line left unsent, and nothing is put behind it.
+    pub fn press_enter(&self, id: SessionId, pasted: Pasted) -> Result<(), Untyped> {
         let rt = self.get(id).ok_or(Untyped::NotRunning)?;
         let mut st = rt.lock();
-        if st.run.is_some() && rt.asks(&st) {
-            st.typed_line = true;
+        if st.run.as_ref().is_none_or(|r| r.seq != pasted.seq) {
+            return Err(Untyped::NotRunning);
+        }
+        if rt.asks(&st) {
             return Err(Untyped::Asks);
         }
-        if st.typed_line {
+        if st.last_input.is_some_and(|t| t >= pasted.at) {
             return Err(Untyped::PersonTypes);
         }
-        if st.send_input(b"\r".to_vec()) { Ok(()) } else { Err(Untyped::NotRunning) }
+        if !st.send_input(b"\r".to_vec()) {
+            return Err(Untyped::NotRunning);
+        }
+        st.typed_line = false;
+        Ok(())
     }
 
     /// Plain text of the session's screen (and up to `scrollback` lines above it).

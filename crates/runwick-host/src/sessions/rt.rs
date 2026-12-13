@@ -68,7 +68,8 @@ pub struct RtState {
     pub last_input: Option<Instant>,
     /// This run received input from a person or a delegated request (not terminal replies).
     pub has_input: bool,
-    /// The person typed text that has not been sent with Enter yet (see [`typed_line_after`]).
+    /// Text stands in the input line, not sent with Enter: the person's, or a paste of the host
+    /// that got no Enter (see [`typed_line_after`]). A new run starts with an empty line.
     pub typed_line: bool,
     pub screen_dirty: bool,
     pub last_scan: Option<Instant>,

@@ -81,9 +81,6 @@ pub struct Runtime {
     version: tokio::sync::watch::Sender<u64>,
     /// Requests whose worker was already asked to stop its current answer (`--now`).
     interrupted: Mutex<HashSet<uuid::Uuid>>,
-    /// Requests whose text was typed without Enter: it stands in the worker's input line until the
-    /// person sends or deletes it ([`deliver`]). In memory: after a restart the runs are gone.
-    left_unsent: Mutex<HashSet<RequestId>>,
     /// Serialises "is a slot free?" with starting the worker.
     pub assign: tokio::sync::Mutex<()>,
 }
@@ -95,7 +92,6 @@ impl Runtime {
             wake: tokio::sync::Notify::new(),
             version: tokio::sync::watch::channel(0).0,
             interrupted: Mutex::new(HashSet::new()),
-            left_unsent: Mutex::new(HashSet::new()),
             assign: tokio::sync::Mutex::new(()),
         }
     }
@@ -108,10 +104,6 @@ impl Runtime {
 
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
         self.version.subscribe()
-    }
-
-    fn left_unsent(&self) -> std::sync::MutexGuard<'_, HashSet<RequestId>> {
-        self.left_unsent.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -172,7 +164,6 @@ async fn tick(host: &Arc<Host>, rt: &Runtime) -> bool {
             return true;
         }
     };
-    rt.left_unsent().retain(|id| open.iter().any(|r| r.id == *id));
     if open.is_empty() {
         return false;
     }
@@ -417,8 +408,8 @@ pub enum NotTyped {
     /// Nothing was typed: the text has a line break or a tab, and the CLI takes no bracketed
     /// paste, so it would arrive changed.
     OneLineOnly,
-    /// The text stands in the input line without Enter: a question came up or the person began to
-    /// type after the paste, or the run ended.
+    /// The text went in without Enter: a question came up or the person gave input after the
+    /// paste, and it stands in the input line; or its run ended.
     NoEnter(Untyped),
 }
 
@@ -448,15 +439,19 @@ fn nothing_typed(why: Untyped) -> NotTyped {
 /// [`Runtime::assign`], so that two texts never mix. Returns the time just before Enter.
 pub async fn type_whole(host: &Host, t: &Timing, id: SessionId, tool: Tool, text: &str) -> Result<Ts, NotTyped> {
     may_type(host, t, id, tool, text)?;
-    host.sessions.paste_whole(id, text).map_err(nothing_typed)?;
+    let pasted = host.sessions.paste_whole(id, text).map_err(nothing_typed)?;
     tokio::time::sleep(t.enter_delay).await;
     let at = runwick_core::now();
-    host.sessions.press_enter(id).map_err(NotTyped::NoEnter)?;
+    host.sessions.press_enter(id, pasted).map_err(NotTyped::NoEnter)?;
     Ok(at)
 }
 
-/// Why a request whose text went in without Enter waits.
-const LEFT_IN_INPUT: &str = "전달할 글을 입력줄에 넣었지만 Enter는 누르지 않았어요 · CLI 화면에서 보내거나 지워 주세요";
+/// Why a request whose text went in without Enter failed.
+const LEFT_IN_INPUT: &str = "전달할 글을 입력줄에 넣었지만 Enter는 누르지 않았어요 · Runwick은 이 일을 더 따라가지 않아요 · 입력줄의 글은 CLI 화면에서 직접 보내거나 지워 주세요";
+
+/// Why a request whose worker ended between its text and Enter failed.
+const ENDED_BEFORE_ENTER: &str =
+    "글을 입력하는 사이에 작업자 실행이 끝나 보내지 못했어요 · Runwick은 이 일을 더 따라가지 않아요";
 
 /// Why automatic work waits for a slot.
 pub fn limit_reason(limit: usize) -> String {
@@ -485,47 +480,50 @@ pub fn delivery_text(r: &Request, guidance_on: bool) -> String {
     text
 }
 
-/// Type a request's text into its worker. Git runs first, for the state of the folder, and what
+/// Type a request's text into its worker. The worker is looked at first, so one that cannot take
+/// the text costs no git run on every tick. Git then runs for the state of the folder, and what
 /// the worker shows may change meanwhile: the checks come again at the last moment
-/// ([`type_whole`]). Refused there, nothing is typed and the request waits on. Without Enter, the
-/// text stands in the input line, the person decides, and it is never typed again.
+/// ([`type_whole`]). Refused, nothing is typed and the request waits on. Without Enter the request
+/// fails at once: the text stands in the input line for the person, and Runwick takes no turn,
+/// answer or change that may follow for this work, as it did not send the text.
 async fn deliver(host: &Arc<Host>, rt: &Runtime, r: &mut Request) {
-    let tree = if let Some(cwd) = worker_cwd(host, r.worker_id) {
-        r.start_rev = changes::head(&cwd).await;
-        changes::tree_state(&cwd, r.start_rev.as_deref()).await
-    } else {
-        r.start_rev = None;
-        None
-    };
-    // A try that types nothing leaves its state here; the next try saves its own over it.
-    if let Err(e) = db::save_start(&host.store, r, tree.as_ref()) {
-        r.reason = Some(format!("전달 전 변경 상태를 저장하지 못했어요: {}", e.message));
-        return;
-    }
     let text = delivery_text(r, guidance::load(&host.store).guidance);
-    match type_whole(host, &rt.timing, r.worker_id, r.tool, &text).await {
+    let typed = match may_type(host, &rt.timing, r.worker_id, r.tool, &text) {
+        Err(why) => Err(why),
+        Ok(()) => {
+            let tree = if let Some(cwd) = worker_cwd(host, r.worker_id) {
+                r.start_rev = changes::head(&cwd).await;
+                changes::tree_state(&cwd, r.start_rev.as_deref()).await
+            } else {
+                r.start_rev = None;
+                None
+            };
+            // A try that types nothing leaves its state here; the next try saves its own over it.
+            if let Err(e) = db::save_start(&host.store, r, tree.as_ref()) {
+                r.reason = Some(format!("전달 전 변경 상태를 저장하지 못했어요: {}", e.message));
+                return;
+            }
+            type_whole(host, &rt.timing, r.worker_id, r.tool, &text).await
+        }
+    };
+    match typed {
         Ok(_) => {
             r.status = ReqStatus::Delivered;
             r.reason = None;
+            r.via = Via::Typed;
+            r.delivered_at = Some(runwick_core::now());
             tracing::info!(request = %r.id, worker = %r.worker_id, "collab: delivered");
         }
-        Err(NotTyped::Blocked(why)) => {
-            r.reason = Some(waits_for(host, rt, r, why));
-            return;
-        }
+        Err(NotTyped::Blocked(why)) => r.reason = Some(waits_for(host, rt, r, why)),
         Err(NotTyped::OneLineOnly) => {
             r.reason = Some("작업자 CLI가 여러 줄을 그대로 받지 못해 기다려요 · CLI 화면을 확인해 주세요".into());
-            return;
         }
         Err(NotTyped::NoEnter(why)) => {
-            r.status = ReqStatus::NeedsInput;
-            r.reason = Some(LEFT_IN_INPUT.into());
-            rt.left_unsent().insert(r.id);
+            r.status = ReqStatus::Failed;
+            r.reason = Some(if why == Untyped::NotRunning { ENDED_BEFORE_ENTER } else { LEFT_IN_INPUT }.into());
             tracing::info!(request = %r.id, worker = %r.worker_id, ?why, "collab: typed, Enter not pressed");
         }
     }
-    r.via = Via::Typed;
-    r.delivered_at = Some(runwick_core::now());
 }
 
 /// Why the worker waits, in words only: what its screen says stays on its screen (it is not
@@ -577,16 +575,6 @@ fn track(host: &Arc<Host>, rt: &Runtime, r: &mut Request, live: Option<&SessionL
         return;
     };
     let delivered = r.delivered_at.unwrap_or(r.created_at);
-    // Its text stands in the input line until the person sends it, and then the record tells the
-    // end of the turn. Nothing on the screen moves it on: what came up there may be anything.
-    if rt.left_unsent().contains(&r.id) {
-        if !turn_ended_after(host, r.worker_id, delivered) {
-            r.status = ReqStatus::NeedsInput;
-            r.reason = Some(LEFT_IN_INPUT.into());
-            return;
-        }
-        rt.left_unsent().remove(&r.id);
-    }
     if let Some(a) = l.attention.as_ref().filter(|a| a.kind != AttentionKind::Notify) {
         r.status = ReqStatus::NeedsInput;
         r.reason = Some(attention_reason(a.kind));

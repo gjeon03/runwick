@@ -761,7 +761,8 @@ pub async fn wait(host: &Arc<Host>, p: WaitFor) -> Result<Waited, RpcError> {
 }
 
 /// The worker's answer for a request: its report, else its newest answer in the record after
-/// the delivery, else the last lines of its screen.
+/// the delivery, else the last lines of its screen. None for a request that was never delivered:
+/// whatever the worker answered was not to its text.
 fn answer(host: &Arc<Host>, r: &Request) -> (Option<String>, Option<SummaryFrom>) {
     if let Some(res) = &r.result
         && let Some(s) = &res.summary
@@ -769,14 +770,13 @@ fn answer(host: &Arc<Host>, r: &Request) -> (Option<String>, Option<SummaryFrom>
     {
         return (Some(s.clone()), Some(SummaryFrom::Report));
     }
-    let delivered = r.delivered_at.unwrap_or(r.created_at);
+    let Some(delivered) = r.delivered_at else {
+        return (None, None);
+    };
     if let Ok(t) = crate::records::turn_info(&host.store, r.worker_id)
         && let Some(m) = t.last_answer.filter(|m| m.at >= delivered)
     {
         return (Some(m.text), Some(SummaryFrom::Transcript));
-    }
-    if r.delivered_at.is_none() {
-        return (None, None);
     }
     let screen = host.sessions.screen_text(r.worker_id, 0).unwrap_or_default();
     let lines: Vec<&str> = screen.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
@@ -837,10 +837,21 @@ pub async fn report(host: &Arc<Host>, caller: Caller, p: Report) -> Result<Reque
         return Err(RpcError::invalid("--summary가 비어 있어요"));
     }
     let item = |t: &str| head_of(plain(t).trim(), MAX_ITEM);
-    let statuses =
-        [ReqStatus::Running, ReqStatus::NeedsInput, ReqStatus::Delivered, ReqStatus::Uncertain, ReqStatus::Done];
+    // The newest work the worker got. One that failed takes no report, and neither does any
+    // before it: a report then is of something else (a text the person sent by hand, say).
+    let statuses = [
+        ReqStatus::Running,
+        ReqStatus::NeedsInput,
+        ReqStatus::Delivered,
+        ReqStatus::Uncertain,
+        ReqStatus::Done,
+        ReqStatus::Failed,
+    ];
     let mut r = db::latest_for_worker(&host.store, p.worker_id, &statuses)?
         .ok_or_else(|| RpcError::not_found("이 세션에 맡겨진 일이 없어 보고할 곳이 없어요"))?;
+    if r.status == ReqStatus::Failed {
+        return Err(RpcError::not_found("이 세션에 맡겨진 마지막 일이 실패로 끝나 보고할 곳이 없어요"));
+    }
     let cwd = engine::worker_cwd(host, p.worker_id).unwrap_or_default();
     let revision = changes::head(&cwd).await;
     let fingerprint = changes::fingerprint(&cwd).await;

@@ -75,6 +75,7 @@ pub fn start(host: &Arc<Host>, rt: &Arc<Rt>, launch: Launch<'_>, overlay: &EnvOv
     st.exit_code = None;
     st.error = None;
     st.attention = None;
+    st.typed_line = false;
     st.scanner = Default::default();
     st.has_input = initial_input(&launch);
     drop(st);
@@ -275,6 +276,8 @@ fn finish(host: &Arc<Host>, rt: &Arc<Rt>, seq: u64, code: Option<i32>) {
             return;
         }
         st.run = None;
+        // What stood in its input line went with it.
+        st.typed_line = false;
         host.sessions.revoke_token(rt.id);
         st.saved_seq = st.content_seq;
         (st.content_seq, st.term.size(), st.term.snapshot_with_history(screens::HISTORY))
