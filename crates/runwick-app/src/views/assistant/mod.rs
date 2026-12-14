@@ -111,6 +111,12 @@ fn ordinary(app: &mut App, project: ProjectId) -> bool {
     projects.is_some_and(|list| list.iter().any(|p| p.id == project && p.kind == ProjectKind::Normal))
 }
 
+/// Every frame, from the shell: the window's focus, then [`tick`].
+pub fn frame(app: &mut App, ctx: &egui::Context) {
+    focus::track_window(app, ctx);
+    tick(app);
+}
+
 /// Every frame: keep `assistant.get` loaded from the start, and carry out a waiting open as soon
 /// as it is known where it goes (the list arrived, or the session's project is an ordinary one).
 /// One that still cannot tell waits again.

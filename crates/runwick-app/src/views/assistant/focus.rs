@@ -96,11 +96,49 @@ mod tests {
 
     #[test]
     fn focus_is_sent_again_after_a_reconnect() {
-        let mut r = Reporter::default();
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
         let a = focus(None);
-        assert_eq!(r.next(a.clone()), Some(a.clone()));
-        r.forget();
-        assert_eq!(r.next(a.clone()), Some(a), "a new connection (or a window that gained focus) tells again");
+        fn reporter(app: &mut App) -> &mut Reporter {
+            &mut app.feat.assistant.focus_report
+        }
+        assert_eq!(reporter(&mut app).next(a.clone()), Some(a.clone()));
+        assert_eq!(reporter(&mut app).next(a.clone()), None);
+        // Another computer's connection coming up changes nothing.
+        let device = HostKey::Device(uuid::Uuid::new_v4());
+        crate::views::assistant::on_event(&mut app, device, crate::client::EVENT_CONN_READY, &serde_json::Value::Null);
+        assert_eq!(reporter(&mut app).next(a.clone()), None);
+        // This computer's host (re)connected: it may not know the focus any more.
+        crate::views::assistant::on_event(
+            &mut app,
+            HostKey::Local,
+            crate::client::EVENT_CONN_READY,
+            &serde_json::Value::Null,
+        );
+        assert_eq!(reporter(&mut app).next(a.clone()), Some(a), "the same place is told again");
+    }
+
+    /// One frame of the shell's assistant hook, with the window focused or not.
+    fn frame(app: &mut App, ctx: &egui::Context, focused: bool) {
+        let mut input = egui::RawInput::default();
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(focused);
+        let mut output = ctx.run_ui(input, |_| crate::views::assistant::frame(app, ctx));
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn focus_is_sent_again_when_the_window_gains_focus() {
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        let a = focus(None);
+        frame(&mut app, &ctx, true);
+        assert_eq!(app.feat.assistant.focus_report.next(a.clone()), Some(a.clone()));
+        frame(&mut app, &ctx, true);
+        assert_eq!(app.feat.assistant.focus_report.next(a.clone()), None, "staying focused tells nothing new");
+        frame(&mut app, &ctx, false);
+        assert_eq!(app.feat.assistant.focus_report.next(a.clone()), None, "a background window keeps its report");
+        frame(&mut app, &ctx, true);
+        assert_eq!(app.feat.assistant.focus_report.next(a.clone()), Some(a), "gaining focus tells again");
     }
 
     /// A window with a workspace selected, one center terminal tab focused, and the assistant list.
