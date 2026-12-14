@@ -264,8 +264,10 @@ impl Manager {
     }
 
     /// Send what was pasted, unless its run is gone, a question came up, or the person gave any
-    /// input after the paste: Enter then could answer the question or send their words. The text
-    /// stays in the input line as a line left unsent, and nothing is put behind it.
+    /// input after the paste: Enter then could answer the question or send their words. A lone
+    /// focus report of their terminal is no such input ([`rt::focus_report`]); a mouse report is,
+    /// since a click can act inside the program's screen. The text stays in the input line as a
+    /// line left unsent, and nothing is put behind it.
     pub fn press_enter(&self, id: SessionId, pasted: Pasted) -> Result<(), Untyped> {
         let rt = self.get(id).ok_or(Untyped::NotRunning)?;
         let mut st = rt.lock();
@@ -275,7 +277,7 @@ impl Manager {
         if rt.asks(&st) {
             return Err(Untyped::Asks);
         }
-        if st.last_input.is_some_and(|t| t >= pasted.at) {
+        if st.last_input_but_focus.is_some_and(|t| t >= pasted.at) {
             return Err(Untyped::PersonTypes);
         }
         if !st.send_input(b"\r".to_vec()) {
@@ -774,8 +776,13 @@ pub fn on_input(host: &Arc<Host>, client: &Arc<Client>, session: Uuid, data: Vec
         st.owner = Some(client.id);
     }
     let typed = rt::typed_line_after(st.typed_line, &data);
+    let focus = rt::focus_report(&data);
     if st.send_input(data) {
-        st.last_input = Some(Instant::now());
+        let now = Instant::now();
+        st.last_input = Some(now);
+        if !focus {
+            st.last_input_but_focus = Some(now);
+        }
         st.typed_line = typed;
         st.bell_at = None;
     }

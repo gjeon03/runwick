@@ -1004,6 +1004,50 @@ async fn the_engine_presses_no_enter_after_any_key_of_the_person() {
     assert_eq!(got(&dir), format!("\x1b[200~{text}\x1b[201~\x1b[D"), "no Enter, and nothing behind it");
 }
 
+/// A delegation's text typed into its worker, with the person's window at that worker: the
+/// folder its CLI keeps what it gets in, the request, and the text.
+async fn pasted_with_the_person_there(t: &T) -> (PathBuf, Arc<Client>, SessionId, RequestId, String) {
+    let (_ws, place, dir) = repo(t);
+    let me = assistant(t).await;
+    with_cli(t, "claude", &keeps(true));
+    let row = ctl::<CtlDelegate>(t, me, work(&place, Tool::Claude, "first task")).await.unwrap();
+    let worker = session_of(t, &row.session);
+    let (id, text) = typed_task(t, worker.id).await;
+    let person = person_at(t, worker.id).await;
+    soon("the paste", || got(&dir).ends_with("\x1b[201~")).await;
+    (dir, person, worker.id, id, text)
+}
+
+/// A terminal that gains or loses focus says so (`ESC [ I`, `ESC [ O`), as when the person clicks
+/// into the worker. That changes nothing in the input line, so Enter still follows the text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_engine_presses_enter_after_a_focus_report() {
+    let timing = Timing { enter_delay: Duration::from_secs(2), ..fast() };
+    let t = T::with_timing(Store::open_in_memory().unwrap(), timing);
+    let (dir, person, worker, id, text) = pasted_with_the_person_there(&t).await;
+    types(&t, &person, worker, "\x1b[I");
+    types(&t, &person, worker, "\x1b[O");
+    let sent = t.until(id, "delivered", |r| r.status != ReqStatus::Queued).await;
+    assert_eq!(sent.status, ReqStatus::Delivered, "{:?}", sent.reason);
+    arrives(&dir, &format!("\x1b[200~{text}\x1b[201~\x1b[I\x1b[O\r")).await;
+}
+
+/// A mouse report is no focus report: a click can act inside a CLI's screen. It keeps Enter back
+/// as a key does, and so does a focus report that comes with anything else in the same input.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_engine_presses_no_enter_after_a_mouse_report_or_a_focus_report_with_more() {
+    for input in ["\x1b[<0;10;5M\x1b[<0;10;5m", "\x1b[I\x1b[<0;10;5M", "\x1b[Ix"] {
+        let timing = Timing { enter_delay: Duration::from_secs(2), ..fast() };
+        let t = T::with_timing(Store::open_in_memory().unwrap(), timing);
+        let (dir, person, worker, id, text) = pasted_with_the_person_there(&t).await;
+        types(&t, &person, worker, input);
+        let failed = t.until(id, "the end of it", |r| r.status != ReqStatus::Queued).await;
+        assert_eq!(failed.status, ReqStatus::Failed, "{input:?}: {:?}", failed.reason);
+        a_moment().await;
+        assert_eq!(got(&dir), format!("\x1b[200~{text}\x1b[201~{input}"), "{input:?}: no Enter");
+    }
+}
+
 /// What the person sends by hand after a refused Enter is theirs: neither the end of that turn,
 /// nor its answer, nor a report is taken for the work.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

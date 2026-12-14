@@ -66,6 +66,9 @@ pub struct RtState {
     pub last_output: Option<Instant>,
     pub last_output_at: Option<Ts>,
     pub last_input: Option<Instant>,
+    /// When a client last sent input other than a lone focus report ([`focus_report`]): what
+    /// Enter after a paste of the host must not follow.
+    pub last_input_but_focus: Option<Instant>,
     /// This run received input from a person or a delegated request (not terminal replies).
     pub has_input: bool,
     /// Text stands in the input line, not sent with Enter: the person's, or a paste of the host
@@ -105,6 +108,7 @@ impl RtState {
             last_output: None,
             last_output_at: None,
             last_input: None,
+            last_input_but_focus: None,
             has_input: false,
             typed_line: false,
             screen_dirty: false,
@@ -214,6 +218,13 @@ pub fn typed_line_after(before: bool, data: &[u8]) -> bool {
     state
 }
 
+/// Whether `data` is a focus-in or focus-out report (`ESC [ I`, `ESC [ O`, DECSET 1004) and
+/// nothing else: the terminal says it gained or lost focus, which changes nothing in the program's
+/// input line. A window sends at most one in an input; anything more with it is other input.
+pub fn focus_report(data: &[u8]) -> bool {
+    matches!(data, b"\x1b[I" | b"\x1b[O")
+}
+
 #[cfg(test)]
 mod typed_line_tests {
     use super::typed_line_after;
@@ -229,5 +240,24 @@ mod typed_line_tests {
         assert!(!typed_line_after(false, b"1\r"), "an answered prompt");
         assert!(typed_line_after(false, b"ok\rnext"), "text after Enter starts a new line");
         assert!(!typed_line_after(false, b"\x1b"));
+    }
+
+    #[test]
+    fn only_a_lone_focus_report_is_one() {
+        use super::focus_report;
+        assert!(focus_report(b"\x1b[I") && focus_report(b"\x1b[O"));
+        for other in [
+            &b"\x1b[I\x1b[O"[..],
+            b"\x1b[Ix",
+            b"x\x1b[O",
+            b"\x1b[I\x1b[<0;10;5M",
+            b"\x1b[<0;10;5M",
+            b"\x1b[M !!",
+            b"\x1b[",
+            b"\x1bOI",
+            b"",
+        ] {
+            assert!(!focus_report(other), "{other:?}");
+        }
     }
 }
