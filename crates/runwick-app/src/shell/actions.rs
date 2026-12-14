@@ -8,8 +8,8 @@ use runwick_core::api::projects::{
     OpenFolder, ProjectId, ProjectUpdate, ProjectsOpen, ProjectsUpdate, WorkspaceUpdate, WorkspacesUpdate,
 };
 use runwick_core::api::sessions::{
-    HandoffSession, Phase, Restart, SessionId, SessionLive, SessionUpdate, SessionsHandoff, SessionsRestart,
-    SessionsStart, SessionsStop, SessionsUpdate, StartSession, Stop, Tool,
+    HandoffSession, Phase, Restart, SessionId, SessionInfo, SessionLive, SessionUpdate, SessionsHandoff,
+    SessionsRestart, SessionsStart, SessionsStop, SessionsUpdate, StartSession, Stop, Tool,
 };
 use runwick_core::josa;
 
@@ -19,17 +19,25 @@ pub const HANDOFF_TIP: &str =
 
 pub fn handoff_session(app: &mut App, host: HostKey, id: SessionId) {
     let (cols, rows) = app.shell.center.terminal_grid();
-    // The host makes the hand-off of an assistant conversation the assistant too.
-    let assistant = host == HostKey::Local && crate::views::assistant::is_assistant(app, id);
     app.hub.call::<SessionsHandoff>(host, HandoffSession { id, cols, rows }, move |app, res| match res {
-        Ok(info) if assistant => crate::views::assistant::show_started(app, info),
-        Ok(info) => {
+        Ok(info) => handed_off(app, host, id, info),
+        Err(e) => app.toast_error(&format!("이전 대화를 넘기지 못했어요: {}", e.message)),
+    });
+}
+
+/// Show the session a hand-off of `from` started. The host makes the hand-off of an assistant
+/// conversation the assistant too, and the list may not have the new one yet: `from` decides.
+pub(crate) fn handed_off(app: &mut App, host: HostKey, from: SessionId, info: SessionInfo) {
+    use crate::views::assistant::{self, Waiting};
+    match assistant::identify(app, host, info.session.project_id, from) {
+        Some(true) => assistant::show_started(app, info),
+        Some(false) => {
             let ws = WsKey { host, id: info.session.workspace_id };
             let project = data_project(app, ws).unwrap_or(info.session.project_id);
             open_session(app, project, ws, info.session.id, false);
         }
-        Err(e) => app.toast_error(&format!("이전 대화를 넘기지 못했어요: {}", e.message)),
-    });
+        None => app.feat.assistant.waiting = Some(Waiting::HandedOff { host, from, info: Box::new(info) }),
+    }
 }
 
 fn data_project(app: &mut App, ws: WsKey) -> Option<ProjectId> {
@@ -95,11 +103,21 @@ pub fn select_project(app: &mut App, project: ProjectId) {
 }
 
 /// Open (or focus) a session's terminal tab in its workspace. Shows the tab again if it was closed.
-/// An assistant conversation opens in the right panel's assistant tab instead.
+/// An assistant conversation opens in the right panel's assistant tab instead; until it is known
+/// whether the session is one, the open waits (a later open replaces it).
 pub fn open_session(app: &mut App, project: ProjectId, ws: WsKey, session: SessionId, hidden: bool) {
-    if ws.host == HostKey::Local && crate::views::assistant::is_assistant(app, session) {
-        crate::views::assistant::open(app, Some(session));
-        return;
+    use crate::views::assistant::{self, Waiting};
+    app.feat.assistant.waiting = None;
+    match assistant::identify(app, ws.host, project, session) {
+        Some(false) => {}
+        Some(true) => {
+            assistant::open(app, Some(session));
+            return;
+        }
+        None => {
+            app.feat.assistant.waiting = Some(Waiting::Open { project, ws, session, hidden });
+            return;
+        }
     }
     select_workspace(app, project, ws);
     app.shell.center.note_opened(session);
@@ -398,6 +416,86 @@ mod tests {
         let kind = TabKind::Terminal { host: HostKey::Local, session: worker.session.id };
         assert!(app.ui.tabset(&ws).is_some_and(|s| s.tabs.iter().any(|t| t.kind == kind)));
         assert_eq!(app.ui.assistant_session, Some(assistant.session.id));
+    }
+
+    fn center_tabs(app: &App, ws: WsKey) -> Vec<TabKind> {
+        app.ui.tabset(&ws).map(|s| s.tabs.iter().map(|t| t.kind.clone()).collect()).unwrap_or_default()
+    }
+
+    /// The same project and workspace as `of`.
+    fn beside(of: &SessionInfo, minutes_ago: i64) -> SessionInfo {
+        let mut s = crate::views::assistant::tests::conversation(Tool::Claude, minutes_ago, None);
+        (s.session.project_id, s.session.workspace_id) = (of.session.project_id, of.session.workspace_id);
+        s
+    }
+
+    #[test]
+    fn an_assistant_conversation_opened_before_the_list_arrives_still_opens_in_the_panel() {
+        use crate::views::assistant::tests::{conversation, seed, seed_projects};
+        use runwick_core::api::projects::ProjectKind;
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        let assistant = conversation(Tool::Claude, 5, None);
+        let ws = WsKey { host: HostKey::Local, id: assistant.session.workspace_id };
+        open_session(&mut app, assistant.session.project_id, ws, assistant.session.id, false);
+        assert!(center_tabs(&app, ws).is_empty(), "no center tab while it is not known");
+        assert_ne!(app.ui.selected_ws, Some(ws), "the assistant's workspace is not selected");
+        crate::views::assistant::tick(&mut app);
+        seed(&mut app, vec![assistant.clone()]);
+        crate::views::assistant::tick(&mut app);
+        assert_eq!(app.ui.right, Some(RightPanel::Assistant), "the click is not lost");
+        assert_eq!(app.ui.assistant_session, Some(assistant.session.id));
+        assert!(center_tabs(&app, ws).is_empty());
+        assert_ne!(app.ui.selected_ws, Some(ws));
+
+        // An ordinary project's session never waits for the list, and a later open replaces one
+        // that waits.
+        let mut app = App::offline(&ctx);
+        let ordinary = conversation(Tool::Claude, 1, None);
+        seed_projects(&mut app, &[(ordinary.session.project_id, ProjectKind::Normal)]);
+        open_session(&mut app, assistant.session.project_id, ws, assistant.session.id, false);
+        let other = WsKey { host: HostKey::Local, id: ordinary.session.workspace_id };
+        open_session(&mut app, ordinary.session.project_id, other, ordinary.session.id, false);
+        let kind = TabKind::Terminal { host: HostKey::Local, session: ordinary.session.id };
+        assert_eq!(center_tabs(&app, other), [kind], "opens at once");
+        seed(&mut app, vec![assistant.clone()]);
+        crate::views::assistant::tick(&mut app);
+        assert_eq!(app.ui.right, None, "the earlier open no longer applies");
+        assert_eq!(app.ui.selected_ws, Some(other));
+
+        // Before the projects arrive too: it opens as soon as they say the project is ordinary.
+        let mut app = App::offline(&ctx);
+        open_session(&mut app, ordinary.session.project_id, other, ordinary.session.id, false);
+        assert!(center_tabs(&app, other).is_empty());
+        seed_projects(&mut app, &[(ordinary.session.project_id, ProjectKind::Normal)]);
+        crate::views::assistant::tick(&mut app);
+        let kind = TabKind::Terminal { host: HostKey::Local, session: ordinary.session.id };
+        assert_eq!(center_tabs(&app, other), [kind], "without waiting for the assistant list");
+    }
+
+    #[test]
+    fn a_hand_off_of_the_assistant_opens_in_the_panel_even_before_the_list_arrives() {
+        use crate::views::assistant::tests::{conversation, seed};
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        let old = conversation(Tool::Claude, 5, None);
+        let new = beside(&old, 0);
+        let ws = WsKey { host: HostKey::Local, id: old.session.workspace_id };
+        handed_off(&mut app, HostKey::Local, old.session.id, new.clone());
+        assert!(center_tabs(&app, ws).is_empty(), "no center tab while it is not known");
+        // The list may not have the new conversation yet: the earlier one decides.
+        seed(&mut app, vec![old.clone()]);
+        crate::views::assistant::tick(&mut app);
+        assert_eq!(app.ui.right, Some(RightPanel::Assistant));
+        assert_eq!(app.ui.assistant_session, Some(new.session.id));
+        assert!(center_tabs(&app, ws).is_empty());
+        // A hand-off of a worker in the assistant's folder opens as a tab.
+        let worker = beside(&old, 3);
+        let next = beside(&old, 0);
+        handed_off(&mut app, HostKey::Local, worker.session.id, next.clone());
+        let kind = TabKind::Terminal { host: HostKey::Local, session: next.session.id };
+        assert_eq!(center_tabs(&app, ws), [kind]);
+        assert_eq!(app.ui.assistant_session, Some(new.session.id));
     }
 
     #[test]

@@ -4,8 +4,11 @@
 //! instead of in a center tab, from wherever it is opened.
 //!
 //! Who the assistant is comes only from `assistant.get`: a worker in the assistant's folder is not
-//! it. Nothing starts by itself: only `비서 시작` and `새 대화` start a conversation, and a
-//! conversation that is not running offers the terminal's own restart and resume controls.
+//! it. The list is loaded from the first frame; an open that comes before it waits for it, unless
+//! the session's project is an ordinary one (only the assistant's projects hold its conversations).
+//! The center never shows an assistant conversation. Nothing starts by itself: only `비서 시작`
+//! and `새 대화` start a conversation, and a conversation that is not running offers the
+//! terminal's own restart and resume controls.
 
 mod panel;
 
@@ -13,8 +16,9 @@ pub use panel::{card_area, show};
 
 use crate::App;
 use crate::client::{HostKey, Query};
-use crate::state::{Page, RightPanel};
+use crate::state::{Page, RightPanel, WsKey};
 use runwick_core::api::assistant::{AssistantGet, AssistantStart, AssistantState, StartAssistant};
+use runwick_core::api::projects::{ProjectId, ProjectKind};
 use runwick_core::api::sessions::{SessionId, SessionInfo, Tool};
 
 /// Grid for a start before the tab was ever drawn (it records its own before any start button):
@@ -34,12 +38,30 @@ pub struct State {
     focus: bool,
     /// Terminal grid a new conversation gets in the tab (from the last draw).
     grid: Option<(u16, u16)>,
+    /// An open that waits until it is known whether its session is the assistant.
+    pub(crate) waiting: Option<Waiting>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: Tool::Claude, starting: None, picking: false, fresh: None, focus: false, grid: None }
+        Self {
+            tool: Tool::Claude,
+            starting: None,
+            picking: false,
+            fresh: None,
+            focus: false,
+            grid: None,
+            waiting: None,
+        }
     }
+}
+
+/// What waits for `assistant.get` ([`tick`] carries it out once it is known).
+pub(crate) enum Waiting {
+    /// [`crate::shell::actions::open_session`].
+    Open { project: ProjectId, ws: WsKey, session: SessionId, hidden: bool },
+    /// The result of a hand-off of `from` ([`crate::shell::actions::handed_off`]).
+    HandedOff { host: HostKey, from: SessionId, info: Box<SessionInfo> },
 }
 
 /// `assistant.get`: this computer's assistant conversations and the ones synced from other
@@ -48,10 +70,51 @@ pub fn conversations(app: &mut App) -> Query<AssistantState> {
     app.hub.query::<AssistantGet>(HostKey::Local, &())
 }
 
-/// A session of this computer's host is an assistant conversation (`assistant.get` lists it).
-/// False while the list is not loaded.
-pub fn is_assistant(app: &mut App, session: SessionId) -> bool {
-    conversations(app).data.is_some_and(|s| s.conversations.iter().any(|c| c.session.id == session))
+/// Whether `session` (of `project` on `host`) is an assistant conversation, that is listed by
+/// `assistant.get`; `None` while that cannot be known yet. Only this computer's projects of the
+/// assistant kind hold its conversations, so a session elsewhere is known without the list.
+pub fn identify(app: &mut App, host: HostKey, project: ProjectId, session: SessionId) -> Option<bool> {
+    if host != HostKey::Local {
+        return Some(false);
+    }
+    if let Some(state) = conversations(app).data {
+        return Some(state.conversations.iter().any(|c| c.session.id == session));
+    }
+    ordinary(app, project).then_some(false)
+}
+
+/// The assistant conversations the center leaves out of `ws`; `None` while that cannot be known
+/// yet (the center then waits).
+pub fn kept_out(app: &mut App, ws: WsKey) -> Option<Vec<SessionId>> {
+    if ws.host != HostKey::Local {
+        return Some(Vec::new());
+    }
+    if let Some(state) = conversations(app).data {
+        return Some(state.conversations.iter().map(|c| c.session.id).collect());
+    }
+    let list = crate::shell::data::workspaces(app).data?;
+    let project = crate::shell::data::find_ws(&list, &ws)?.project_id;
+    ordinary(app, project).then(Vec::new)
+}
+
+/// A project of this computer known to be an ordinary one (not the assistant's).
+fn ordinary(app: &mut App, project: ProjectId) -> bool {
+    let projects = crate::shell::data::projects(app).data;
+    projects.is_some_and(|list| list.iter().any(|p| p.id == project && p.kind == ProjectKind::Normal))
+}
+
+/// Every frame: keep `assistant.get` loaded from the start, and carry out a waiting open as soon
+/// as it is known where it goes (the list arrived, or the session's project is an ordinary one).
+/// One that still cannot tell waits again.
+pub fn tick(app: &mut App) {
+    conversations(app);
+    match app.feat.assistant.waiting.take() {
+        Some(Waiting::Open { project, ws, session, hidden }) => {
+            crate::shell::actions::open_session(app, project, ws, session, hidden)
+        }
+        Some(Waiting::HandedOff { host, from, info }) => crate::shell::actions::handed_off(app, host, from, *info),
+        None => {}
+    }
 }
 
 /// Open the tab, showing `session` when given, and give its terminal keyboard focus.
@@ -131,6 +194,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::client::HostKey;
     use runwick_core::api::assistant::{AssistantGet, AssistantState};
+    use runwick_core::api::projects::{ProjectKind, ProjectsList};
 
     pub(crate) fn conversation(tool: Tool, minutes_ago: i64, device: Option<&str>) -> SessionInfo {
         let created = runwick_core::now() - chrono::Duration::minutes(minutes_ago);
@@ -151,6 +215,21 @@ pub(crate) mod tests {
     pub(crate) fn seed(app: &mut App, conversations: Vec<SessionInfo>) {
         let state = AssistantState { project_id: None, workspace_id: None, conversations };
         app.hub.seed::<AssistantGet>(HostKey::Local, &(), state);
+    }
+
+    /// What `projects.list` answers: one project of each given id and kind.
+    pub(crate) fn seed_projects(app: &mut App, projects: &[(ProjectId, ProjectKind)]) {
+        let list = projects
+            .iter()
+            .map(|(id, kind)| {
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "name": "p", "root": "/tmp/p", "is_git": false, "favorite": false,
+                    "archived": false, "created_at": runwick_core::now(), "last_opened_at": null, "kind": kind,
+                }))
+                .unwrap()
+            })
+            .collect();
+        app.hub.seed::<ProjectsList>(HostKey::Local, &(), list);
     }
 
     #[test]
@@ -201,8 +280,27 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let mut app = App::offline(&ctx);
         let assistant = conversation(Tool::Claude, 5, None);
+        let (project, id) = (assistant.session.project_id, assistant.session.id);
         seed(&mut app, vec![assistant.clone()]);
-        assert!(is_assistant(&mut app, assistant.session.id));
-        assert!(!is_assistant(&mut app, uuid::Uuid::new_v4()), "a worker in the assistant's folder is not listed");
+        assert_eq!(identify(&mut app, HostKey::Local, project, id), Some(true));
+        let worker = uuid::Uuid::new_v4();
+        assert_eq!(identify(&mut app, HostKey::Local, project, worker), Some(false), "a worker is not listed");
+    }
+
+    #[test]
+    fn whether_a_session_is_the_assistant_is_unknown_only_until_the_list_or_its_project_says() {
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        let (ordinary, system, unknown) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let session = uuid::Uuid::new_v4();
+        assert_eq!(identify(&mut app, HostKey::Local, ordinary, session), None, "nothing is loaded yet");
+        let remote = HostKey::Device(uuid::Uuid::new_v4());
+        assert_eq!(identify(&mut app, remote, ordinary, session), Some(false), "another device has no assistant here");
+        seed_projects(&mut app, &[(ordinary, ProjectKind::Normal), (system, ProjectKind::Assistant)]);
+        assert_eq!(identify(&mut app, HostKey::Local, ordinary, session), Some(false), "an ordinary project's session");
+        assert_eq!(identify(&mut app, HostKey::Local, system, session), None, "the assistant's project needs the list");
+        assert_eq!(identify(&mut app, HostKey::Local, unknown, session), None);
+        seed(&mut app, Vec::new());
+        assert_eq!(identify(&mut app, HostKey::Local, system, session), Some(false));
     }
 }

@@ -128,7 +128,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             no_workspace(app, ui);
             return;
         };
-        sync_tabs(app, ws);
+        if !sync_tabs(app, ws) {
+            // Which sessions are the assistant is not known yet (only until `assistant.get` answers).
+            return;
+        }
         // An empty workspace shows only the CLI chooser (S01), without a tab bar.
         let has_tabs = app.ui.tabset(&ws).is_some_and(|s| !s.tabs.is_empty());
         let tabs_h = if has_tabs { size::TABS } else { 0.0 };
@@ -184,19 +187,33 @@ fn no_workspace(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// First visit of a workspace: show tabs for its sessions that are not closed. Later, drop
-/// terminal tabs whose session no longer exists.
-fn sync_tabs(app: &mut App, ws: WsKey) {
-    let Some(list) = data::sessions_in(app, ws).data else { return };
+/// terminal tabs whose session no longer exists. An assistant conversation never gets a tab here,
+/// whatever put it in (a saved layout, an open, a hand-off): it shows in the right panel. Returns
+/// false while it is not known yet which sessions are the assistant: nothing is drawn then.
+fn sync_tabs(app: &mut App, ws: WsKey) -> bool {
+    let Some(assistant) = crate::views::assistant::kept_out(app, ws) else { return false };
+    let is_assistant =
+        |kind: &TabKind| matches!(kind, TabKind::Terminal { session, .. } if assistant.contains(session));
+    if let Some(set) = app.ui.tabsets.get_mut(&crate::state::ws_storage_key(&ws))
+        && set.tabs.iter().any(|t| is_assistant(&t.kind))
+    {
+        set.tabs.retain(|t| !is_assistant(&t.kind));
+        super::layout::fix_active(set);
+    }
+    let Some(list) = data::sessions_in(app, ws).data else { return true };
     let first_visit = app.ui.tabset(&ws).is_none();
     if first_visit {
         app.ui.tabset_mut(&ws);
-        let mut open: Vec<_> =
-            list.iter().filter(|s| !s.session.hidden && !s.session.archived && s.session.parent_id.is_none()).collect();
+        let mut open: Vec<_> = list
+            .iter()
+            .filter(|s| !s.session.hidden && !s.session.archived && s.session.parent_id.is_none())
+            .filter(|s| !assistant.contains(&s.session.id))
+            .collect();
         open.sort_by_key(|s| s.session.created_at);
         for s in open {
             app.ui.open_tab(ws, TabKind::Terminal { host: ws.host, session: s.session.id });
         }
-        return;
+        return true;
     }
     let fresh = &app.shell.center.fresh;
     let keep = |id: &uuid::Uuid| {
@@ -212,6 +229,7 @@ fn sync_tabs(app: &mut App, ws: WsKey) {
     if set.tabs.len() != before {
         super::layout::fix_active(set);
     }
+    true
 }
 
 fn notice(app: &mut App, ui: &mut egui::Ui, body: Rect, ws: WsKey) -> Option<f32> {
@@ -313,5 +331,44 @@ mod tests {
         assert_eq!(space_name("기본 공간"), "기본 공간");
         assert_eq!(josa::euro_ro(&space_name("기본 공간")), "기본 공간으로");
         assert_eq!(josa::euro_ro(&space_name("정산테스트")), "정산테스트 공간으로");
+    }
+
+    #[test]
+    fn the_center_never_shows_an_assistant_conversation() {
+        use crate::client::HostKey;
+        use crate::views::assistant::tests::{conversation, seed};
+        use runwick_core::api::sessions::{SessionQuery, SessionsList};
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        let assistant = conversation(Tool::Claude, 5, None);
+        let mut worker = conversation(Tool::Claude, 1, None);
+        (worker.session.project_id, worker.session.workspace_id) =
+            (assistant.session.project_id, assistant.session.workspace_id);
+        let ws = WsKey { host: HostKey::Local, id: assistant.session.workspace_id };
+        let q = SessionQuery { workspace_id: Some(ws.id), include_hidden: true, ..Default::default() };
+        app.hub.seed::<SessionsList>(HostKey::Local, &q, vec![assistant.clone(), worker.clone()]);
+        let tabs = |app: &App| -> Vec<TabKind> {
+            app.ui.tabset(&ws).map(|s| s.tabs.iter().map(|t| t.kind.clone()).collect()).unwrap_or_default()
+        };
+        let terminal = |s: &runwick_core::api::sessions::SessionInfo| TabKind::Terminal {
+            host: HostKey::Local,
+            session: s.session.id,
+        };
+        // The first visit of the assistant's workspace waits until it is known who the assistant is.
+        assert!(!sync_tabs(&mut app, ws), "nothing is drawn while it is not known");
+        assert!(app.ui.tabset(&ws).is_none(), "the first visit is not used up");
+        seed(&mut app, vec![assistant.clone()]);
+        assert!(sync_tabs(&mut app, ws));
+        assert_eq!(tabs(&app), [terminal(&worker)], "the first visit opens only the worker");
+        // A saved layout (or any other path) that holds the conversation loses it before drawing.
+        app.ui.open_tab(ws, terminal(&assistant));
+        assert!(sync_tabs(&mut app, ws));
+        assert_eq!(tabs(&app), [terminal(&worker)]);
+        let mut restored: crate::state::UiState =
+            serde_json::from_value(serde_json::to_value(&app.ui).unwrap()).unwrap();
+        restored.open_tab(ws, terminal(&assistant));
+        app.ui = restored;
+        assert!(sync_tabs(&mut app, ws));
+        assert_eq!(tabs(&app), [terminal(&worker)]);
     }
 }

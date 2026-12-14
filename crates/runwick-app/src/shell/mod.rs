@@ -106,6 +106,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
     dropped_folders(app, &ctx);
     layout::validate(app);
     crate::presence::apply_open_request(app);
+    crate::views::assistant::tick(app);
     open_requested_overlay(app, &ctx);
     let page = effective_page(app);
     app.ui.sync_panel();
