@@ -110,7 +110,14 @@ impl Seen {
         if (self.height - height).abs() > 0.5 {
             *self = Seen { height, parts: Vec::new() };
         }
-        self.parts.push((from.max(0.0), to.min(height)));
+        let (from, to) = (from.max(0.0), to.min(height));
+        // A range with none of the text in it (below a short text in its box, under a tooltip
+        // over the rest) is nothing seen. Kept, it would stand apart from every other part for
+        // good, so that `all` never holds again, or carry the merge on over a part not seen.
+        if to <= from {
+            return;
+        }
+        self.parts.push((from, to));
         self.parts.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut merged: Vec<(f32, f32)> = Vec::new();
         for (a, b) in self.parts.drain(..) {
@@ -122,10 +129,11 @@ impl Seen {
         self.parts = merged;
     }
 
-    /// The part from `from` to `to` of a text this high was on screen.
+    /// The part from `from` to `to` of a text this high was on screen, or holds none of the text.
     fn has(&self, height: f32, from: f32, to: f32) -> bool {
-        (self.height - height).abs() <= 0.5
-            && self.parts.iter().any(|(a, b)| *a <= from.max(0.0) + 0.5 && *b >= to.min(height) - 0.5)
+        let (from, to) = (from.max(0.0), to.min(height));
+        to <= from
+            || (self.height - height).abs() <= 0.5 && self.parts.iter().any(|(a, b)| *a <= from + 0.5 && *b >= to - 0.5)
     }
 
     /// Every part of a text this high was on screen.
@@ -1378,7 +1386,7 @@ pub(crate) mod tests {
     }
 
     /// [허용]'s own tooltip is no layer over it: the pointer may rest on the button while it waits.
-    /// (Expanded, so that the text box is as high as the text.)
+    /// (A long text, expanded; a short one is the next test.)
     #[test]
     fn allow_works_with_the_pointer_resting_on_it() {
         let detail: String = (1..=10).map(|i| format!("{i}번째 줄: cargo test --workspace\n")).collect();
@@ -1395,6 +1403,65 @@ pub(crate) mod tests {
         tab.wait(2.0);
         assert!(!tooltip_layers(&tab).is_empty(), "the tooltip shows");
         assert!(tab.button("assistant:card:0:allow").unwrap().enabled);
+    }
+
+    /// A short text leaves the lower part of its collapsed box empty. [허용]'s tooltip over the
+    /// band of the text leaves only that empty part on screen, which holds none of the text: it
+    /// must not count as a part seen apart from the rest, which would keep [허용] off for good.
+    #[test]
+    fn allow_works_with_its_tooltip_over_a_short_text() {
+        let mut tab = Tab::new(vec![card(CardKind::SessionStop, CardStatus::Waiting, "‘빌드’ 세션의 실행을 멈춰요")]);
+        tab.frame();
+        let at = tab.button("assistant:card:0:allow").unwrap().rect.center();
+        tab.frame_with(vec![egui::Event::PointerMoved(at)]);
+        tab.wait(2.0);
+        // Over the box, in the band of the text's line (a layer takes out the whole band).
+        let summary = texts(&tab.frame()).into_iter().find(|(t, ..)| t.contains("‘빌드’")).unwrap().1;
+        let line = Rect::from_x_y_ranges(tab.areas().1.x_range(), summary.y_range());
+        let tips = tooltip_layers(&tab);
+        assert!(
+            tips.iter().any(|r| r.intersects(line) && r.top() <= line.top() && r.bottom() >= line.bottom()),
+            "the tooltip hides the text: {tips:?} {line:?}"
+        );
+        assert!(tab.button("assistant:card:0:allow").unwrap().enabled, "read before the tooltip came");
+
+        tab.frame_with(vec![egui::Event::PointerGone]);
+        tab.wait(3.0);
+        assert!(tooltip_layers(&tab).is_empty(), "the tooltip went");
+        assert!(tab.button("assistant:card:0:allow").unwrap().enabled, "and after it went");
+        tab.click("assistant:card:0:allow");
+        assert_eq!(tab.sent(), 1);
+    }
+
+    /// A range with no text in it (above the text, below its end, or empty) is no part of it seen:
+    /// it neither stands apart for good, so that the text never counts as read, nor bridges a part
+    /// not seen.
+    #[test]
+    fn a_range_without_text_counts_for_nothing() {
+        for outside in [(29.0, 68.0), (16.0, 16.0), (-20.0, -5.0), (-5.0, 0.0), (9.0, 4.0)] {
+            let mut seen = Seen::default();
+            seen.add(16.0, outside.0, outside.1);
+            assert!(!seen.all(16.0), "{outside:?} alone");
+            seen.add(16.0, 0.0, 16.0);
+            assert!(seen.all(16.0), "{outside:?} then the text");
+            let mut seen = Seen::default();
+            seen.add(16.0, 0.0, 16.0);
+            seen.add(16.0, outside.0, outside.1);
+            assert!(seen.all(16.0), "the text then {outside:?}");
+        }
+
+        let mut seen = Seen::default();
+        seen.add(16.0, 0.0, 7.0);
+        seen.add(16.0, 12.0, 16.0);
+        for i in 0..=10 {
+            let y = 7.0 + 0.5 * i as f32;
+            seen.add(16.0, y, y);
+            seen.add(16.0, y + 0.4, y);
+        }
+        assert!(!seen.all(16.0), "7 to 12 was never on screen");
+
+        assert!(Seen::default().has(16.0, 29.0, 68.0), "nothing of the text is there to see");
+        assert!(!Seen::default().has(16.0, 10.0, 68.0));
     }
 
     #[test]
