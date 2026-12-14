@@ -119,10 +119,10 @@ pub enum CtlCommand {
         #[command(subcommand)]
         cmd: SessionCommand,
     },
-    /// 다른 CLI에 일을 맡기고 끝나면 결과를 받아요 / Hand work to another CLI and get its result
+    /// 다른 CLI에 일을 맡기고 끝나면 결과를 받아요 (실행 한도를 넘으면 사람이 확인해요) / Hand work to another CLI and get its result (the person confirms past the run limit)
     #[command(after_help = CODES)]
     Delegate(DelegateArgs),
-    /// 세션에 내용을 보내요 / Send text to a session
+    /// 세션에 내용을 보내요 (비서가 시작했거나 일을 맡긴 Claude·Codex 세션이 아니면 사람이 확인해요) / Send text to a session (the person confirms unless it is a Claude or Codex session you started or delegated to)
     #[command(after_help = CODES)]
     Send {
         /// 세션 참조 / Session reference
@@ -205,7 +205,7 @@ pub enum ProjectCommand {
 
 #[derive(Subcommand, Debug, PartialEq)]
 pub enum WorktreeCommand {
-    /// 프로젝트에서 새 branch의 worktree를 만들어요 (사람이 확인해요) / Create a worktree on a new branch (the person confirms)
+    /// 프로젝트에서 새 branch의 worktree를 만들어요 / Create a worktree on a new branch
     #[command(after_help = CODES)]
     New {
         project: String,
@@ -222,7 +222,7 @@ pub enum WorktreeCommand {
 
 #[derive(Subcommand, Debug, PartialEq)]
 pub enum SessionCommand {
-    /// 사람이 쓸 세션을 시작해요 / Start a session for the person to work in
+    /// 사람이 쓸 세션을 시작해요 (실행 한도를 넘으면 사람이 확인해요) / Start a session for the person to work in (the person confirms past the run limit)
     #[command(after_help = CODES)]
     Start(StartArgs),
     /// 세션 이름을 바꿔요 / Rename a session
