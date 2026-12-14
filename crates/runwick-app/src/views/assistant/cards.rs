@@ -7,7 +7,8 @@
 //! - A waiting card shows its whole text, never shortened. [허용] works only once all of it was
 //!   on screen (the strip expanded and scrolled to its end where it does not fit), not under a
 //!   layer of the window drawn over the strip (a toast, a menu, a dialog), and only after the card
-//!   stood still on screen for a moment, so that a click meant for something else allows nothing.
+//!   stood still on screen, with no such layer over [허용], for a moment, so that a click meant for
+//!   something else allows nothing.
 //! - A card waits only in its own conversation's strip. While a conversation of this computer
 //!   asks and its strip is not in sight, the title bar's assistant button has a dot, the
 //!   conversation is marked in `이전 대화`, and the button (and ⌘J) shows it ([`unseen`]).
@@ -57,9 +58,11 @@ const FOOT: f32 = 26.0;
 /// Cards shown under the waiting ones while collapsed, and places of a list.
 const RECENT: usize = 3;
 const PLACES: usize = 3;
-/// How long a waiting card stands still before [허용] works.
+/// How long a waiting card stands still, with nothing over [허용], before [허용] works.
 const SETTLE: f64 = 0.6;
 const BUTTON_H: f32 = 22.0;
+/// The label of [허용], the first button from the right of a waiting card's head.
+const ALLOW: &str = "허용";
 
 /// What the strip remembers between frames.
 #[derive(Default)]
@@ -437,7 +440,14 @@ fn waiting_card(
     // frame without it (the tab closed or another in its place), it waits again.
     let still = st.still.entry(card.id).or_insert(Still { at: frame, since: now, frame: frame_nr });
     let moved = (still.at.min - frame.min).length() > 0.5 || (still.at.size() - frame.size()).length() > 0.5;
-    if moved || frame_nr > still.frame + 1 {
+    // Nothing over [허용] either. A layer over it (a toast, a menu) takes the clicks meant for that
+    // layer; the click that closes it, or the second of a double-click, must not land on [허용]
+    // as the layer goes. egui counts a layer from the frame it is drawn in to the end of the next
+    // one (one drawn after the strip, such as the toasts, only from the next), so every frame in
+    // which a layer covered [허용] is seen here in that frame or the one after.
+    let (allow_at, _) = place(ui, head.right(), head, ALLOW);
+    let covered = uncovered(ui.ctx(), ui.layer_id(), allow_at) != [(allow_at.top(), allow_at.bottom())];
+    if moved || covered || frame_nr > still.frame + 1 {
         still.since = now;
     }
     (still.at, still.frame) = (frame, frame_nr);
@@ -470,7 +480,7 @@ fn waiting_card(
         head,
         (card.id, "allow"),
         format!("assistant:card:{n}:allow"),
-        "허용",
+        ALLOW,
         true,
         allow,
         "이대로 하게 해요",
@@ -688,9 +698,7 @@ fn button(
     tip: &str,
     disabled_tip: &str,
 ) -> bool {
-    let galley = ui.painter().layout_no_wrap(label.to_string(), medium(11.5), c::TEXT);
-    let w = galley.size().x + 18.0;
-    let rect = Rect::from_min_size(Pos2::new(*right - w, area.center().y - BUTTON_H / 2.0), Vec2::new(w, BUTTON_H));
+    let (rect, galley) = place(ui, *right, area, label);
     *right = rect.left() - 6.0;
     let resp = ui.interact(
         rect,
@@ -714,6 +722,15 @@ fn button(
     let resp =
         if enabled || disabled_tip.is_empty() { resp.on_hover_text(tip) } else { resp.on_hover_text(disabled_tip) };
     enabled && resp.clicked()
+}
+
+/// Where [`button`] draws a button with `label` at the right end of `area`, left of `right`, and
+/// its label laid out.
+fn place(ui: &egui::Ui, right: f32, area: Rect, label: &str) -> (Rect, Arc<egui::Galley>) {
+    let galley = ui.painter().layout_no_wrap(label.to_string(), medium(11.5), c::TEXT);
+    let w = galley.size().x + 18.0;
+    let rect = Rect::from_min_size(Pos2::new(right - w, area.center().y - BUTTON_H / 2.0), Vec2::new(w, BUTTON_H));
+    (rect, galley)
 }
 
 /// `text` as the strip draws it.
@@ -1311,6 +1328,70 @@ pub(crate) mod tests {
         tab.frame();
         assert!(!tab.button("assistant:card:0:allow").unwrap().enabled, "the strip changed under the pointer");
         tab.wait(1.0);
+        assert!(tab.button("assistant:card:0:allow").unwrap().enabled);
+    }
+
+    /// The rects of the layers drawn as toasts (and tooltips) in the last frame.
+    fn tooltip_layers(tab: &Tab) -> Vec<Rect> {
+        tab.ctx.memory(|m| {
+            m.layer_ids()
+                .filter(|l| l.order == egui::Order::Tooltip && m.areas().is_visible(l))
+                .filter_map(|l| m.area_rect(l.id))
+                .collect()
+        })
+    }
+
+    /// A layer over [허용] takes the clicks meant for it: the click that closes a toast, the second
+    /// click of a double-click, a click as a toast expires. The assistant can raise toasts, so
+    /// once the layer goes [허용] waits again for the whole settle time.
+    #[test]
+    fn allow_waits_again_after_a_toast_over_it_goes() {
+        let mut tab = Tab::new(vec![card(CardKind::SessionStop, CardStatus::Waiting, "‘빌드’ 세션의 실행을 멈춰요")]);
+        tab.wait(1.0);
+        assert!(tab.button("assistant:card:0:allow").unwrap().enabled, "read and still: it can be allowed");
+        for i in 0..4 {
+            tab.app.toast_error(&format!("‘없는 곳 {i}’을 찾지 못했어요"));
+        }
+        tab.wait(1.0);
+        let allow = tab.button("assistant:card:0:allow").unwrap();
+        let toasts = tooltip_layers(&tab);
+        assert!(
+            toasts.iter().any(|r| r.intersects(allow.rect)),
+            "the toasts cover [허용]: {toasts:?} {:?}",
+            allow.rect
+        );
+        assert!(!allow.enabled, "under the toasts");
+
+        tab.app.toasts.clear();
+        tab.frame();
+        assert!(!tab.button("assistant:card:0:allow").unwrap().enabled, "the first frame without the toasts");
+        tab.click("assistant:card:0:allow");
+        assert_eq!(tab.sent(), 0, "a click right after the toasts went allows nothing");
+        tab.wait(0.2);
+        assert!(!tab.button("assistant:card:0:allow").unwrap().enabled, "it waits the whole settle time");
+        tab.wait(1.0);
+        assert!(tab.button("assistant:card:0:allow").unwrap().enabled, "and then it can be allowed");
+        tab.click("assistant:card:0:allow");
+        assert_eq!(tab.sent(), 1);
+    }
+
+    /// [허용]'s own tooltip is no layer over it: the pointer may rest on the button while it waits.
+    /// (Expanded, so that the text box is as high as the text.)
+    #[test]
+    fn allow_works_with_the_pointer_resting_on_it() {
+        let detail: String = (1..=10).map(|i| format!("{i}번째 줄: cargo test --workspace\n")).collect();
+        let ask = Card {
+            detail: Some(detail),
+            ..card(CardKind::Send, CardStatus::Waiting, "‘빌드’ 세션에 입력을 보내요")
+        };
+        let mut tab = Tab::new(vec![ask]);
+        tab.frame();
+        tab.click("assistant:card:0:expand");
+        tab.frame();
+        let at = tab.button("assistant:card:0:allow").unwrap().rect.center();
+        tab.frame_with(vec![egui::Event::PointerMoved(at)]);
+        tab.wait(2.0);
+        assert!(!tooltip_layers(&tab).is_empty(), "the tooltip shows");
         assert!(tab.button("assistant:card:0:allow").unwrap().enabled);
     }
 
