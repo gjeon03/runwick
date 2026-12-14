@@ -367,6 +367,13 @@ impl Hub {
             .insert(key, Entry { data: None, error: Some(error), in_flight: false, stale: false, topics: M::TOPICS });
     }
 
+    /// Tests: whether a cached query will be read again from the host.
+    #[cfg(test)]
+    pub(crate) fn is_stale<M: Method>(&self, host: HostKey, params: &M::Params) -> bool {
+        let key = QKey { host, method: M::NAME, params: serde_json::to_string(params).unwrap_or_default() };
+        self.entries.get(&key).is_some_and(|e| e.stale)
+    }
+
     pub fn new(ctx: egui::Context, exe: PathBuf) -> Self {
         let inbox = Arc::new(Mutex::new(Inbox { results: vec![], events: vec![], tasks: vec![] }));
         let mut hub = Hub { conns: HashMap::new(), entries: HashMap::new(), inbox, ctx };

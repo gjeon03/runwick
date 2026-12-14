@@ -10,6 +10,7 @@
 //! and `새 대화` start a conversation, and a conversation that is not running offers the
 //! terminal's own restart and resume controls.
 
+pub mod cards;
 pub mod focus;
 mod panel;
 pub mod show;
@@ -46,6 +47,8 @@ pub struct State {
     pub(crate) focus_report: focus::Reporter,
     /// A request to go somewhere that waits for the window's lists ([`show`]).
     pub(crate) show_waiting: Option<CardTarget>,
+    /// The card strip under the terminal ([`cards`]).
+    pub(crate) strip: cards::Strip,
 }
 
 impl Default for State {
@@ -60,6 +63,7 @@ impl Default for State {
             waiting: None,
             focus_report: focus::Reporter::default(),
             show_waiting: None,
+            strip: cards::Strip::default(),
         }
     }
 }

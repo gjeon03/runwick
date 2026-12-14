@@ -250,21 +250,28 @@ fn activity_pill(app: &mut App, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
     r.left() - 8.0
 }
 
-/// Opens and closes the assistant's tab of the right panel (also ⌘J).
+/// Opens and closes the assistant's tab of the right panel (also ⌘J). While the tab is not in
+/// sight, a dot says that a card waits for the person; it counts nothing else.
 fn assistant_button(app: &mut App, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
     let r = Rect::from_min_size(Pos2::new(right - 28.0, cy - 14.0), Vec2::splat(28.0));
     let open = app.ui.page == Page::Work && app.ui.right == Some(RightPanel::Assistant);
+    let waits = !open && crate::views::assistant::cards::waiting(app);
     let resp = ui.interact(r, ui.scope_id().with("assistant"), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, "비서"));
+    let name = if waits { "비서, 확인할 카드 있음" } else { "비서" };
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, name));
     let hovered = resp.hovered() || resp.has_focus();
     if hovered || open {
         ui.painter().rect_filled(r, CornerRadius::same(size::RADIUS), if open { c::CONTROL } else { c::ROW });
     }
     let fg = if hovered || open { c::TEXT_STRONG } else { c::TEXT_2 };
     ui.painter().text(r.center(), Align2::CENTER_CENTER, icons::BOT, icon_font(15.0), fg);
+    if waits {
+        ui.painter().circle_filled(Pos2::new(r.right() - 6.0, r.top() + 6.0), 3.5, c::EMBER);
+    }
     crate::theme::focus_ring(ui, &resp, CornerRadius::same(size::RADIUS));
     crate::terminal::verify::target("assistant:open", r);
-    if resp.on_hover_text("비서 (⌘J)").clicked() {
+    let tip = if waits { "비서 (⌘J) · 허용을 기다리는 카드가 있어요" } else { "비서 (⌘J)" };
+    if resp.on_hover_text(tip).clicked() {
         crate::views::assistant::toggle(app);
     }
     r.left() - 8.0
@@ -324,4 +331,66 @@ fn update_pill(app: &mut App, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
         app.ui.modal = Some(crate::state::Modal::Update);
     }
     r.left() - 8.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::views::assistant::cards::tests::card;
+    use crate::views::assistant::tests::{conversation, seed};
+    use runwick_core::api::assistant::{AssistantCards, CardKind, CardStatus};
+    use runwick_core::api::projects::ById;
+    use runwick_core::api::sessions::Tool;
+
+    /// Ember dots in the title bar, and its texts.
+    fn draw(ctx: &egui::Context, app: &mut App) -> (usize, Vec<String>) {
+        fn walk(shape: &egui::Shape, dots: &mut usize, texts: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Circle(c) if c.fill == c::EMBER => *dots += 1,
+                egui::Shape::Text(t) => texts.push(t.galley.text().to_string()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, dots, texts)),
+                _ => {}
+            }
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+            ..Default::default()
+        };
+        let page = app.ui.page;
+        let mut output = ctx.run_ui(input, |ui| show(app, ui, page));
+        output.textures_delta.clear();
+        let (mut dots, mut texts) = (0, Vec::new());
+        output.shapes.iter().for_each(|s| walk(&s.shape, &mut dots, &mut texts));
+        (dots, texts)
+    }
+
+    #[test]
+    fn the_titlebar_marks_a_waiting_card_while_the_tab_is_closed() {
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        app.ui.page = Page::Work;
+        let conv = conversation(Tool::Claude, 5, None);
+        seed(&mut app, vec![conv.clone()]);
+        let ask = card(CardKind::SessionStop, CardStatus::Waiting, "‘빌드’ 세션의 실행을 멈춰요");
+        let cards =
+            |app: &mut App, list| app.hub.seed::<AssistantCards>(HostKey::Local, &ById { id: conv.session.id }, list);
+        cards(&mut app, vec![ask.clone()]);
+
+        let (dots, texts) = draw(&ctx, &mut app);
+        assert_eq!(dots, 1, "the right panel is closed: the assistant button says a card waits");
+        assert!(!texts.iter().any(|t| t.starts_with("확인 ")), "the 확인 count does not grow for the assistant");
+        app.ui.right = Some(RightPanel::Activity);
+        assert_eq!(draw(&ctx, &mut app).0, 1, "another tab of the panel shows");
+        app.ui.page = Page::Settings;
+        assert_eq!(draw(&ctx, &mut app).0, 1, "the settings page shows");
+
+        crate::views::assistant::open(&mut app, None);
+        assert_eq!(draw(&ctx, &mut app).0, 0, "the tab itself shows the card");
+
+        app.ui.right = None;
+        for status in [CardStatus::Done, CardStatus::Denied, CardStatus::Expired] {
+            cards(&mut app, vec![runwick_core::api::assistant::Card { status, ..ask.clone() }]);
+            assert_eq!(draw(&ctx, &mut app).0, 0, "{status:?}: nothing waits");
+        }
+    }
 }

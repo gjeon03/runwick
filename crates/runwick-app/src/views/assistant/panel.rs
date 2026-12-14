@@ -46,7 +46,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let first = list
         .iter()
         .all(|c| c.session.origin_device.is_some() || shown.as_ref().is_some_and(|s| s.session.id == c.session.id));
-    // A new conversation gets the room under the head.
+    // A new conversation gets the room under the head (it has no cards yet).
     let room = Rect::from_min_max(Pos2::new(area.left(), area.top() + HEAD), area.max);
     st.grid = Some(crate::terminal::grid_for(ui.ctx(), card_area(room, 0.0).0.size()));
     if shown.is_none() {
@@ -89,8 +89,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         top = line.bottom();
     }
-    let (terminal, _cards) = card_area(Rect::from_min_max(Pos2::new(area.left(), top), area.max), 0.0);
+    let cards = super::cards::of(app, &conv);
+    let strip = super::cards::strip_height(&cards, super::cards::expanded(app));
+    let (terminal, strip) = card_area(Rect::from_min_max(Pos2::new(area.left(), top), area.max), strip);
     show_terminal(app, ui, terminal, conv.session.id);
+    if strip.height() > 0.0 {
+        super::cards::show(app, ui, strip, &cards);
+    }
 }
 
 /// Split the area under the head into the terminal and, below it, the card strip `strip` high
