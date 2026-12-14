@@ -26,6 +26,22 @@ pub struct State {
     archive: Option<sessions::ArchiveDialog>,
 }
 
+#[cfg(test)]
+impl State {
+    /// Tests: the workspace whose archived sessions are listed.
+    pub(crate) fn archived_list(&self) -> Option<WsKey> {
+        match self.archive {
+            Some(sessions::ArchiveDialog::List(ws)) => Some(ws),
+            _ => None,
+        }
+    }
+}
+
+/// Show the list of archived sessions of a workspace (restoring stays the person's choice).
+pub(super) fn show_archived_sessions(app: &mut App, ws: WsKey) {
+    app.shell.sidebar.archive = Some(sessions::ArchiveDialog::List(ws));
+}
+
 /// Something the person asked for in the sidebar, applied after drawing.
 pub enum Act {
     OpenWorker(crate::client::HostKey, uuid::Uuid),

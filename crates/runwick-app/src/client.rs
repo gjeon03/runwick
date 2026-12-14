@@ -359,6 +359,14 @@ impl Hub {
         self.entries.insert(key, Entry { data, error: None, in_flight: false, stale: false, topics: M::TOPICS });
     }
 
+    /// Tests: answer a query with an error, as if the host had refused it.
+    #[cfg(test)]
+    pub(crate) fn seed_error<M: Method>(&mut self, host: HostKey, params: &M::Params, error: RpcError) {
+        let key = QKey { host, method: M::NAME, params: serde_json::to_string(params).unwrap_or_default() };
+        self.entries
+            .insert(key, Entry { data: None, error: Some(error), in_flight: false, stale: false, topics: M::TOPICS });
+    }
+
     pub fn new(ctx: egui::Context, exe: PathBuf) -> Self {
         let inbox = Arc::new(Mutex::new(Inbox { results: vec![], events: vec![], tasks: vec![] }));
         let mut hub = Hub { conns: HashMap::new(), entries: HashMap::new(), inbox, ctx };

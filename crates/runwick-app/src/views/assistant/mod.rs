@@ -10,14 +10,16 @@
 //! and `새 대화` start a conversation, and a conversation that is not running offers the
 //! terminal's own restart and resume controls.
 
+pub mod focus;
 mod panel;
+pub mod show;
 
 pub use panel::{card_area, show};
 
 use crate::App;
 use crate::client::{HostKey, Query};
 use crate::state::{Page, RightPanel, WsKey};
-use runwick_core::api::assistant::{AssistantGet, AssistantStart, AssistantState, StartAssistant};
+use runwick_core::api::assistant::{AssistantGet, CardTarget, AssistantStart, AssistantState, StartAssistant};
 use runwick_core::api::projects::{ProjectId, ProjectKind};
 use runwick_core::api::sessions::{SessionId, SessionInfo, Tool};
 
@@ -40,6 +42,10 @@ pub struct State {
     grid: Option<(u16, u16)>,
     /// An open that waits until it is known whether its session is the assistant.
     pub(crate) waiting: Option<Waiting>,
+    /// What this window last told the host it looks at ([`focus`]).
+    pub(crate) focus_report: focus::Reporter,
+    /// A request to go somewhere that waits for the window's lists ([`show`]).
+    pub(crate) show_waiting: Option<CardTarget>,
 }
 
 impl Default for State {
@@ -52,6 +58,8 @@ impl Default for State {
             focus: false,
             grid: None,
             waiting: None,
+            focus_report: focus::Reporter::default(),
+            show_waiting: None,
         }
     }
 }
@@ -114,6 +122,17 @@ pub fn tick(app: &mut App) {
         }
         Some(Waiting::HandedOff { host, from, info }) => crate::shell::actions::handed_off(app, host, from, *info),
         None => {}
+    }
+    show::tick(app);
+    focus::report(app);
+}
+
+/// Host events: a request to show a place, and a (re)connection after which the host may not
+/// know what this window looks at.
+pub fn on_event(app: &mut App, host: HostKey, topic: &str, data: &serde_json::Value) {
+    show::on_event(app, host, topic, data);
+    if host == HostKey::Local && topic == crate::client::EVENT_CONN_READY {
+        app.feat.assistant.focus_report.forget();
     }
 }
 

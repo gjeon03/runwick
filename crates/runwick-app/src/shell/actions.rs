@@ -128,6 +128,11 @@ pub fn open_session(app: &mut App, project: ProjectId, ws: WsKey, session: Sessi
     }
 }
 
+/// Show the archived sessions of a workspace. Nothing is restored: that stays the person's choice.
+pub fn show_archived_sessions(app: &mut App, ws: WsKey) {
+    super::sidebar::show_archived_sessions(app, ws);
+}
+
 /// Open a document-like tab (timeline, history) in the selected workspace.
 pub fn open_center_tab(app: &mut App, kind: TabKind) {
     match app.ui.selected_ws {
