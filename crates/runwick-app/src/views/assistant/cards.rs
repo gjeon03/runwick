@@ -779,8 +779,10 @@ fn one_line(
 
 /// The parts of `rect` (drawn on the window's layer `ours`), as ranges of y from top to bottom,
 /// that no layer above `ours` covered in the last frame: toasts, menus, dialogs, tooltips, a
-/// floating panel. A layer that covers any part of a line hides the whole line. A layer is known
-/// here by its area; one drawn without an [`egui::Area`] must register its rect
+/// floating panel. A layer over any part of `rect` takes out the whole band of y it spans, across
+/// the full width of `rect`. The bands are pixels, not lines of text: a line partly under a layer
+/// keeps the part outside that band, and its covered part may be counted in another frame. A
+/// layer is known here by its area; one drawn without an [`egui::Area`] must register its rect
 /// (`Areas::set_state`) to count.
 fn uncovered(ctx: &egui::Context, ours: LayerId, rect: Rect) -> Vec<(f32, f32)> {
     let covers: Vec<Rect> = ctx.memory(|m| {
