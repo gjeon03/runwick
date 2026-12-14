@@ -2,7 +2,7 @@
 //! conversation's terminal, and under it the strip for the assistant's cards ([`card_area`]).
 //! Without a conversation of this computer, the tab offers to start one.
 
-use super::{inherit_from, pick};
+use super::{CHOICES, inherit_from, pick};
 use crate::App;
 use crate::client::HostKey;
 use crate::icons;
@@ -14,8 +14,6 @@ use runwick_core::api::sessions::{SessionId, SessionInfo, Tool};
 
 const HEAD: f32 = 40.0;
 const NOTE_LINE: f32 = 28.0;
-/// The CLIs the assistant can run, in the order they are offered.
-const CHOICES: [Tool; 2] = [Tool::Claude, Tool::Codex];
 const CODEX_NOTE: &str = "Codex는 Runwick에 연결할 때 권한 상승 승인이 필요해요. Codex 설정이 자동으로 거절하면 비서 명령이 동작하지 않아요.";
 const FIRST_RUN: &str = "처음 한 번 Claude Code가 이 폴더를 믿는지 물을 수 있어요.";
 const TAKE_OVER: &str = "지금 대화가 맡긴 일은 새 대화가 이어받아요. 지금 대화는 그대로 남아요.";
@@ -151,6 +149,7 @@ fn head(app: &mut App, ui: &mut egui::Ui, rect: Rect, list: &[SessionInfo], show
             verify::target("assistant:new", new.rect);
             if new.on_hover_text("CLI를 골라 새 대화를 시작해요").clicked() {
                 app.feat.assistant.picking = !app.feat.assistant.picking;
+                super::forget_choice(app);
             }
         }
         let others_ask = asking.iter().any(|id| shown.is_none_or(|s| s.session.id != *id));
@@ -273,6 +272,7 @@ fn picker(app: &mut App, ui: &mut egui::Ui, first: bool, inherit: bool) {
             start_button(app, ui, "새 대화 시작");
             if theme::secondary_button(ui, "취소").clicked() {
                 app.feat.assistant.picking = false;
+                super::forget_choice(app);
             }
         });
         tool_note(app, ui, first);
@@ -283,12 +283,13 @@ fn picker(app: &mut App, ui: &mut egui::Ui, first: bool, inherit: bool) {
 }
 
 fn choose_tool(app: &mut App, ui: &mut egui::Ui) {
-    let selected = CHOICES.iter().position(|t| *t == app.feat.assistant.tool).unwrap_or(0);
+    let current = super::tool(app);
+    let selected = CHOICES.iter().position(|t| *t == current).unwrap_or(0);
     let items = CHOICES.map(|t| Seg::text(t.label()));
     if let Some(i) = theme::segmented(ui, &items, selected, 26.0)
         && app.feat.assistant.starting.is_none()
     {
-        app.feat.assistant.tool = CHOICES[i];
+        super::choose(app, CHOICES[i]);
     }
 }
 
@@ -298,15 +299,15 @@ fn start_button(app: &mut App, ui: &mut egui::Ui, label: &str) {
     let resp = ui.add_enabled_ui(!starting, |ui| theme::primary_button(ui, text)).inner;
     verify::target("assistant:start", resp.rect);
     if resp.clicked() {
-        let tool = app.feat.assistant.tool;
+        let tool = super::tool(app);
         super::start(app, tool);
     }
 }
 
 /// Under the start button: Codex's permission constraint, or the folder question a first
 /// Claude Code conversation may ask.
-fn tool_note(app: &App, ui: &mut egui::Ui, first: bool) {
-    let (glyph, text, color) = match app.feat.assistant.tool {
+fn tool_note(app: &mut App, ui: &mut egui::Ui, first: bool) {
+    let (glyph, text, color) = match super::tool(app) {
         Tool::Codex => (icons::TRIANGLE_ALERT, CODEX_NOTE, c::TEXT_2),
         Tool::Claude if first => (icons::INFO, FIRST_RUN, c::TEXT_3),
         _ => return,
@@ -380,7 +381,7 @@ mod tests {
         frame(&ctx, &mut app, vec![egui::Event::PointerMoved(codex), press(true)]);
         frame(&ctx, &mut app, vec![press(false)]);
         let output = frame(&ctx, &mut app, Vec::new());
-        assert_eq!(app.feat.assistant.tool, Tool::Codex);
+        assert_eq!(crate::views::assistant::tool(&mut app), Tool::Codex);
         let start = find(&output, "비서 시작").expect("the start button stays");
         let note = find(&output, CODEX_NOTE).expect("choosing Codex explains its permission constraint");
         assert!(note.top() >= start.bottom(), "the note is under the button");

@@ -20,6 +20,7 @@ pub use panel::{card_area, show};
 use crate::App;
 use crate::client::{HostKey, Query};
 use crate::state::{Page, RightPanel, WsKey};
+use runwick_core::api::host::{KvGet, KvKey};
 use runwick_core::api::assistant::{AssistantGet, CardTarget, AssistantStart, AssistantState, StartAssistant};
 use runwick_core::api::projects::{ProjectId, ProjectKind};
 use runwick_core::api::sessions::{SessionId, SessionInfo, Tool};
@@ -28,9 +29,10 @@ use runwick_core::api::sessions::{SessionId, SessionInfo, Tool};
 /// about the default assistant width.
 const FALLBACK_GRID: (u16, u16) = (70, 30);
 
+#[derive(Default)]
 pub struct State {
-    /// The CLI that `비서 시작` and `새 대화` start (Claude Code unless the person picks Codex).
-    pub tool: Tool,
+    /// The CLI picked for the next start; `None` follows the setting ([`tool`]).
+    chosen: Option<Tool>,
     /// A start is in flight, with this CLI.
     pub starting: Option<Tool>,
     /// The `새 대화` choice is open under the head.
@@ -51,21 +53,40 @@ pub struct State {
     pub(crate) strip: cards::Strip,
 }
 
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            tool: Tool::Claude,
-            starting: None,
-            picking: false,
-            fresh: None,
-            focus: false,
-            grid: None,
-            waiting: None,
-            focus_report: focus::Reporter::default(),
-            show_waiting: None,
-            strip: cards::Strip::default(),
-        }
+/// Host key/value setting (`kv.get`/`kv.put`): the CLI a new assistant conversation starts with.
+pub const TOOL_KEY: &str = "assistant.tool";
+
+/// The CLIs the assistant can run, in the order they are offered.
+pub const CHOICES: [Tool; 2] = [Tool::Claude, Tool::Codex];
+
+/// The saved default CLI; anything unknown or missing is Claude Code.
+pub fn default_tool(value: Option<&serde_json::Value>) -> Tool {
+    CHOICES.into_iter().find(|t| value == Some(&tool_value(*t))).unwrap_or(Tool::Claude)
+}
+
+/// How the setting stores a CLI.
+pub fn tool_value(tool: Tool) -> serde_json::Value {
+    serde_json::to_value(tool).unwrap_or_default()
+}
+
+/// The CLI `비서 시작` and `새 대화` offer first: this start's pick, else the setting.
+pub fn tool(app: &mut App) -> Tool {
+    if let Some(tool) = app.feat.assistant.chosen {
+        return tool;
     }
+    let key = KvKey { key: TOOL_KEY.into() };
+    let saved = app.hub.query::<KvGet>(HostKey::Local, &key).data;
+    default_tool(saved.as_deref().and_then(Option::as_ref))
+}
+
+/// Pick the CLI for the next start only; the setting stays.
+pub fn choose(app: &mut App, tool: Tool) {
+    app.feat.assistant.chosen = Some(tool);
+}
+
+/// The start is done or given up: the next one begins from the setting again.
+pub fn forget_choice(app: &mut App) {
+    app.feat.assistant.chosen = None;
 }
 
 /// What waits for `assistant.get` ([`tick`] carries it out once it is known).
@@ -184,6 +205,7 @@ pub fn start(app: &mut App, tool: Tool) {
         match res {
             Ok(info) => {
                 app.feat.assistant.picking = false;
+                forget_choice(app);
                 show_started(app, info);
             }
             Err(e) => app.toast_error(&format!("비서를 시작하지 못했어요: {}", e.message)),

@@ -10,6 +10,8 @@ use crate::client::HostKey;
 use crate::theme::{self, c, font, medium, mono, semibold, ty};
 use egui::{CornerRadius, RichText, Sense, Stroke, Vec2};
 use runwick_core::api::prefs::*;
+use runwick_core::api::projects::{Workspace, WorkspaceId};
+use runwick_core::api::sessions::Tool;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 #[derive(Default)]
@@ -22,6 +24,8 @@ pub struct State {
     editor_error: Option<String>,
     /// Menu bar choice shown while its save is on its way.
     menubar_draft: Option<bool>,
+    /// Default assistant CLI shown while its save is on its way.
+    assistant_tool_draft: Option<Tool>,
 }
 
 static TERMINAL_FONT: AtomicU32 = AtomicU32::new(0);
@@ -177,6 +181,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             menubar_row(app, ui);
         }
     });
+    group(ui, "비서", |ui| {
+        assistant_tool_row(app, ui);
+        divider(ui);
+        guide_row(app, ui);
+    });
     if p != saved {
         save(app, &ctx, p);
     }
@@ -215,6 +224,87 @@ fn menubar_row(app: &mut App, ui: &mut egui::Ui) {
             app.feat.settings.general.menubar_draft = None;
             if let Err(e) = res {
                 app.toast_error(&format!("설정을 저장하지 못했어요: {}", e.message));
+            }
+        });
+    }
+}
+
+/// `기본 CLI`: the CLI a new assistant conversation offers first (host kv, missing = Claude Code).
+/// Only the first choice: picking the other one for a conversation does not change it, and a
+/// conversation that already runs keeps its CLI.
+fn assistant_tool_row(app: &mut App, ui: &mut egui::Ui) {
+    use crate::views::assistant::{CHOICES, TOOL_KEY, default_tool, tool_value};
+    use runwick_core::api::host::{KvGet, KvKey, KvPut, KvSet};
+    let q = app.hub.query::<KvGet>(HostKey::Local, &KvKey { key: TOOL_KEY.into() });
+    let saved = q.data.as_deref().map(|v| default_tool(v.as_ref()));
+    let shown = app.feat.settings.general.assistant_tool_draft.or(saved);
+    let mut picked = None;
+    row(ui, "기본 CLI", "비서를 시작하거나 새 대화를 열 때 처음 선택돼 있는 CLI예요. 이미 진행 중인 대화는 바뀌지 않아요.", |ui| {
+        match shown {
+            Some(current) => {
+                let items = CHOICES.map(|t| theme::Seg::text(t.label()));
+                let sel = CHOICES.iter().position(|t| *t == current).unwrap_or(0);
+                let w: f32 = CHOICES
+                    .iter()
+                    .map(|t| crate::shell::widgets::text_width(ui, t.label(), font(ty::SMALL)) + 18.0)
+                    .sum::<f32>()
+                    + 4.0;
+                let clicked = ui
+                    .allocate_ui_with_layout(Vec2::new(w, 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        theme::segmented(ui, &items, sel, 26.0)
+                    })
+                    .inner;
+                picked = clicked.map(|i| CHOICES[i]).filter(|t| *t != current);
+            }
+            None => {
+                let text = if q.error.is_some() { "확인 불가" } else { "확인하는 중…" };
+                ui.label(RichText::new(text).font(font(12.0)).color(c::TEXT_3));
+            }
+        }
+    });
+    if let Some(tool) = picked {
+        app.feat.settings.general.assistant_tool_draft = Some(tool);
+        let p = KvSet { key: TOOL_KEY.into(), value: tool_value(tool) };
+        app.hub.call::<KvPut>(HostKey::Local, p, |app, res| {
+            app.feat.settings.general.assistant_tool_draft = None;
+            if let Err(e) = res {
+                app.toast_error(&format!("설정을 저장하지 못했어요: {}", e.message));
+            }
+        });
+    }
+}
+
+/// The only file in the assistant's folder that is the person's (the others are the host's).
+const GUIDE_FILE: &str = "AGENTS.md";
+const NO_GUIDE: &str = "비서를 한 번 시작하면 만들어져요";
+
+/// The workspace whose folder holds the person's guide: the assistant's workspace as `assistant.get`
+/// names it, when it is listed and `AGENTS.md` is still there.
+fn guide_target(assistant_workspace: Option<WorkspaceId>, list: &[Workspace]) -> Option<WorkspaceId> {
+    let id = assistant_workspace?;
+    let ws = list.iter().find(|w| w.id == id)?;
+    std::path::Path::new(&ws.path).join(GUIDE_FILE).is_file().then_some(id)
+}
+
+/// `내 안내서 열기`: opens `AGENTS.md` of the assistant's folder like the files tab's external editor.
+fn guide_row(app: &mut App, ui: &mut egui::Ui) {
+    use runwick_core::api::files::{FilesOpenExternal, OpenExternal, OpenWith};
+    let workspace = crate::views::assistant::conversations(app).data.and_then(|s| s.workspace_id);
+    let list = crate::shell::data::workspaces(app).data;
+    let target = list.as_deref().and_then(|list| guide_target(workspace, list));
+    let mut open = false;
+    row(ui, "내 안내서 열기", "비서에게 알려 주고 싶은 내 규칙과 메모를 적는 파일이에요. 다음 대화부터 반영돼요.", |ui| {
+        let b = ui.add_enabled_ui(target.is_some(), |ui| theme::secondary_button(ui, "열기")).inner;
+        open = b.clicked();
+    });
+    if target.is_none() {
+        ui.label(RichText::new(NO_GUIDE).font(font(12.0)).color(c::TEXT_3));
+    }
+    if let (true, Some(workspace_id)) = (open, target) {
+        let p = OpenExternal { workspace_id, path: GUIDE_FILE.into(), with: OpenWith::Editor };
+        app.hub.call::<FilesOpenExternal>(HostKey::Local, p, |app, res| {
+            if let Err(e) = res {
+                app.toast_error(&e.message);
             }
         });
     }
@@ -391,4 +481,74 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool, name: &str) -> bool {
     let label = if *on { "켜짐" } else { "꺼짐" };
     ui.label(RichText::new(label).font(font(12.0)).color(c::TEXT_3));
     resp.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::views::assistant;
+    use runwick_core::api::host::{KvGet, KvKey};
+    use runwick_core::api::projects::Workspace;
+    use runwick_core::api::sessions::Tool;
+
+    fn seed_setting(app: &mut App, value: Option<serde_json::Value>) {
+        let key = KvKey { key: assistant::TOOL_KEY.into() };
+        app.hub.seed::<KvGet>(HostKey::Local, &key, value);
+    }
+
+    fn workspace(id: uuid::Uuid, path: &str) -> Workspace {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "project_id": uuid::Uuid::new_v4(), "name": "default", "path": path,
+            "kind": "default", "archived": false, "created_at": runwick_core::now(),
+            "last_used_at": null, "path_exists": true
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_default_cli_is_used_for_a_new_conversation() {
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        seed_setting(&mut app, None);
+        assert_eq!(assistant::tool(&mut app), Tool::Claude, "nothing saved means Claude Code");
+        for odd in [serde_json::json!("shell"), serde_json::json!(3), serde_json::json!(["codex"]), serde_json::json!("")] {
+            seed_setting(&mut app, Some(odd));
+            assert_eq!(assistant::tool(&mut app), Tool::Claude, "an unknown value is harmless");
+        }
+        seed_setting(&mut app, Some(assistant::tool_value(Tool::Codex)));
+        assert_eq!(assistant::tool(&mut app), Tool::Codex, "the saved CLI is the first choice");
+
+        // Choosing the other CLI for one conversation leaves the setting alone.
+        assistant::choose(&mut app, Tool::Claude);
+        assert_eq!(assistant::tool(&mut app), Tool::Claude);
+        let key = KvKey { key: assistant::TOOL_KEY.into() };
+        let saved = app.hub.query::<KvGet>(HostKey::Local, &key).data;
+        assert_eq!(saved.as_deref(), Some(&Some(serde_json::json!("codex"))), "the setting did not change");
+
+        // A later change of the setting does not override the pick being made...
+        seed_setting(&mut app, Some(assistant::tool_value(Tool::Claude)));
+        assistant::choose(&mut app, Tool::Codex);
+        seed_setting(&mut app, None);
+        assert_eq!(assistant::tool(&mut app), Tool::Codex);
+        // ...and once the conversation is started, the next one begins from the setting again.
+        assistant::forget_choice(&mut app);
+        assert_eq!(assistant::tool(&mut app), Tool::Claude);
+    }
+
+    #[test]
+    fn the_guide_button_is_off_until_the_assistant_has_a_guide() {
+        let dir = std::env::temp_dir().join(format!("runwick-guide-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = uuid::Uuid::new_v4();
+        let list = vec![workspace(id, dir.to_str().unwrap()), workspace(uuid::Uuid::new_v4(), "/nowhere")];
+        assert_eq!(guide_target(None, &list), None, "the assistant never started");
+        assert_eq!(guide_target(Some(uuid::Uuid::new_v4()), &list), None, "the workspace is unknown");
+        assert_eq!(guide_target(Some(id), &list), None, "the person deleted AGENTS.md");
+        std::fs::write(dir.join("CLAUDE.md"), "@AGENTS.md\n").unwrap();
+        assert_eq!(guide_target(Some(id), &list), None, "only AGENTS.md is the person's file");
+        std::fs::write(dir.join("AGENTS.md"), "my rules\n").unwrap();
+        assert_eq!(guide_target(Some(id), &list), Some(id));
+        assert_eq!(GUIDE_FILE, "AGENTS.md");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
