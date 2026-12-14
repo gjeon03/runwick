@@ -446,7 +446,7 @@ fn dispatch(cmd: CtlCommand) -> Result<i32, Fail> {
                 "기다리기 / wait: runwick ctl wait {} · 결과 / result: runwick result {}",
                 session.place.reference, r.receipt
             );
-            Ok(if r.status == runwick_core::api::collab::ReqStatus::Failed { exit::NOT_ANSWERED } else { exit::OK })
+            Ok(delegated(r.status))
         }
         CtlCommand::Send { target, text } => {
             let r = c.call::<CtlSend>(SendText { target, text })?;
@@ -537,6 +537,14 @@ fn dispatch(cmd: CtlCommand) -> Result<i32, Fail> {
         }
         CtlCommand::Note { cmd } => note(&mut c, cmd),
     }
+}
+
+/// How `ctl delegate` ends for the state its work is in once handed over. Work that already
+/// failed (its worker could not start, for one) is an error: `NOT_ANSWERED` says the person
+/// declined or did not answer, and the assistant does not try again another way after that.
+/// `runwick delegate` of other sessions keeps 6 for it.
+fn delegated(status: runwick_core::api::collab::ReqStatus) -> i32 {
+    if status == runwick_core::api::collab::ReqStatus::Failed { exit::ERROR } else { exit::OK }
 }
 
 /// Replace every `-` text of a command with what standard input holds.
@@ -910,6 +918,25 @@ mod tests {
         let code = agent::finish(Err(agent::Fail::from(RpcError::new(codes::DECLINED, "거절했어요"))), &mut err);
         assert_eq!(code, exit::NOT_ANSWERED);
         assert_eq!(String::from_utf8(err).unwrap(), "runwick: 거절했어요\n");
+    }
+
+    /// 6 says the person declined or did not answer, and the assistant does not try again another
+    /// way then. Work that failed to start is a failure, not their refusal.
+    #[test]
+    fn a_failed_delegation_ends_with_the_error_code() {
+        use runwick_core::api::collab::ReqStatus;
+        assert_eq!(delegated(ReqStatus::Failed), exit::ERROR);
+        for status in [
+            ReqStatus::Queued,
+            ReqStatus::Delivered,
+            ReqStatus::Running,
+            ReqStatus::NeedsInput,
+            ReqStatus::Done,
+            ReqStatus::Cancelled,
+            ReqStatus::Uncertain,
+        ] {
+            assert_eq!(delegated(status), exit::OK, "{status:?}");
+        }
     }
 
     /// The `runwick ctl …` that the host's texts name, so that none is a dead end for the assistant.
