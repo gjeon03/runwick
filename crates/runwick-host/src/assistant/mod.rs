@@ -186,6 +186,15 @@ fn person(ctx: &Ctx) -> Result<(), RpcError> {
     Err(RpcError::new(codes::DENIED, "Runwick 창에서만 할 수 있어요 / only from a Runwick window"))
 }
 
+/// The run of `session` ended: what was sent belongs to that run, and what it asked the person
+/// waits for nobody now ([`cards::run_ended`]).
+pub(crate) fn run_ended(host: &Host, session: SessionId) {
+    host.assistant.forget_sent(session);
+    if let Err(e) = cards::run_ended(host, session) {
+        tracing::warn!(%session, "assistant: cannot end the cards of an ended run: {}", e.message);
+    }
+}
+
 /// Called once, before the host accepts connections.
 pub fn boot(host: &Host) {
     match cards::settle_at_start(&host.store) {

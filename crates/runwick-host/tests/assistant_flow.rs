@@ -822,6 +822,87 @@ async fn the_assistant_cannot_answer_its_own_card() {
     assert_eq!(card(&t, me, asked.id).await.status, CardStatus::Done);
 }
 
+/// A command of `me` that asks the person; its action waits for `go` and then says whether it ran.
+fn ask_with(
+    t: &T,
+    me: SessionId,
+    what: &str,
+    go: tokio::sync::oneshot::Receiver<()>,
+) -> tokio::task::JoinHandle<Result<&'static str, RpcError>> {
+    let (host, what) = (t.host.clone(), what.to_string());
+    tokio::spawn(async move {
+        let run = async move {
+            let _ = go.await;
+            Ok("ran".into())
+        };
+        cards::confirmed(&host, me, CardKind::SessionStop, what, None, CardTarget::default(), run).await
+    })
+}
+
+/// The newest card of `me` that waits for the person, once there is one.
+async fn waiting_card(t: &T, me: SessionId) -> Card {
+    for _ in 0..200 {
+        if let Some(card) = cards_of(t, me).await.into_iter().find(|c| c.status == CardStatus::Waiting) {
+            return card;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no card waited");
+}
+
+/// When the run of the asking conversation ends, what it asks waits for nobody: its waiting
+/// cards end as unanswered ones do, the command behind each gets the usual answer, and nothing is
+/// done. A card already answered, and the cards of other conversations, stay as they are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_end_of_a_conversations_run_ends_what_it_asks() {
+    let t = T::new();
+    let me = assistant(&t).await;
+    // Allowed, and its action still runs as the conversation ends.
+    let (release, go) = tokio::sync::oneshot::channel();
+    let running = ask_with(&t, me, "멈추기 · 허용한 것", go);
+    let allowed = answer_with(&t, me, true, |_| {}).await;
+    assert_eq!(allowed.status, CardStatus::Running);
+    // Declined.
+    let (_never, go) = tokio::sync::oneshot::channel();
+    let declined = ask_with(&t, me, "멈추기 · 거절한 것", go);
+    let refused = answer_with(&t, me, false, |_| {}).await;
+    assert_eq!(declined.await.unwrap().unwrap_err().code, codes::DECLINED);
+    // Still waiting, here and in another conversation.
+    let (go_now, go) = tokio::sync::oneshot::channel();
+    go_now.send(()).unwrap();
+    let waiting = ask_with(&t, me, "멈추기 · 기다리는 것", go);
+    let asked = waiting_card(&t, me).await;
+    let other = uuid::Uuid::now_v7();
+    let (other_go, go) = tokio::sync::oneshot::channel();
+    let elsewhere = ask_with(&t, other, "멈추기 · 다른 대화", go);
+    let other_card = waiting_card(&t, other).await;
+
+    end(&t, me).await;
+    let out = tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .expect("the command stops waiting when its conversation's run ends")
+        .unwrap();
+    let e = out.expect_err("nothing was done");
+    assert_eq!(e.code, codes::DECLINED, "{}", e.message);
+    let expired = card(&t, me, asked.id).await;
+    assert_eq!((expired.status, expired.decided_at), (CardStatus::Expired, None));
+    let late = t.call::<AssistantDecide>(Decide { card_id: asked.id, allow: true }).await.unwrap_err();
+    assert_eq!(late.code, codes::CONFLICT, "too late to allow");
+    assert_eq!(card(&t, me, asked.id).await.status, CardStatus::Expired);
+
+    assert_eq!(card(&t, me, refused.id).await.status, CardStatus::Denied, "a declined card stays declined");
+    assert_eq!(card(&t, me, allowed.id).await.status, CardStatus::Running, "an allowed action goes on");
+    release.send(()).unwrap();
+    assert_eq!(running.await.unwrap().unwrap(), "ran");
+    assert_eq!(card(&t, me, allowed.id).await.status, CardStatus::Done);
+
+    assert_eq!(card(&t, other, other_card.id).await.status, CardStatus::Waiting, "another conversation still asks");
+    assert!(!elsewhere.is_finished());
+    other_go.send(()).unwrap();
+    t.call::<AssistantDecide>(Decide { card_id: other_card.id, allow: true }).await.unwrap();
+    assert_eq!(elsewhere.await.unwrap().unwrap(), "ran");
+}
+
 fn running(t: &T, id: SessionId) -> bool {
     t.host.sessions.running_ids().contains(&id)
 }

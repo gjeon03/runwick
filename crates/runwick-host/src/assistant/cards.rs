@@ -289,6 +289,37 @@ fn end_later(host: Arc<Host>, id: Uuid, end: End) {
     });
 }
 
+/// The run of conversation `me` ended: what it asked the person waits for nobody now. Each of its
+/// waiting cards ends as it does when the wait runs out ([`end_wait`]), and the command behind it,
+/// if there still is one, stops waiting, finds its card expired and answers as at the end of
+/// [`CONFIRM_WAIT`]: nothing is done. A card already answered is left as it is.
+pub(crate) fn run_ended(host: &Host, me: SessionId) -> Result<(), RpcError> {
+    let waiting: Vec<Uuid> = host
+        .store
+        .with(|c| {
+            c.prepare("SELECT id FROM assistant_cards WHERE assistant_id = ?1 AND status = ?2")?
+                .query_map(params![me, name(CardStatus::Waiting)], |r| r.get(0))?
+                .collect()
+        })
+        .map_err(db_err)?;
+    if waiting.is_empty() {
+        return Ok(());
+    }
+    let mut stored = Ok(());
+    for id in waiting {
+        // Stored before the command hears of it: from now on no answer moves the card on. A
+        // command that is told although this failed tries to end the wait itself.
+        if let Err(e) = end_wait(&host.store, id) {
+            stored = Err(e);
+        }
+        if let Some(command) = host.assistant.cards.waiting().remove(&id) {
+            let _ = command.send(());
+        }
+    }
+    changed(host);
+    stored
+}
+
 /// The person's answer (windows only). It counts once, and only while the command still waits.
 pub fn decide(host: &Host, p: Decide) -> Result<Card, RpcError> {
     let pending = &host.assistant.cards;
