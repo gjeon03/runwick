@@ -156,9 +156,13 @@ pub fn open(app: &mut App, session: Option<SessionId>) {
     app.feat.assistant.focus = true;
 }
 
-/// `⌘J`, the top bar button and the palette: close the tab when it shows, open it otherwise.
+/// `⌘J`, the top bar button and the palette: show a conversation that waits for an answer out
+/// of sight ([`cards::unseen`]); otherwise close the tab when it shows, open it otherwise.
 pub fn toggle(app: &mut App) {
-    if app.ui.page == Page::Work && app.ui.right == Some(RightPanel::Assistant) {
+    if let Some(asks) = cards::unseen(app) {
+        let shown = shown(app).map(|s| s.session.id);
+        open(app, (Some(asks) != shown).then_some(asks));
+    } else if app.ui.page == Page::Work && app.ui.right == Some(RightPanel::Assistant) {
         crate::shell::actions::toggle_right(app, RightPanel::Assistant);
     } else {
         open(app, None);

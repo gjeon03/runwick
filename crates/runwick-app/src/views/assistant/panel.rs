@@ -125,6 +125,7 @@ fn show_terminal(app: &mut App, ui: &mut egui::Ui, rect: Rect, session: SessionI
 }
 
 fn head(app: &mut App, ui: &mut egui::Ui, rect: Rect, list: &[SessionInfo], shown: Option<&SessionInfo>) {
+    let asking = super::cards::asking(app);
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c::LINE));
     let cy = rect.center().y;
     if let Some(s) = shown {
@@ -152,13 +153,14 @@ fn head(app: &mut App, ui: &mut egui::Ui, rect: Rect, list: &[SessionInfo], show
                 app.feat.assistant.picking = !app.feat.assistant.picking;
             }
         }
-        let history = menu_pill(ui, "이전 대화", !list.is_empty());
+        let others_ask = asking.iter().any(|id| shown.is_none_or(|s| s.session.id != *id));
+        let history = menu_pill(ui, "이전 대화", !list.is_empty(), others_ask);
         verify::target("assistant:history", history.rect);
         let mut picked = None;
         egui::Popup::menu(&history).width(320.0).show(|ui| {
             for conv in list {
                 let on = shown.is_some_and(|s| s.session.id == conv.session.id);
-                if history_row(ui, conv, on).clicked() {
+                if history_row(ui, conv, on, asking.contains(&conv.session.id)).clicked() {
                     picked = Some(conv.session.id);
                     ui.close();
                 }
@@ -172,13 +174,14 @@ fn head(app: &mut App, ui: &mut egui::Ui, rect: Rect, list: &[SessionInfo], show
     });
 }
 
-/// `이전 대화 ▾`: a pill with a chevron that opens the list of conversations.
-fn menu_pill(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+/// `이전 대화 ▾`: a pill with a chevron that opens the list of conversations; with a dot when
+/// another conversation waits for an answer.
+fn menu_pill(ui: &mut egui::Ui, text: &str, enabled: bool, asks: bool) -> egui::Response {
     let fg = if enabled { c::TEXT } else { c::TEXT_3 };
     let galley = ui.painter().layout_no_wrap(text.to_string(), font(ty::SMALL), fg);
     let size = Vec2::new(galley.size().x + 36.0, 26.0);
     let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
-    let label = text.to_string();
+    let label = if asks { format!("{text}, 확인할 카드 있음") } else { text.to_string() };
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
     let bg = if enabled && (resp.hovered() || resp.has_focus()) { c::CONTROL_HOVER } else { c::ROW };
     ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
@@ -190,15 +193,21 @@ fn menu_pill(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
         icon_font(12.0),
         fg,
     );
+    if asks {
+        ui.painter().circle_filled(Pos2::new(rect.right() - 3.0, rect.top() + 3.0), 3.5, c::EMBER);
+    }
     theme::focus_ring(ui, &resp, CornerRadius::same(6));
-    if enabled {
+    if asks {
+        resp.on_hover_text("이전 비서 대화를 골라 봐요 · 허용을 기다리는 대화가 있어요")
+    } else if enabled {
         resp.on_hover_text("이전 비서 대화를 골라 봐요")
     } else {
         resp.on_hover_text("아직 대화가 없어요")
     }
 }
 
-fn history_row(ui: &mut egui::Ui, conv: &SessionInfo, on: bool) -> egui::Response {
+/// A conversation of `이전 대화`; one with a card that waits for an answer (`asks`) says so.
+fn history_row(ui: &mut egui::Ui, conv: &SessionInfo, on: bool, asks: bool) -> egui::Response {
     let s = &conv.session;
     let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click());
     let when = data::ago(data::last_activity(s, conv.live.as_ref()));
@@ -206,6 +215,7 @@ fn history_row(ui: &mut egui::Ui, conv: &SessionInfo, on: bool) -> egui::Respons
         Some(device) => format!("{device}의 기록 · {} · {when}", s.tool.label()),
         None => format!("{} · {when}", s.tool.label()),
     };
+    let sub = if asks { format!("확인 대기 · {sub}") } else { sub };
     let label = format!("{} — {sub}", s.title);
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::ListItem, true, on, &label));
     if on || resp.hovered() || resp.has_focus() {
@@ -221,7 +231,11 @@ fn history_row(ui: &mut egui::Ui, conv: &SessionInfo, on: bool) -> egui::Respons
         );
     }
     let x = r.left() + 28.0;
-    let title = Rect::from_min_max(Pos2::new(x, r.top() + 4.0), Pos2::new(r.right() - 8.0, r.top() + 21.0));
+    let end = if asks { r.right() - 24.0 } else { r.right() - 8.0 };
+    let title = Rect::from_min_max(Pos2::new(x, r.top() + 4.0), Pos2::new(end, r.top() + 21.0));
+    if asks {
+        ui.painter().circle_filled(Pos2::new(r.right() - 14.0, title.center().y), 3.5, c::EMBER);
+    }
     widgets::paint_clipped(ui, title, &s.title, medium(12.5), c::TEXT_STRONG, true);
     let line = Rect::from_min_max(Pos2::new(x, r.top() + 21.0), Pos2::new(r.right() - 8.0, r.top() + 37.0));
     widgets::paint_clipped(ui, line, &sub, font(11.5), c::TEXT_3, true);
@@ -412,5 +426,61 @@ mod tests {
         assert_eq!(card_area(rect, 0.0).0, rect, "without cards the terminal gets everything");
         assert_eq!(card_area(rect, 120.0).1.height(), 120.0);
         assert_eq!(card_area(rect, 450.0).1.height(), 300.0);
+    }
+
+    /// Where ember dots are drawn.
+    fn ember_dots(output: &egui::FullOutput) -> Vec<Pos2> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<Pos2>) {
+            match shape {
+                egui::Shape::Circle(c) if c.fill == theme::c::EMBER => out.push(c.center),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        output.shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+        out
+    }
+
+    #[test]
+    fn the_conversation_list_marks_one_that_waits_for_an_answer() {
+        use runwick_core::api::assistant::{AssistantCards, CardKind, CardStatus};
+        use runwick_core::api::projects::ById;
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        let newest = conversation(Tool::Claude, 1, None);
+        let mut older = conversation(Tool::Codex, 30, None);
+        older.session.title = "어제 대화".into();
+        crate::views::assistant::cards::tests::running(&mut older);
+        seed(&mut app, vec![newest.clone(), older.clone()]);
+        let ask = crate::views::assistant::cards::tests::card(CardKind::SessionStop, CardStatus::Waiting, "멈춰요");
+        app.hub.seed::<AssistantCards>(HostKey::Local, &ById { id: newest.session.id }, vec![]);
+        app.hub.seed::<AssistantCards>(HostKey::Local, &ById { id: older.session.id }, vec![ask]);
+        crate::views::assistant::open(&mut app, None);
+
+        let output = frame(&ctx, &mut app, Vec::new());
+        let pill = find(&output, "이전 대화").expect("the head");
+        assert!(
+            ember_dots(&output).iter().any(|d| pill.expand2(Vec2::new(40.0, 16.0)).contains(*d)),
+            "the pill says another conversation asks"
+        );
+        let press = |pressed| egui::Event::PointerButton {
+            pos: pill.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![egui::Event::PointerMoved(pill.center()), press(true)]);
+        frame(&ctx, &mut app, vec![press(false)]);
+        // The menu fades in.
+        (0..30).for_each(|_| _ = frame(&ctx, &mut app, Vec::new()));
+        let output = frame(&ctx, &mut app, Vec::new());
+        let row = find(&output, "어제 대화").expect("the list is open");
+        assert!(
+            ember_dots(&output).iter().any(|d| (row.top() - 4.0..=row.bottom() + 20.0).contains(&d.y)),
+            "its row says it waits: {:?} {row:?}",
+            ember_dots(&output)
+        );
+        assert_eq!(app.ui.assistant_session, None, "opening the list switches nothing");
     }
 }

@@ -17,7 +17,7 @@ mod split_picker;
 mod start;
 mod tabs;
 mod titlebar;
-mod toasts;
+pub(crate) mod toasts;
 pub mod widgets;
 
 pub use modal::{dialog, dialog_title, show_new_session_modal, show_rename_modal};
@@ -252,7 +252,17 @@ fn drop_overlay(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let screen = ctx.content_rect();
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-overlay")));
+    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-overlay"));
+    // Known as a layer over the window like an area is (what it covers is not on screen, e.g. for
+    // the assistant's cards), while the pointer still goes through it.
+    let state = egui::AreaState {
+        pivot_pos: Some(screen.min),
+        size: Some(screen.size()),
+        interactable: false,
+        ..Default::default()
+    };
+    ctx.memory_mut(|m| m.areas_mut().set_state(layer, state));
+    let painter = ctx.layer_painter(layer);
     painter.rect_filled(screen, egui::CornerRadius::ZERO, egui::Color32::from_black_alpha(140));
     let r = screen.shrink(24.0);
     painter.rect_stroke(r, egui::CornerRadius::same(14), Stroke::new(1.5, c::EMBER), egui::StrokeKind::Inside);

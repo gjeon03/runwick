@@ -250,12 +250,13 @@ fn activity_pill(app: &mut App, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
     r.left() - 8.0
 }
 
-/// Opens and closes the assistant's tab of the right panel (also ⌘J). While the tab is not in
-/// sight, a dot says that a card waits for the person; it counts nothing else.
+/// Opens and closes the assistant's tab of the right panel (also ⌘J). A dot says that a card of
+/// this computer's assistant waits for the person where it is not in sight (the tab is closed,
+/// or shows another conversation); the button then shows it. It counts nothing else.
 fn assistant_button(app: &mut App, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
     let r = Rect::from_min_size(Pos2::new(right - 28.0, cy - 14.0), Vec2::splat(28.0));
     let open = app.ui.page == Page::Work && app.ui.right == Some(RightPanel::Assistant);
-    let waits = !open && crate::views::assistant::cards::waiting(app);
+    let waits = crate::views::assistant::cards::unseen(app).is_some();
     let resp = ui.interact(r, ui.scope_id().with("assistant"), Sense::click());
     let name = if waits { "비서, 확인할 카드 있음" } else { "비서" };
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, name));
@@ -392,5 +393,30 @@ mod tests {
             cards(&mut app, vec![runwick_core::api::assistant::Card { status, ..ask.clone() }]);
             assert_eq!(draw(&ctx, &mut app).0, 0, "{status:?}: nothing waits");
         }
+    }
+
+    #[test]
+    fn a_card_waiting_in_another_conversation_is_marked_and_the_button_goes_there() {
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        app.ui.page = Page::Work;
+        let newest = conversation(Tool::Claude, 1, None);
+        let mut older = conversation(Tool::Codex, 30, None);
+        older.session.title = "어제 대화".into();
+        crate::views::assistant::cards::tests::running(&mut older);
+        seed(&mut app, vec![newest.clone(), older.clone()]);
+        let ask = card(CardKind::SessionStop, CardStatus::Waiting, "‘빌드’ 세션의 실행을 멈춰요");
+        app.hub.seed::<AssistantCards>(HostKey::Local, &ById { id: newest.session.id }, vec![]);
+        app.hub.seed::<AssistantCards>(HostKey::Local, &ById { id: older.session.id }, vec![ask]);
+
+        assert_eq!(draw(&ctx, &mut app).0, 1, "an older conversation still runs and asks");
+        crate::views::assistant::open(&mut app, None);
+        assert_eq!(draw(&ctx, &mut app).0, 1, "the tab shows the newest: the card is not in sight");
+        assert_eq!(app.ui.assistant_session, None, "nothing switches conversations by itself");
+
+        crate::views::assistant::toggle(&mut app);
+        assert_eq!(app.ui.assistant_session, Some(older.session.id), "the button shows the one that asks");
+        assert_eq!((app.ui.page, app.ui.right), (Page::Work, Some(RightPanel::Assistant)));
+        assert_eq!(draw(&ctx, &mut app).0, 0, "its card is in sight");
     }
 }

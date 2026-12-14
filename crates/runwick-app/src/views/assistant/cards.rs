@@ -5,8 +5,12 @@
 //!   newest list of places shows its places. `모두 보기` grows the strip to half the tab and
 //!   lists them all. The strip takes its room below the terminal ([`super::card_area`]).
 //! - A waiting card shows its whole text, never shortened. [허용] works only once all of it was
-//!   on screen (the strip expanded and scrolled to its end where it does not fit), and only after
-//!   the card stood still for a moment, so that a click meant for something else allows nothing.
+//!   on screen (the strip expanded and scrolled to its end where it does not fit), not under a
+//!   layer of the window drawn over the strip (a toast, a menu, a dialog), and only after the card
+//!   stood still on screen for a moment, so that a click meant for something else allows nothing.
+//! - A card waits only in its own conversation's strip. While a conversation of this computer
+//!   asks and its strip is not in sight, the title bar's assistant button has a dot, the
+//!   conversation is marked in `이전 대화`, and the button (and ⌘J) shows it ([`unseen`]).
 //! - Every text goes through [`text`] before it is laid out: no character is drawn as nothing.
 //! - The host decides. The buttons call `assistant.decide` and `assistant.undo` and show what it
 //!   answers; the cards are read again whenever the host reports a change of its `assistant`
@@ -22,10 +26,11 @@ use crate::App;
 use crate::client::HostKey;
 use crate::icons;
 use crate::shell::data;
+use crate::state::{Page, RightPanel};
 use crate::terminal::verify;
 use crate::theme::{c, font, icon_font, medium, mono};
 use egui::text::TextWrapping;
-use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, UiBuilder, Vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, LayerId, Pos2, Rect, Sense, Stroke, UiBuilder, Vec2};
 use runwick_core::api::assistant::{
     AssistantCards, AssistantDecide, AssistantUndo, Card, CardKind, CardStatus, CardTarget, Decide,
 };
@@ -66,10 +71,14 @@ pub struct Strip {
     /// Waiting cards whose whole text was on screen: for each, the parts of its text (from its
     /// top, for the height it has) that were, until they make up all of it.
     read: HashMap<Uuid, Seen>,
+    /// What of each waiting card's text was on screen in the last frame it was drawn: it counts
+    /// as read only after that frame, less what the layers drawn over the strip covered.
+    views: HashMap<Uuid, View>,
     /// Where each waiting card was drawn, and since when it stands there.
-    still: HashMap<Uuid, (f32, f64)>,
-    /// Cards with an answer or an undo on its way to the host.
-    busy: HashSet<Uuid>,
+    still: HashMap<Uuid, Still>,
+    /// Cards with an answer or an undo on its way to the host. An answer is kept while the
+    /// card waits, an undo while it can be undone (until the card read again shows the change).
+    busy: HashMap<Uuid, Pending>,
     texts: text::Memo,
     /// The buttons drawn in the last frame (tests).
     #[cfg(test)]
@@ -110,11 +119,38 @@ impl Seen {
         self.parts = merged;
     }
 
+    /// The part from `from` to `to` of a text this high was on screen.
+    fn has(&self, height: f32, from: f32, to: f32) -> bool {
+        (self.height - height).abs() <= 0.5
+            && self.parts.iter().any(|(a, b)| *a <= from.max(0.0) + 0.5 && *b >= to.min(height) - 0.5)
+    }
+
     /// Every part of a text this high was on screen.
     fn all(&self, height: f32) -> bool {
         (self.height - height).abs() <= 0.5
             && matches!(self.parts.as_slice(), [(a, b)] if *a <= 0.5 && *b >= height - 0.5)
     }
+}
+
+/// The part of a waiting card's text box that was on screen, in frame `frame`.
+struct View {
+    frame: u64,
+    rect: Rect,
+    text_top: f32,
+    height: f32,
+}
+
+/// Where a waiting card stood (its whole rect), since when, and in which frame it was last drawn.
+struct Still {
+    at: Rect,
+    since: f64,
+    frame: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    Answer,
+    Undo,
 }
 
 /// What the person pressed.
@@ -200,10 +236,31 @@ pub fn strip_height(cards: &[Card], expanded: bool) -> f32 {
     PAD * 2.0 + cards + foot
 }
 
-/// Whether the conversation the tab shows has a card waiting for the person.
-pub fn waiting(app: &mut App) -> bool {
-    let Some(conv) = super::shown(app) else { return false };
-    of(app, &conv).iter().any(|c| c.status == CardStatus::Waiting)
+/// This computer's conversations with a card that waits for the person: the one the tab shows,
+/// then the others that run (only a running conversation can ask), newest first.
+pub fn asking(app: &mut App) -> Vec<SessionId> {
+    let list = super::conversations(app).data.map(|s| s.conversations.clone()).unwrap_or_default();
+    let shown = super::shown(app);
+    let shown_id = shown.as_ref().map(|s| s.session.id);
+    let others: Vec<SessionInfo> = list
+        .into_iter()
+        .filter(|c| Some(c.session.id) != shown_id && c.session.origin_device.is_none())
+        .filter(|c| data::status(&c.session, data::live_of(app, HostKey::Local, c).as_ref()).alive)
+        .collect();
+    shown
+        .into_iter()
+        .chain(others)
+        .filter(|conv| of(app, conv).iter().any(|c| c.status == CardStatus::Waiting))
+        .map(|conv| conv.session.id)
+        .collect()
+}
+
+/// The first conversation of [`asking`] whose strip is not in sight: the tab is not shown, or
+/// it shows another conversation.
+pub fn unseen(app: &mut App) -> Option<SessionId> {
+    let open = app.ui.page == Page::Work && app.ui.right == Some(RightPanel::Assistant);
+    let shown = super::shown(app).map(|s| s.session.id);
+    asking(app).into_iter().find(|id| !open || Some(*id) != shown)
 }
 
 /// Draw the strip in `rect` (from [`super::card_area`]) and carry out what was pressed.
@@ -215,8 +272,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, cards: &[Card]) {
     st.texts.next_frame();
     let waiting: HashSet<Uuid> = cards.iter().filter(|c| c.status == CardStatus::Waiting).map(|c| c.id).collect();
     st.read.retain(|id, _| waiting.contains(id));
+    st.views.retain(|id, _| waiting.contains(id));
     st.still.retain(|id, _| waiting.contains(id));
-    st.busy.retain(|id| cards.iter().any(|c| c.id == *id && (c.status == CardStatus::Waiting || c.can_undo)));
+    st.busy.retain(|id, pending| {
+        cards.iter().any(|c| {
+            c.id == *id
+                && match pending {
+                    Pending::Answer => c.status == CardStatus::Waiting,
+                    Pending::Undo => c.can_undo,
+                }
+        })
+    });
     if st.expanded_for.is_some_and(|id| !waiting.contains(&id)) {
         (st.expanded, st.expanded_for) = (false, None);
     }
@@ -255,16 +321,18 @@ fn apply(app: &mut App, cards: &[Card], act: Act) {
     match act {
         // Only a card that is waiting on screen, and only once.
         Act::Decide(id, allow) => {
-            if card(id).is_some_and(|c| c.status == CardStatus::Waiting) && st.busy.insert(id) {
+            if card(id).is_some_and(|c| c.status == CardStatus::Waiting) && !st.busy.contains_key(&id) {
+                st.busy.insert(id, Pending::Answer);
                 app.hub.call::<AssistantDecide>(HostKey::Local, Decide { card_id: id, allow }, move |app, res| {
                     answered(app, id, res);
                 });
             }
         }
         Act::Undo(id) => {
-            if card(id).is_some_and(|c| c.can_undo) && st.busy.insert(id) {
+            if card(id).is_some_and(|c| c.can_undo) && st.busy.get(&id) != Some(&Pending::Undo) {
+                st.busy.insert(id, Pending::Undo);
                 app.hub.call::<AssistantUndo>(HostKey::Local, ById { id }, move |app, res| {
-                    reply(app, id, res, "취소하지 못했어요");
+                    reply(app, id, Pending::Undo, res, "취소하지 못했어요");
                 });
             }
         }
@@ -277,16 +345,17 @@ fn apply(app: &mut App, cards: &[Card], act: Act) {
 
 /// What the host said to an answer.
 fn answered(app: &mut App, card: Uuid, res: Result<Card, RpcError>) {
-    reply(app, card, res, "답을 보내지 못했어요");
+    reply(app, card, Pending::Answer, res, "답을 보내지 못했어요");
 }
 
 /// The cards are read again either way. A card that changed meanwhile (answered elsewhere,
 /// expired, no longer undoable) gets the host's own words. After a refusal the buttons work
 /// again; after a success they stay off until the card read again shows what changed.
-fn reply(app: &mut App, card: Uuid, res: Result<Card, RpcError>, failed: &str) {
+fn reply(app: &mut App, card: Uuid, sent: Pending, res: Result<Card, RpcError>, failed: &str) {
     app.hub.invalidate(HostKey::Local, &[topic::ASSISTANT]);
-    if res.is_err() {
-        app.feat.assistant.strip.busy.remove(&card);
+    let busy = &mut app.feat.assistant.strip.busy;
+    if res.is_err() && busy.get(&card) == Some(&sent) {
+        busy.remove(&card);
     }
     match res {
         Ok(_) => {}
@@ -340,20 +409,43 @@ fn waiting_card(
     if !fits {
         fade(ui, Rect::from_min_max(Pos2::new(text.left(), text.bottom() - 12.0), text.max), c::EMBER_BG);
     }
-    let seen = st.read.entry(card.id).or_default();
+    // What was on screen counts once its frame is over: then the layers drawn over the strip in
+    // that frame (toasts come last) are known.
+    let frame_nr = ui.ctx().cumulative_frame_nr();
+    if let Some(view) = st.views.remove(&card.id)
+        && view.frame + 1 == frame_nr
+    {
+        let seen = st.read.entry(card.id).or_default();
+        for (from, to) in uncovered(ui.ctx(), ui.layer_id(), view.rect) {
+            seen.add(view.height, from - view.text_top, to - view.text_top);
+        }
+    }
     if shown.is_positive() {
-        seen.add(full, shown.top() - text.top(), shown.bottom() - text.top());
+        st.views.insert(card.id, View { frame: frame_nr, rect: shown, text_top: text.top(), height: full });
+        // A part not seen yet that nothing seems to cover: count it in the next frame even when
+        // nothing else asks for one.
+        let seen = st.read.get(&card.id);
+        if uncovered(ui.ctx(), ui.layer_id(), shown)
+            .iter()
+            .any(|(from, to)| !seen.is_some_and(|s| s.has(full, from - text.top(), to - text.top())))
+        {
+            ui.ctx().request_repaint();
+        }
     }
-    let read = seen.all(full);
-    let still = st.still.entry(card.id).or_insert((frame.top(), now));
-    if (still.0 - frame.top()).abs() > 0.5 {
-        *still = (frame.top(), now);
+    let read = st.read.get(&card.id).is_some_and(|seen| seen.all(full));
+    // Standing still: in the same place and size as in the frame before. Back on screen after a
+    // frame without it (the tab closed or another in its place), it waits again.
+    let still = st.still.entry(card.id).or_insert(Still { at: frame, since: now, frame: frame_nr });
+    let moved = (still.at.min - frame.min).length() > 0.5 || (still.at.size() - frame.size()).length() > 0.5;
+    if moved || frame_nr > still.frame + 1 {
+        still.since = now;
     }
-    let settled = now - still.1 >= SETTLE;
+    (still.at, still.frame) = (frame, frame_nr);
+    let settled = now - still.since >= SETTLE;
     if !settled {
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(SETTLE - (now - still.1) + 0.01));
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(SETTLE - (now - still.since) + 0.01));
     }
-    let busy = st.busy.contains(&card.id);
+    let busy = st.busy.get(&card.id) == Some(&Pending::Answer);
 
     let dot = Pos2::new(head.left() + 4.0, head.center().y);
     ui.painter().circle_filled(dot, 3.5, c::EMBER);
@@ -459,7 +551,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, n: usize, card: &Card, acts: &mut Vec<A
     {
         acts.push(Act::Go(card.target.clone()));
     }
-    let busy = app.feat.assistant.strip.busy.contains(&card.id);
+    let busy = app.feat.assistant.strip.busy.get(&card.id) == Some(&Pending::Undo);
     if card.can_undo
         && button(
             app,
@@ -668,6 +760,37 @@ fn one_line(
     spoken
 }
 
+/// The parts of `rect` (drawn on the window's layer `ours`), as ranges of y from top to bottom,
+/// that no layer above `ours` covered in the last frame: toasts, menus, dialogs, tooltips, a
+/// floating panel. A layer that covers any part of a line hides the whole line. A layer is known
+/// here by its area; one drawn without an [`egui::Area`] must register its rect
+/// (`Areas::set_state`) to count.
+fn uncovered(ctx: &egui::Context, ours: LayerId, rect: Rect) -> Vec<(f32, f32)> {
+    let covers: Vec<Rect> = ctx.memory(|m| {
+        let order: Vec<LayerId> = m.layer_ids().collect();
+        let mine = order.iter().position(|l| *l == ours);
+        order
+            .iter()
+            .enumerate()
+            // Back to front: above ours if after it; a layer without an area (a panel) is below
+            // every area of its order.
+            .filter(|(i, l)| match mine {
+                Some(at) => *i > at,
+                None => l.order >= ours.order,
+            })
+            .filter(|(_, l)| m.areas().is_visible(l))
+            .filter_map(|(_, l)| m.area_rect(l.id))
+            .collect()
+    });
+    let mut parts = vec![(rect.top(), rect.bottom())];
+    for cover in covers.iter().filter(|r| r.is_positive() && r.intersects(rect)) {
+        let (top, bottom) = (cover.top(), cover.bottom());
+        parts =
+            parts.into_iter().flat_map(|(a, b)| [(a, b.min(top)), (a.max(bottom), b)]).filter(|(a, b)| b > a).collect();
+    }
+    parts
+}
+
 /// A soft end over text that goes on below `rect`.
 fn fade(ui: &egui::Ui, rect: Rect, ground: Color32) {
     let steps = 4;
@@ -785,23 +908,25 @@ pub(crate) mod tests {
         }
     }
 
-    /// A tab showing `cards`: the strip `card_area` gives them, drawn frame by frame.
+    /// A tab showing `cards`: the strip `card_area` gives them in `area`, drawn frame by frame
+    /// with the window's toasts over it.
     struct Tab {
         ctx: egui::Context,
         app: App,
         cards: Vec<Card>,
         time: f64,
+        area: Rect,
     }
 
     impl Tab {
         fn new(cards: Vec<Card>) -> Self {
             let ctx = egui::Context::default();
             let app = App::offline(&ctx);
-            Self { ctx, app, cards, time: 0.0 }
+            Self { ctx, app, cards, time: 0.0, area: AREA }
         }
 
         fn areas(&self) -> (Rect, Rect) {
-            card_area(AREA, strip_height(&self.cards, expanded(&self.app)))
+            card_area(self.area, strip_height(&self.cards, expanded(&self.app)))
         }
 
         fn frame_with(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
@@ -814,9 +939,26 @@ pub(crate) mod tests {
                 ..Default::default()
             };
             let (app, cards) = (&mut self.app, &self.cards);
-            let mut output = self.ctx.run_ui(input, |ui| show(app, ui, strip, cards));
+            let mut output = self.ctx.run_ui(input, |ui| {
+                show(app, ui, strip, cards);
+                crate::shell::toasts::show(app, ui.ctx());
+            });
             output.textures_delta.clear();
             output
+        }
+
+        /// Frames in which the tab is not shown (closed, or another tab in its place).
+        fn away(&mut self, frames: usize) {
+            for _ in 0..frames {
+                self.time += 0.1;
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(560.0, 744.0))),
+                    time: Some(self.time),
+                    ..Default::default()
+                };
+                let mut output = self.ctx.run_ui(input, |_| {});
+                output.textures_delta.clear();
+            }
         }
 
         fn frame(&mut self) -> egui::FullOutput {
@@ -1051,7 +1193,7 @@ pub(crate) mod tests {
         assert!(tab.button("assistant:card:0:allow").unwrap().enabled, "read to its end, it can be allowed");
     }
 
-    fn running(info: &mut SessionInfo) {
+    pub(crate) fn running(info: &mut SessionInfo) {
         info.live = Some(SessionLive {
             id: info.session.id,
             phase: Phase::Running,
@@ -1129,5 +1271,67 @@ pub(crate) mod tests {
             app.hub.is_stale::<runwick_core::api::assistant::AssistantCards>(HostKey::Local, &ById { id }),
             "the cards are read again"
         );
+    }
+
+    #[test]
+    fn a_double_click_on_allow_sends_once() {
+        let mut tab = Tab::new(vec![card(CardKind::SessionStop, CardStatus::Waiting, "‘빌드’ 세션의 실행을 멈춰요")]);
+        tab.wait(1.0);
+        tab.click("assistant:card:0:allow");
+        tab.click("assistant:card:0:allow");
+        assert_eq!(tab.sent(), 1, "the second click finds the answer on its way");
+    }
+
+    #[test]
+    fn undo_works_once_an_allowed_card_is_done() {
+        let ask = card(CardKind::SessionStart, CardStatus::Waiting, "‘빌드’에 새 세션을 시작해요");
+        let mut tab = Tab::new(vec![ask.clone()]);
+        tab.wait(1.0);
+        tab.click("assistant:card:0:allow");
+        // The answer is still on its way (or came back unseen); the host already lists the card
+        // as done and undoable.
+        tab.cards = vec![Card { status: CardStatus::Done, can_undo: true, target: session_target(), ..ask }];
+        tab.frame();
+        assert!(tab.button("assistant:card:0:undo").expect("undoable").enabled, "[취소] works");
+        tab.click("assistant:card:0:undo");
+        assert_eq!(tab.sent(), 2, "the answer and the undo");
+    }
+
+    #[test]
+    fn allow_waits_again_when_the_card_comes_back_or_moves() {
+        let mut tab = Tab::new(vec![card(CardKind::SessionStop, CardStatus::Waiting, "‘빌드’ 세션의 실행을 멈춰요")]);
+        tab.wait(1.0);
+        assert!(tab.button("assistant:card:0:allow").unwrap().enabled);
+        tab.away(3);
+        tab.frame();
+        assert!(!tab.button("assistant:card:0:allow").unwrap().enabled, "back on screen, it waits again");
+        tab.wait(1.0);
+        assert!(tab.button("assistant:card:0:allow").unwrap().enabled);
+        tab.area = Rect::from_min_max(AREA.min + Vec2::new(120.0, 0.0), AREA.max);
+        tab.frame();
+        assert!(!tab.button("assistant:card:0:allow").unwrap().enabled, "the strip changed under the pointer");
+        tab.wait(1.0);
+        assert!(tab.button("assistant:card:0:allow").unwrap().enabled);
+    }
+
+    #[test]
+    fn text_under_a_toast_is_not_read() {
+        let detail: String = (1..=120).map(|i| format!("{i}번째 줄\n")).collect::<String>() + "마지막 줄";
+        let ask = Card {
+            detail: Some(detail),
+            ..card(CardKind::NoteDelete, CardStatus::Waiting, "노트 ‘회의’를 지워요")
+        };
+        let mut tab = Tab::new(vec![ask]);
+        tab.frame();
+        tab.click("assistant:card:0:expand");
+        tab.app.toast_info("‘없는 곳’을 찾지 못했어요");
+        tab.app.toast_info("‘다른 곳’을 찾지 못했어요");
+        tab.wait(0.5);
+        tab.scroll_down(60);
+        tab.wait(1.0);
+        assert!(!tab.button("assistant:card:0:allow").unwrap().enabled, "the last lines are under the toasts");
+        tab.app.toasts.clear();
+        tab.wait(1.0);
+        assert!(tab.button("assistant:card:0:allow").unwrap().enabled, "shown once the toasts are gone");
     }
 }
