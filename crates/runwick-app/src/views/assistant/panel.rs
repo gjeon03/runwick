@@ -119,7 +119,7 @@ fn show_terminal(app: &mut App, ui: &mut egui::Ui, rect: Rect, session: SessionI
     }
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(("assistant-term", session)));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
-    crate::terminal::show_tab(app, &mut child, HostKey::Local, session, 0);
+    crate::views::conversation::show(app, &mut child, HostKey::Local, session, true);
 }
 
 fn head(app: &mut App, ui: &mut egui::Ui, rect: Rect, list: &[SessionInfo], shown: Option<&SessionInfo>) {

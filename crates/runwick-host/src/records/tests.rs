@@ -283,6 +283,7 @@ fn message_unpin_and_repin_preserve_the_record_and_excerpt() {
     assert_eq!((again.message_id, again.title, again.text), (whole.message_id, whole.title, whole.text));
 }
 
+mod conversation_pages;
 mod index;
 mod pagination;
 mod performance;

@@ -5,6 +5,7 @@ pub mod activity;
 pub mod assistant;
 pub mod backup;
 pub mod collab;
+pub mod conversation;
 pub mod devices;
 pub mod docs;
 pub mod files;
@@ -36,7 +37,7 @@ pub fn on_event(app: &mut App, host: HostKey, topic: &str, data: &Value) {
 /// Draw the body of a tab.
 pub fn show_tab(app: &mut App, ui: &mut egui::Ui, ws: WsKey, tab: &Tab) {
     match &tab.kind {
-        TabKind::Terminal { host, session } => devices::show_terminal_tab(app, ui, *host, *session, tab.id),
+        TabKind::Terminal { host, session } => devices::show_terminal_tab(app, ui, *host, *session),
         TabKind::Doc { ws, path } => docs::show_tab(app, ui, *ws, path, tab.id),
         TabKind::Timeline { project } => timeline::show_tab(app, ui, *project, tab.id),
         TabKind::History => history::show_tab(app, ui, tab.id),
@@ -82,6 +83,7 @@ pub fn show_modal(app: &mut App, ctx: &egui::Context, modal: &Modal) -> bool {
         Modal::NewSession { ws } => crate::shell::show_new_session_modal(app, ctx, *ws),
         Modal::SplitWork { ws } => split::show_modal(app, ctx, *ws),
         Modal::Refresh { host, session } => refresh::show_modal(app, ctx, *host, *session),
+        Modal::FilePreview { ws, path } => docs::preview_dialog(app, ctx, *ws, path),
         Modal::Quit => lifecycle::show_quit_modal(app, ctx),
         Modal::Resume(target) => lifecycle::show_resume_modal(app, ctx, *target),
         Modal::Update => update::show_modal(app, ctx),

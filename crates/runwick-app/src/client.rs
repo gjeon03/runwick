@@ -20,7 +20,7 @@ use runwick_core::wire::{Decoder, Frame};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -386,6 +386,7 @@ impl<T> Query<T> {
 pub struct Hub {
     conns: HashMap<HostKey, HostConn>,
     entries: HashMap<QKey, Entry>,
+    reading_pages: VecDeque<QKey>,
     inbox: Arc<Mutex<Inbox>>,
     ctx: egui::Context,
 }
@@ -396,6 +397,7 @@ impl Hub {
         Self {
             conns: HashMap::new(),
             entries: HashMap::new(),
+            reading_pages: VecDeque::new(),
             ctx,
             inbox: Arc::new(Mutex::new(Inbox { results: vec![], events: vec![], tasks: vec![] })),
         }
@@ -429,7 +431,8 @@ impl Hub {
 
     pub fn new(ctx: egui::Context, exe: PathBuf) -> Self {
         let inbox = Arc::new(Mutex::new(Inbox { results: vec![], events: vec![], tasks: vec![] }));
-        let mut hub = Hub { conns: HashMap::new(), entries: HashMap::new(), inbox, ctx };
+        let mut hub =
+            Hub { conns: HashMap::new(), entries: HashMap::new(), reading_pages: VecDeque::new(), inbox, ctx };
         hub.connect(HostKey::Local, Arc::new(LocalTransport { exe }));
         hub
     }
@@ -466,6 +469,23 @@ impl Hub {
 
     pub fn local_info(&self) -> Option<HostInfo> {
         self.state(HostKey::Local).info().cloned()
+    }
+
+    /// Transcript pages and large-message chunks share a small LRU across tabs and devices.
+    pub fn reading_page<M: Method>(&mut self, host: HostKey, params: &M::Params) -> Query<M::Output> {
+        const CAPACITY: usize = 24;
+        let key = QKey { host, method: M::NAME, params: serde_json::to_string(params).unwrap_or_default() };
+        if self.reading_pages.back() != Some(&key) {
+            if let Some(index) = self.reading_pages.iter().position(|k| k == &key) {
+                self.reading_pages.remove(index);
+            } else if self.reading_pages.len() >= CAPACITY
+                && let Some(old) = self.reading_pages.pop_front()
+            {
+                self.entries.remove(&old);
+            }
+            self.reading_pages.push_back(key);
+        }
+        self.query::<M>(host, params)
     }
 
     /// Cached read. Fetches when missing or stale; returns the last good data meanwhile.

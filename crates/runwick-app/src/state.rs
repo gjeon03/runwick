@@ -269,6 +269,8 @@ pub enum Modal {
     SplitWork { ws: WsKey },
     /// Session refresh (S12).
     Refresh { host: HostKey, session: SessionId },
+    /// File opened above a worker conversation or without a center workspace.
+    FilePreview { ws: WsKey, path: String },
     /// Stop everything and quit.
     Quit,
     /// The local recovery list, or a specific session selected on another host.
@@ -316,6 +318,14 @@ pub struct UiState {
     /// Ended sessions are collapsed until explicitly expanded in this workspace.
     #[serde(default)]
     pub expanded_ended_sessions: BTreeSet<WsKey>,
+    /// Default view of agent sessions and sessions where the person chose the other view.
+    #[serde(default)]
+    pub conversation_default: bool,
+    #[serde(default)]
+    pub alternate_session_views: BTreeSet<(HostKey, SessionId)>,
+    /// The pane and tab from which a conversation file preview was opened in this window.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    preview_returns: BTreeMap<TabId, (PaneId, TabId)>,
     pub tabsets: BTreeMap<String, TabSet>,
     #[serde(default, deserialize_with = "deserialize_right")]
     pub right: Option<RightPanel>,
@@ -361,6 +371,9 @@ impl Default for UiState {
             project_search: String::new(),
             expanded_projects: BTreeSet::new(),
             expanded_ended_sessions: BTreeSet::new(),
+            conversation_default: false,
+            alternate_session_views: BTreeSet::new(),
+            preview_returns: BTreeMap::new(),
             tabsets: BTreeMap::new(),
             right: None,
             panels: BTreeMap::new(),
@@ -393,6 +406,23 @@ pub fn ws_storage_key(ws: &WsKey) -> String {
 }
 
 impl UiState {
+    pub fn shows_conversation(&self, key: (HostKey, SessionId)) -> bool {
+        self.conversation_default ^ self.alternate_session_views.contains(&key)
+    }
+
+    pub fn set_conversation(&mut self, key: (HostKey, SessionId), conversation: bool) {
+        if conversation == self.conversation_default {
+            self.alternate_session_views.remove(&key);
+        } else {
+            self.alternate_session_views.insert(key);
+        }
+    }
+
+    pub fn set_all_conversations(&mut self, conversation: bool) {
+        self.conversation_default = conversation;
+        self.alternate_session_views.clear();
+    }
+
     fn panel_key(&self) -> String {
         self.selected_ws.as_ref().map(ws_storage_key).unwrap_or_else(|| "global".into())
     }
@@ -576,9 +606,30 @@ impl UiState {
         id
     }
 
+    pub fn open_file_preview(&mut self, file_ws: WsKey, path: &str) {
+        let tab_ws = self.selected_ws.unwrap_or(file_ws);
+        let origin = self.tabset(&tab_ws).and_then(|s| Some((s.focused_pane?, s.focused_tab()?)));
+        let preview = self.open_tab(tab_ws, TabKind::Doc { ws: file_ws, path: path.to_owned() });
+        if let Some((pane, tab)) = origin.filter(|(_, tab)| *tab != preview) {
+            self.preview_returns.insert(preview, (pane, tab));
+        }
+    }
+
     /// Close a tab in the view only. Runs and records continue.
     pub fn close_tab(&mut self, ws: &WsKey, id: TabId) {
-        self.tabset_mut(ws).close_tab(id);
+        let return_to = self.preview_returns.remove(&id);
+        self.preview_returns.retain(|_, (_, tab)| *tab != id);
+        let set = self.tabset_mut(ws);
+        if let Some((pane, tab)) = return_to
+            && set.focused_tab() == Some(id)
+            && set.tabs.iter().any(|t| t.id == tab)
+            && set.pane_tab(pane).is_some_and(|shown| shown == id || shown == tab)
+        {
+            // Restore the original pane before removing a document. Closing a visible tab in
+            // a split would otherwise collapse that pane or select an unrelated neighbor.
+            set.show_in_pane(tab, pane);
+        }
+        set.close_tab(id);
     }
 
     pub fn find_tab(&self, id: TabId) -> Option<(WsKey, &Tab)> {

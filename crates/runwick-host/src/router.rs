@@ -194,6 +194,8 @@ mod window_tests {
             SessionsAttachObserved::NAME,
             SessionsList::NAME,
             SessionsListPage::NAME,
+            runwick_core::api::records::RecordsConversationPage::NAME,
+            runwick_core::api::records::RecordsMessageTextPage::NAME,
             FilesWrite::NAME,
             ProjectsUpdate::NAME,
             ProjectsMove::NAME,

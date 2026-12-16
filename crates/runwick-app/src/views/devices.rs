@@ -103,15 +103,9 @@ pub fn show_space_panel(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
 /// A terminal tab of a device's session: connection states above the terminal, and input typed
 /// while the device is unreachable kept as "보내지 않은 입력" instead of being lost or sent later
 /// by itself.
-pub fn show_terminal_tab(
-    app: &mut App,
-    ui: &mut egui::Ui,
-    host: HostKey,
-    session: SessionId,
-    tab: crate::state::TabId,
-) {
+pub fn show_terminal_tab(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId) {
     let HostKey::Device(_) = host else {
-        crate::terminal::show_tab(app, ui, host, session, tab);
+        super::conversation::show(app, ui, host, session, true);
         return;
     };
     let area = ui.max_rect();
@@ -126,11 +120,7 @@ pub fn show_terminal_tab(
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rest).id_salt(("remote-term", session)));
     let was_composing = crate::terminal::composing(app, host, session);
     child.set_clip_rect(rest.intersect(ui.clip_rect()));
-    if head.min_rect().height() > 0.5 {
-        crate::terminal::show_tab_below_banner(app, &mut child, host, session);
-    } else {
-        crate::terminal::show_tab(app, &mut child, host, session, tab);
-    }
+    super::conversation::show(app, &mut child, host, session, head.min_rect().height() <= 0.5);
     // After the terminal took its focus for this frame (so the first key after a click counts).
     banner::capture_unsent(app, ui.ctx(), host, session, was_composing);
     if !live {

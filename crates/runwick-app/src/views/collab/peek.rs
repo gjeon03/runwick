@@ -223,7 +223,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         let mut child = ui.new_child(UiBuilder::new().max_rect(body.shrink2(Vec2::new(1.0, 0.0))).id_salt(("peek-term", p.worker)));
         child.set_clip_rect(body);
         if direct {
-            crate::terminal::show_tab(app, &mut child, p.host, p.worker, 0);
+            crate::views::conversation::show(app, &mut child, p.host, p.worker, true);
         } else {
             crate::terminal::show_readonly(app, &mut child, p.host, p.worker);
         }

@@ -114,15 +114,19 @@ pub(crate) fn composing(app: &App, host: HostKey, id: SessionId) -> bool {
     app.terms.views.get(&(host, id)).is_some_and(View::composing)
 }
 
-/// Body of a terminal tab.
-pub fn show_tab(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId, _tab: crate::state::TabId) {
-    view::show(app, ui, host, session, Mode::Interactive, true, ui.max_rect());
-}
-
-/// Body of a device's terminal tab under a banner that already says how the connection is:
-/// the terminal leaves out its own connection chip so the cue is not shown twice.
-pub fn show_tab_below_banner(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId) {
-    view::show(app, ui, host, session, Mode::Interactive, false, ui.max_rect());
+/// Draw the existing interactive terminal inside a session view, retaining its keyboard focus ID.
+pub fn show_in_rect(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    host: HostKey,
+    session: SessionId,
+    area: egui::Rect,
+    conn_chip: bool,
+) {
+    let clip = ui.clip_rect();
+    ui.set_clip_rect(clip.intersect(area));
+    view::show(app, ui, host, session, Mode::Interactive, conn_chip, area);
+    ui.set_clip_rect(clip);
 }
 
 /// Read-only preview (S05 worker peek): no input or resizing; the caller labels it.

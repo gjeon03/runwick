@@ -310,6 +310,12 @@ pub fn show(
     let view = app.terms.views.get_mut(&key).expect("view exists");
     let id = ui.scope_id().with(("terminal", host, session));
     let resp = ui.interact(term_area, id, Sense::click_and_drag());
+    // Registration releases egui's last modal focus. Restore the conversation after that
+    // step so its first new input reaches the same interactive widget.
+    if mode == Mode::Interactive && app.ui.modal.is_none() && app.feat.docs.preview_return_focus == Some(id) {
+        app.feat.docs.preview_return_focus = None;
+        resp.request_focus();
+    }
     let overlay_open = app.ui.modal.is_some()
         || app.ui.palette_open
         || app.shell.center.picker_open()

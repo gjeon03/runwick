@@ -36,6 +36,7 @@ pub struct State {
     gc_at: Option<Instant>,
     /// Body of the last drawn document (input verification clicks here).
     last_area: Option<egui::Rect>,
+    pub(crate) preview_return_focus: Option<egui::Id>,
 }
 
 pub(crate) struct Entry {
@@ -61,6 +62,7 @@ pub(crate) enum View {
 pub(crate) struct DocUi {
     pub view: View,
     pub preview: bool,
+    pub preview_from_other_device: bool,
     /// Code: the person turned on 편집.
     pub edit_code: bool,
     /// Proportional text instead of the monospace default.
@@ -149,6 +151,46 @@ pub fn open(app: &mut App, ws: WsKey, path: &str, side: bool) {
         app.ui.open_tab(ws, kind);
     }
     focus_editor(app, ws, path);
+}
+
+/// Open a referenced file in its workspace. A clean Markdown document starts rendered.
+pub(crate) fn open_preview(app: &mut App, ws: WsKey, path: &str, foreign_origin: bool) {
+    if app.ui.selected_ws.is_none()
+        || crate::views::collab::peek_is_open(app)
+        || (app.ui.right == Some(crate::state::RightPanel::Assistant) && app.ui.selected_ws != Some(ws))
+    {
+        app.ui.modal = Some(crate::state::Modal::FilePreview { ws, path: path.to_owned() });
+    } else {
+        app.ui.page = crate::state::Page::Work;
+        app.ui.open_file_preview(ws, path);
+    }
+    focus_editor(app, ws, path);
+    if let Some(e) = app.feat.docs.entries.get_mut(&(ws, path.to_owned())) {
+        e.ui.preview_from_other_device = foreign_origin;
+        if e.doc.kind == model::Kind::Markdown && !e.doc.dirty() {
+            e.ui.preview = true;
+            e.ui.focus_editor = false;
+        }
+    }
+}
+
+pub(crate) fn preview_dialog(app: &mut App, ctx: &egui::Context, ws: WsKey, path: &str) -> bool {
+    let (closed, dismissed) = crate::shell::dialog(ctx, "session-file-preview", 860.0, |ui| {
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.heading("파일 미리보기");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                close = ui.button("대화로 돌아가기").clicked();
+            });
+        });
+        let height = (ctx.content_rect().height() * 0.7).min(700.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("session-file", ws, path)));
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        show_tab(app, &mut child, ws, path, 0);
+        close
+    });
+    !closed && !dismissed
 }
 
 pub(crate) fn focus_editor(app: &mut App, ws: WsKey, path: &str) {
@@ -297,7 +339,7 @@ pub(crate) fn housekeeping(app: &mut App, ctx: &egui::Context) {
         return;
     }
     st.gc_at = Some(Instant::now());
-    let open: std::collections::HashSet<DocKey> = app
+    let mut open: std::collections::HashSet<DocKey> = app
         .ui
         .tabsets
         .values()
@@ -307,7 +349,10 @@ pub(crate) fn housekeeping(app: &mut App, ctx: &egui::Context) {
             _ => None,
         })
         .collect();
-    app.feat.docs.entries.retain(|k, e| open.contains(k) || e.doc.needs_person() || e.doc.saving());
+    if let Some(crate::state::Modal::FilePreview { ws, path }) = &app.ui.modal {
+        open.insert((*ws, path.clone()));
+    }
+    st.entries.retain(|k, e| open.contains(k) || e.doc.needs_person() || e.doc.saving());
 }
 
 /// After a reconnect the disk may have changed: check again before trusting the base.
@@ -335,7 +380,7 @@ fn keys(app: &App, ctx: &egui::Context, rect: egui::Rect, e: &mut Entry, acts: &
         || app.ui.modal.is_some()
         || app.ui.palette_open
         || app.shell.center.picker_open()
-        || app.shell.modal.stop.is_some()
+        || app.shell.modal.confirmation_open()
     {
         return;
     }
@@ -590,6 +635,26 @@ fn apply(app: &mut App, ctx: &egui::Context, key: &DocKey, act: Act) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_preview_uses_its_workspace_and_reuses_the_document_tab() {
+        let mut app = App::offline(&egui::Context::default());
+        let ws = WsKey { host: HostKey::Device(uuid::Uuid::from_u128(1)), id: uuid::Uuid::nil() };
+        app.ui.selected_ws = Some(ws);
+        let conversation = app.ui.open_tab(ws, TabKind::Start);
+        open_preview(&mut app, ws, "report.md", true);
+        let key = (ws, "report.md".to_owned());
+        assert!(app.feat.docs.entries[&key].ui.preview);
+        assert!(app.feat.docs.entries[&key].ui.preview_from_other_device);
+        let tab = app.ui.tabset(&ws).unwrap().focused_tab().unwrap();
+        assert_ne!(tab, conversation);
+        open_preview(&mut app, ws, "report.md", true);
+        let set = app.ui.tabset_mut(&ws);
+        assert_eq!(set.focused_tab(), Some(tab));
+        assert_eq!(set.pane_count(), 1);
+        set.select_tab(conversation);
+        assert_eq!(set.focused_tab(), Some(conversation));
+    }
 
     #[test]
     fn focused_document_shortcuts_yield_to_picker_and_stop_overlays() {

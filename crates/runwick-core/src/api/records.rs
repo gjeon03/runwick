@@ -241,6 +241,55 @@ pub struct SearchResult {
     pub index_error: Option<String>,
 }
 
+/// Transcript order can tie across imported histories. The UUID breaks ties in the
+/// same order on the execution host and a synced copy.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ConversationCursor {
+    pub seq: i64,
+    pub id: MessageId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct ConversationQuery {
+    pub session_id: SessionId,
+    /// Exclusive upper bound. Omit to read the newest dialogue.
+    #[serde(default)]
+    pub before: Option<ConversationCursor>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConversationMessage {
+    pub seq: i64,
+    pub id: MessageId,
+    pub role: Role,
+    pub text: String,
+    /// More UTF-8 bytes are available through records.message_text_page.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ConversationPage {
+    /// Main user and assistant messages, oldest first within the page.
+    pub messages: Vec<ConversationMessage>,
+    pub has_older: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct MessageTextQuery {
+    pub session_id: SessionId,
+    pub id: MessageId,
+    /// UTF-8 byte offset. Start at zero or at the byte length of the preview.
+    #[serde(default)]
+    pub offset: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MessageTextPage {
+    pub text: String,
+    /// Continue at this absolute byte offset to read the rest of the same message.
+    pub next_offset: Option<u64>,
+}
+
 /// What to read around.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -384,6 +433,8 @@ pub struct TurnInfo {
 method!(RecordsStatus, "records.status", StatusQuery => Vec<CaptureStatus>, [topic::MESSAGES, topic::SESSIONS]);
 method!(RecordsSearchPage, "records.search_page", PageQuery => SearchPage, [topic::MESSAGES, topic::PINS, topic::SESSIONS]);
 method!(RecordsSearch, "records.search", SearchQuery => SearchResult, [topic::MESSAGES, topic::PINS, topic::SESSIONS]);
+method!(RecordsConversationPage, "records.conversation_page", ConversationQuery => ConversationPage, [topic::MESSAGES]);
+method!(RecordsMessageTextPage, "records.message_text_page", MessageTextQuery => MessageTextPage, [topic::MESSAGES]);
 method!(RecordsContext, "records.context", ContextQuery => Context, [topic::MESSAGES, topic::PINS, topic::SESSIONS]);
 method!(RecordsTurn, "records.turn", ById => TurnInfo, [topic::MESSAGES]);
 // Read the transcript of a session now (also for ended sessions, e.g. after "기록 파일 없음").

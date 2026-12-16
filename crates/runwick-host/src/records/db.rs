@@ -274,7 +274,10 @@ pub fn store_items(
 /// First user message of a session, for an automatic title.
 pub fn first_user_text(c: &Connection, id: SessionId) -> rusqlite::Result<Option<String>> {
     c.query_row(
-        "SELECT text FROM messages WHERE session_id = ?1 AND role = 'user' AND sidechain = 0 ORDER BY seq LIMIT 1",
+        // Keep the main-dialogue predicate explicit so SQLite uses the sparse conversation
+        // index even before a session full of tool calls gets its first user message.
+        "SELECT text FROM messages WHERE session_id = ?1 AND sidechain = 0
+            AND role IN ('user','assistant') AND role='user' ORDER BY seq,id LIMIT 1",
         [id],
         |r| r.get(0),
     )

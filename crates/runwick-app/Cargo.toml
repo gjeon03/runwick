@@ -21,6 +21,9 @@ eframe.workspace = true
 egui.workspace = true
 egui_extras.workspace = true
 egui_commonmark.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
+url = "2"
+percent-encoding = "2"
 rfd.workspace = true
 alacritty_terminal.workspace = true
 similar.workspace = true
@@ -32,4 +35,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 objc2-foundation.workspace = true
-objc2-app-kit = { workspace = true, features = ["NSApplication", "NSMenu", "NSMenuItem"] }
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSMenu", "NSMenuItem", "NSWindow", "NSGraphics"] }
+
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKContentRuleList", "WKContentRuleListStore", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKUserContentController", "WKWebsiteDataStore", "WKWebView", "WKWebViewConfiguration"] }
+block2 = "0.6"

@@ -10,6 +10,7 @@
 //! - [`session_messages`]: the newest messages of one session (handoff)
 
 mod capture;
+mod conversation;
 mod db;
 mod locate;
 mod parse;
@@ -123,6 +124,11 @@ pub const MIGRATIONS: &[Migration] = &[
              UPDATE record_search_state SET generation = randomblob(16);
          END;",
     ),
+    (
+        "records_conversation_order",
+        "CREATE INDEX messages_conversation_order ON messages(session_id, seq, id)
+         WHERE sidechain=0 AND role IN ('user','assistant');",
+    ),
 ];
 
 async fn collector(host: &Host) -> Arc<Collector> {
@@ -199,6 +205,12 @@ pub fn register(r: &mut Router) {
     r.add::<RecordsSearch, _, _>(
         |ctx: Ctx, q: SearchQuery| async move { searched(&ctx.host, q, search::Among::All).await },
     );
+    r.add::<RecordsConversationPage, _, _>(|ctx: Ctx, q: ConversationQuery| async move {
+        blocking(&ctx.host, move |store| conversation::page(store, &q)).await
+    });
+    r.add::<RecordsMessageTextPage, _, _>(|ctx: Ctx, q: MessageTextQuery| async move {
+        blocking(&ctx.host, move |store| conversation::text(store, &q)).await
+    });
     r.add::<RecordsContext, _, _>(|ctx: Ctx, q: ContextQuery| async move {
         blocking(&ctx.host, move |s| {
             s.with(|c| db::context(c, &q))
