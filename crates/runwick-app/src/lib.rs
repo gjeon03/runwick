@@ -56,8 +56,6 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
         }
     };
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    // Held until the window closes: the menu bar process steps aside while it is held.
-    let _window_lock = presence::hold_window_lock();
     eframe::run_native("Runwick", options, Box::new(move |cc| Ok(Box::new(App::new(cc, opts.exe)))))
         .map_err(|e| anyhow::anyhow!("{e}"))
 }

@@ -15,11 +15,11 @@ use crate::state::{Modal, Page, RightPanel, WsKey};
 use runwick_core::api::sessions::Phase;
 use runwick_core::paths;
 use std::fs::{File, OpenOptions, TryLockError};
+use std::io;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
 use uuid::Uuid;
 
 /// Host key/value preference (`kv.get`/`kv.put`, JSON bool): show the menu bar icon after the
@@ -30,33 +30,117 @@ pub fn menubar_enabled(value: Option<&serde_json::Value>) -> bool {
     value.and_then(serde_json::Value::as_bool).unwrap_or(true)
 }
 
-fn window_lock_path() -> PathBuf {
-    paths::home().join("gui.lock")
+fn lock_file(home: &Path, name: &str) -> io::Result<File> {
+    OpenOptions::new().create(true).truncate(false).write(true).open(home.join(name))
 }
 
-/// Taken by the window for its whole life. Shared, so a second window does not fail; the menu
-/// bar only probes it for a moment, so a short retry covers that probe.
+fn hold_window_at(home: &Path) -> io::Result<File> {
+    std::fs::create_dir_all(home)?;
+    // A last window can be awaiting the idle shutdown reply. Register before connecting
+    // to the host, after that window finishes closing or cancels its shutdown.
+    let gate = lock_file(home, "gui-transition.lock")?;
+    gate.lock_shared()?;
+    let window = lock_file(home, "gui.lock")?;
+    window.lock_shared()?;
+    Ok(window)
+}
+
+/// A shared presence lock for a window that only needs to announce its lifetime.
 pub fn hold_window_lock() -> Option<File> {
-    std::fs::create_dir_all(paths::home()).ok()?;
-    let file = OpenOptions::new().create(true).truncate(false).write(true).open(window_lock_path()).ok()?;
-    for _ in 0..50 {
-        match file.try_lock_shared() {
-            Ok(()) => return Some(file),
-            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+    hold_window_at(&paths::home()).ok()
+}
+
+pub(crate) struct WindowPresence {
+    home: PathBuf,
+    window: Option<File>,
+    /// Acquired only by a confirmed last window, through shutdown or cancellation.
+    closing: Option<File>,
+    #[cfg(test)]
+    offline: bool,
+}
+
+impl WindowPresence {
+    pub(crate) fn register() -> Self {
+        Self::at(paths::home())
+    }
+
+    fn at(home: PathBuf) -> Self {
+        let window = hold_window_at(&home).inspect_err(|e| tracing::warn!("window lock unavailable: {e}")).ok();
+        Self {
+            home,
+            window,
+            closing: None,
+            #[cfg(test)]
+            offline: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn offline() -> Self {
+        Self { home: PathBuf::new(), window: None, closing: None, offline: true }
+    }
+
+    /// Commit an idle quit. A remaining window keeps the host, while the last window
+    /// excludes new registrations until the shutdown reply is handled.
+    pub(crate) fn begin_idle_quit(&mut self) -> bool {
+        #[cfg(test)]
+        if self.offline {
+            return true;
+        }
+        if self.closing.is_some() {
+            return true;
+        }
+        self.claim_last().unwrap_or_else(|e| {
+            tracing::warn!("could not establish last window: {e}");
+            false
+        })
+    }
+
+    fn claim_last(&mut self) -> io::Result<bool> {
+        let Some(window) = &self.window else { return Ok(false) };
+        let gate = lock_file(&self.home, "gui-transition.lock")?;
+        gate.lock()?;
+        window.unlock()?;
+        match window.try_lock() {
+            Ok(()) => {
+                // Retain shared presence even if a later host reply keeps this window open.
+                window.unlock()?;
+                window.lock_shared()?;
+                self.closing = Some(gate);
+                Ok(true)
+            }
+            Err(TryLockError::WouldBlock) => {
+                // This window is committed to closing. Its peer can now claim the last quit.
+                self.window.take();
+                Ok(false)
+            }
             Err(TryLockError::Error(e)) => {
-                tracing::warn!("window lock unavailable: {e}");
-                return None;
+                window.lock_shared()?;
+                Err(e)
             }
         }
     }
-    None
+
+    pub(crate) fn cancel_idle_quit(&mut self) {
+        self.closing.take();
+    }
 }
 
 /// Whether a Runwick window for this `RUNWICK_HOME` is open right now.
 pub fn window_open() -> bool {
-    let Ok(file) = OpenOptions::new().write(true).open(window_lock_path()) else {
+    window_open_at(&paths::home())
+}
+
+fn window_open_at(home: &Path) -> bool {
+    let Ok(file) = OpenOptions::new().write(true).open(home.join("gui.lock")) else {
         return false;
     };
+    // Do not take the menu's exclusive probe between a window releasing its shared
+    // lock and checking for peers. During that transition a window is present.
+    let gate = lock_file(home, "gui-transition.lock").ok();
+    if gate.as_ref().is_some_and(|g| matches!(g.try_lock_shared(), Err(TryLockError::WouldBlock))) {
+        return true;
+    }
     match file.try_lock() {
         Ok(()) => {
             let _ = file.unlock();
@@ -188,6 +272,52 @@ fn spawn_menubar(exe: &std::path::Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_idle_quits_leave_one_window_responsible_for_shutdown() {
+        use std::sync::{Arc, Barrier};
+
+        let home = std::env::temp_dir().join(format!("runwick-window-{}", Uuid::new_v4()));
+        let a = WindowPresence::at(home.clone());
+        let b = WindowPresence::at(home.clone());
+        assert!(window_open_at(&home));
+        let ready = Arc::new(Barrier::new(2));
+        let handles = [a, b].map(|mut window| {
+            let ready = ready.clone();
+            std::thread::spawn(move || {
+                ready.wait();
+                let last = window.begin_idle_quit();
+                (last, window)
+            })
+        });
+        let windows = handles.map(|handle| handle.join().unwrap());
+        assert_eq!(windows.iter().filter(|(last, _)| *last).count(), 1);
+        assert!(window_open_at(&home));
+        drop(windows);
+        assert!(!window_open_at(&home));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_last_quit_keeps_presence_and_allows_a_new_window() {
+        let home = std::env::temp_dir().join(format!("runwick-window-{}", Uuid::new_v4()));
+        let mut a = WindowPresence::at(home.clone());
+        assert!(a.begin_idle_quit());
+        assert!(a.begin_idle_quit());
+        assert!(window_open_at(&home));
+        let gate = lock_file(&home, "gui-transition.lock").unwrap();
+        assert!(matches!(gate.try_lock_shared(), Err(TryLockError::WouldBlock)));
+        a.cancel_idle_quit();
+        assert!(window_open_at(&home));
+        let mut b = WindowPresence::at(home.clone());
+        assert!(!a.begin_idle_quit());
+        assert!(b.begin_idle_quit());
+        drop(b);
+        // The first window can still be finishing its UI teardown.
+        assert!(!window_open_at(&home));
+        drop(a);
+        std::fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn open_requests_round_trip_and_reject_unknown_values() {

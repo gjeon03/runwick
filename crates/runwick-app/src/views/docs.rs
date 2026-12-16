@@ -250,10 +250,19 @@ pub fn save_drafts(app: &mut App) {
     drafts::flush(app);
 }
 
+pub(crate) fn drafts_ready_for_shutdown(app: &mut App) -> Result<bool, RpcError> {
+    drafts::ready_for_shutdown(app)
+}
+
 /// Host events: restore drafts once this computer's host is connected.
 pub fn on_event(app: &mut App, host: HostKey, topic: &str, _data: &serde_json::Value) {
     if host == HostKey::Local && topic == crate::client::EVENT_CONN_READY {
         drafts::restore(app);
+    } else if host == HostKey::Local && topic == crate::client::EVENT_CONN_LOST {
+        crate::shell::layout::continue_shutdown_save(
+            app,
+            Err(RpcError::new(codes::DISCONNECTED, "실행 관리자 연결이 끊겼어요")),
+        );
     }
 }
 

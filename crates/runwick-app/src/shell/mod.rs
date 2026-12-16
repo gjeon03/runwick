@@ -113,6 +113,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
     titlebar::show(app, ui, page);
     // A window the host refused shows why and what to do, instead of failing lists.
     if crate::views::window_refusal::show(app, ui) {
+        if matches!(app.ui.modal, Some(crate::state::Modal::Quit))
+            && !crate::views::lifecycle::show_quit_modal(app, &ctx)
+        {
+            app.ui.modal = None;
+        }
         toasts::show(app, &ctx);
         return;
     }

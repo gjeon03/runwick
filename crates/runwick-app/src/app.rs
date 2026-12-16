@@ -28,6 +28,7 @@ pub struct Features {
 }
 
 pub struct App {
+    pub(crate) window_presence: crate::presence::WindowPresence,
     pub hub: Hub,
     pub ui: UiState,
     pub feat: Features,
@@ -48,6 +49,7 @@ impl App {
         theme::install_fonts(ctx);
         theme::apply_style(ctx);
         Self {
+            window_presence: crate::presence::WindowPresence::offline(),
             hub: Hub::offline(ctx.clone()),
             ui: UiState::default(),
             feat: Features::default(),
@@ -63,6 +65,7 @@ impl App {
     }
 
     pub fn new(cc: &eframe::CreationContext<'_>, exe: PathBuf) -> Self {
+        let window_presence = crate::presence::WindowPresence::register();
         theme::install_fonts(&cc.egui_ctx);
         theme::apply_style(&cc.egui_ctx);
         views::update::mark_started();
@@ -71,6 +74,7 @@ impl App {
         let ui =
             hook_env!("RUNWICK_UI_STATE").and_then(|s| serde_json::from_str::<UiState>(&s).ok()).unwrap_or_default();
         let mut app = Self {
+            window_presence,
             hub,
             ui,
             feat: Features::default(),
@@ -121,6 +125,7 @@ impl eframe::App for App {
         for (host, topic, data) in events {
             self.on_event(host, &topic, &data);
         }
+        views::lifecycle::advance_quit(self, ctx);
         // Saved general preferences (scale, motion, terminal keys and font) apply everywhere.
         views::settings::general::on_frame(self, ctx);
         views::notes::tick(self, ctx);

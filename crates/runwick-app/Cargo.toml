@@ -31,7 +31,7 @@ tracing.workspace = true
 memmap2 = "0.9"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
-# ⌘Q reaches the window instead of the default application menu (views/lifecycle.rs).
+# Route the native Quit menu item and its shortcut through the session-aware quit flow.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 objc2-foundation.workspace = true

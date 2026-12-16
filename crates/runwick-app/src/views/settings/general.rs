@@ -168,7 +168,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 egui::Label::new(
                     RichText::new(
                         "창을 닫아도 실행 중인 CLI와 기록 수집은 계속돼요. 다시 열면 같은 화면으로 이어집니다. \
-                         실행까지 모두 끝내려면 명령 팔레트(⌘K)의 ‘작업까지 종료’를 쓰세요.",
+                         ⌘Q를 누르면 실행 중인 작업을 확인할 수 있어요. 작업이 없으면 마지막 창과 실행 관리자가 함께 종료돼요.",
                     )
                     .font(font(12.5))
                     .color(c::TEXT_2),

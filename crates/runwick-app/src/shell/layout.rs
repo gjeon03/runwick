@@ -7,10 +7,13 @@ use crate::App;
 use crate::client::HostKey;
 use crate::state::{TabKind, UiState, WsKey};
 use runwick_core::api::host::{KvGet, KvKey, KvPut, KvSet};
+use runwick_core::rpc::{RpcError, codes};
 use std::time::{Duration, Instant};
 
 pub const KEY: &str = "ui.layout";
 const DEBOUNCE: Duration = Duration::from_secs(1);
+
+type ShutdownSave = Box<dyn FnOnce(&mut App, Result<(), RpcError>) + Send>;
 
 #[derive(Default)]
 pub struct State {
@@ -20,7 +23,11 @@ pub struct State {
     fixed: bool,
     requested: bool,
     last_saved: Option<String>,
+    /// The in-memory fallback after a failed restore. A retry must preserve newer local edits.
+    unread_baseline: Option<String>,
     dirty_since: Option<Instant>,
+    pending_writes: usize,
+    shutdown_save: Option<ShutdownSave>,
 }
 
 impl State {
@@ -36,21 +43,42 @@ pub fn is_restored(app: &App) -> bool {
 
 /// First connection to this computer's host: fetch the saved layout once.
 pub fn on_connected(app: &mut App) {
-    if app.shell.layout.restored || app.shell.layout.requested {
+    let st = &app.shell.layout;
+    if st.requested || (st.restored && st.unread_baseline.is_none()) {
         return;
     }
     app.shell.layout.requested = true;
     app.hub.call::<KvGet>(HostKey::Local, KvKey { key: KEY.into() }, |app, res| {
+        let stored = match res {
+            Ok(stored) => stored,
+            Err(e) => {
+                tracing::warn!("layout restore failed: {}", e.message);
+                // Keep the existing offline layout usable after an unsuccessful restore.
+                app.shell.layout.restored = true;
+                app.shell.layout.requested = false;
+                let layout = &mut app.shell.layout;
+                if layout.unread_baseline.is_none() {
+                    layout.unread_baseline = serde_json::to_string(&app.ui).ok();
+                    layout.last_saved = layout.unread_baseline.clone();
+                }
+                continue_shutdown_save(app, Err(e));
+                return;
+            }
+        };
         app.shell.layout.restored = true;
-        match res {
-            Ok(Some(v)) => match serde_json::from_value::<UiState>(without_retired(v)) {
-                Ok(saved) => apply(app, saved),
+        let baseline = app.shell.layout.unread_baseline.take();
+        let edited_during_outage = baseline.is_some() && serde_json::to_string(&app.ui).ok() != baseline;
+        app.shell.layout.last_saved = None;
+        if !edited_during_outage && let Some(value) = stored {
+            match serde_json::from_value::<UiState>(without_retired(value)) {
+                Ok(saved) => {
+                    apply(app, saved);
+                    app.shell.layout.last_saved = serde_json::to_string(&app.ui).ok();
+                }
                 Err(e) => tracing::warn!("saved layout ignored: {e}"),
-            },
-            Ok(None) => {}
-            Err(e) => tracing::warn!("layout restore failed: {}", e.message),
+            }
         }
-        app.shell.layout.last_saved = serde_json::to_string(&app.ui).ok();
+        continue_shutdown_save(app, Ok(()));
     });
 }
 
@@ -107,7 +135,7 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
     let since = *app.shell.layout.dirty_since.get_or_insert_with(Instant::now);
     let waited = since.elapsed();
     if waited >= DEBOUNCE {
-        save_now(app, now_json);
+        let _ = save_now(app, now_json);
     } else {
         ctx.request_repaint_after(DEBOUNCE - waited);
     }
@@ -121,23 +149,73 @@ pub fn flush(app: &mut App) {
     if let Ok(json) = serde_json::to_string(&app.ui)
         && app.shell.layout.last_saved.as_deref() != Some(json.as_str())
     {
-        save_now(app, json);
+        let _ = save_now(app, json);
     }
 }
 
-fn save_now(app: &mut App, json: String) {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else { return };
+fn save_now(app: &mut App, json: String) -> Result<(), RpcError> {
+    let value = serde_json::from_str(&json).map_err(RpcError::internal)?;
     if !app.hub.state(HostKey::Local).is_connected() {
-        return;
+        return Err(RpcError::new(codes::DISCONNECTED, "실행 관리자에 연결되지 않아 창 배치를 저장하지 못했어요"));
     }
     app.shell.layout.last_saved = Some(json);
     app.shell.layout.dirty_since = None;
+    app.shell.layout.pending_writes += 1;
     app.hub.call::<KvPut>(HostKey::Local, KvSet { key: KEY.into(), value }, |app, res| {
-        if res.is_err() {
-            // Try again on the next change.
-            app.shell.layout.last_saved = None;
+        let st = &mut app.shell.layout;
+        st.pending_writes -= 1;
+        if res.is_err() || st.pending_writes > 0 {
+            st.last_saved = None;
         }
+        continue_shutdown_save(app, res);
     });
+    Ok(())
+}
+
+/// Ensure any older writes have settled and both snapshots match the current window.
+pub(crate) fn save_before_shutdown(app: &mut App, done: impl FnOnce(&mut App, Result<(), RpcError>) + Send + 'static) {
+    if app.shell.layout.shutdown_save.is_some() {
+        done(app, Err(RpcError::new(codes::BUSY, "종료 전에 창 상태를 저장하고 있어요")));
+        return;
+    }
+    app.shell.layout.shutdown_save = Some(Box::new(done));
+    continue_shutdown_save(app, Ok(()));
+}
+
+/// Each reply rechecks both current snapshots, including edits made during the save.
+pub(crate) fn continue_shutdown_save(app: &mut App, result: Result<(), RpcError>) {
+    if app.shell.layout.shutdown_save.is_none() {
+        return;
+    }
+    let result = result.and_then(|()| shutdown_snapshots_ready(app));
+    if matches!(result, Ok(false)) {
+        return;
+    }
+    let done = app.shell.layout.shutdown_save.take().expect("pending shutdown save");
+    done(app, result.map(|_| ()));
+}
+
+fn shutdown_snapshots_ready(app: &mut App) -> Result<bool, RpcError> {
+    if !app.hub.state(HostKey::Local).is_connected() {
+        return Err(RpcError::new(codes::DISCONNECTED, "실행 관리자에 연결되지 않아 창 상태를 저장하지 못했어요"));
+    }
+    // Read saved values first so an early quit cannot overwrite drafts or a layout still loading.
+    if !app.shell.layout.restored || app.shell.layout.unread_baseline.is_some() {
+        on_connected(app);
+        return Ok(false);
+    }
+    if !crate::views::docs::drafts_ready_for_shutdown(app)? || app.shell.layout.pending_writes > 0 {
+        return Ok(false);
+    }
+    if app.shell.layout.fixed {
+        return Ok(true);
+    }
+    let json = serde_json::to_string(&app.ui).map_err(RpcError::internal)?;
+    if app.shell.layout.last_saved.as_deref() == Some(&json) {
+        return Ok(true);
+    }
+    save_now(app, json)?;
+    Ok(false)
 }
 
 /// Drop selections and tabs that point at records that no longer exist or are archived, and
@@ -267,3 +345,6 @@ mod tests {
         assert_eq!(set.focused_tab(), Some(1));
     }
 }
+
+#[cfg(test)]
+mod shutdown_tests;

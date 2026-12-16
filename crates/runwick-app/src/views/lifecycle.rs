@@ -1,10 +1,9 @@
 //! Quitting and coming back (Quit.dc.html, Reboot.dc.html).
 //!
-//! - ⌘Q opens `작업까지 종료` when managed runs are alive (otherwise the window just closes):
+//! - ⌘Q opens `작업까지 종료` when managed runs are alive. The last window quits its idle host:
 //!   it shows the runs that will stop (grouped with the session that delegated them) and whether
 //!   each can be resumed, asks the host to stop them and closes once the host confirmed.
-//!   `창만 닫기` closes the window; runs keep going. The menu's own "Quit" item (mouse) keeps
-//!   closing the window only — the runs survive either way.
+//!   `창만 닫기` closes the window; runs keep going.
 //! - After a reboot (runs that were alive when the host went away): choose which sessions to
 //!   resume. Nothing runs by itself; an agent resumes its saved conversation, a shell starts anew,
 //!   and a session without a saved conversation id can only be read. The same choice follows a
@@ -19,22 +18,25 @@ use egui::{CornerRadius, Margin, RichText};
 use runwick_core::api::host::{HostShutdown, Leftover, ShutdownParams};
 use runwick_core::api::records::{CaptureStatus, RecordsStatus, StatusQuery};
 use runwick_core::api::sessions::{
-    ExpectedRun, Restart, RestartObserved, SessionId, SessionInfo, SessionUpdate,
+    ExpectedRun, Restart, RestartObserved, SessionId, SessionInfo, SessionQuery, SessionUpdate,
     SessionsRestartObserved, SessionsUpdate, Tool,
 };
 use serde_json::Value;
 use std::collections::HashSet;
+
+#[cfg(target_os = "macos")]
+mod quit_menu;
 
 #[derive(Default)]
 pub struct State {
     /// Look for interrupted sessions once this computer's host answers.
     check_resume: bool,
     offered: bool,
+    /// An application quit can proceed without confirmation once the host reports no work.
+    quit_if_idle: bool,
     stopping: bool,
     stopped: Option<String>,
     resume_pick: Option<HashSet<SessionId>>,
-    /// ⌘Q was taken away from the application menu so the window sees it.
-    quit_key_freed: bool,
     /// After 작업까지 종료: runs the host could not stop completely (title, live processes).
     leftovers: Option<Vec<(String, Vec<String>)>>,
     /// Sessions stopped to restart the host for an app update, offered with the interrupted ones.
@@ -66,64 +68,58 @@ pub fn on_event(app: &mut App, host: HostKey, topic: &str, _data: &Value) {
 
 /// Every frame, before widgets see the keys: ⌘Q, and the resume choice once after connecting.
 pub fn tick(app: &mut App, ctx: &egui::Context, composing: bool) {
-    if !app.feat.lifecycle.quit_key_freed {
-        app.feat.lifecycle.quit_key_freed = true;
-        free_quit_key();
-    }
     let quit = !composing
         && ctx.input_mut(|i| i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Q)));
     if quit {
-        request_quit(app, ctx);
+        request_quit(app);
+        ctx.request_repaint();
     }
-    offer_resume(app);
+    if !app.feat.lifecycle.stopping {
+        offer_resume(app);
+    }
 }
 
-/// ⌘Q: ask when managed runs are alive or documents are unsaved; otherwise close the window.
-fn request_quit(app: &mut App, ctx: &egui::Context) {
-    if matches!(app.ui.modal, Some(Modal::Quit | Modal::Resume(_))) {
+/// The host checks for a concurrent start before accepting an idle quit.
+fn request_quit(app: &mut App) {
+    if app.feat.lifecycle.stopping || matches!(app.ui.modal, Some(Modal::Quit)) {
         return;
     }
-    let alive = match data::all_sessions(app, HostKey::Local).data {
-        Some(list) => {
-            list.iter().any(|s| data::status(&s.session, data::live_of(app, HostKey::Local, s).as_ref()).alive)
-        }
-        // Not known yet (host not answering): the dialog says what it can.
-        None => true,
-    };
     crate::views::notes::flush(app, crate::views::notes::model::Flush::WindowClose);
-    if alive || !unsaved_docs(app).is_empty() {
-        app.ui.modal = Some(Modal::Quit);
-    } else {
-        crate::views::docs::save_drafts(app);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-    }
+    app.feat.lifecycle.quit_if_idle = true;
+    app.ui.modal = Some(Modal::Quit);
 }
 
-/// The application menu's "Quit" item owns ⌘Q and would end the app before the window sees the
-/// key; leave the item (mouse) and give the key to the window.
-#[cfg(target_os = "macos")]
-fn free_quit_key() {
-    use objc2::{MainThreadMarker, sel};
-    use objc2_app_kit::NSApplication;
-    use objc2_foundation::NSString;
-    let Some(mtm) = MainThreadMarker::new() else {
-        return;
-    };
-    let app = NSApplication::sharedApplication(mtm);
-    let Some(menu) = app.mainMenu().and_then(|m| m.itemAtIndex(0)).and_then(|i| i.submenu()) else {
-        return;
-    };
-    for i in 0..menu.numberOfItems() {
-        if let Some(item) = menu.itemAtIndex(i)
-            && item.action() == Some(sel!(terminate:))
-        {
-            item.setKeyEquivalent(&NSString::from_str(""));
-        }
-    }
+fn quit_sessions(app: &mut App) -> crate::client::Query<Vec<SessionInfo>> {
+    let query = SessionQuery { include_hidden: true, activity_for: Some(Vec::new()), ..Default::default() };
+    app.hub.session_list(HostKey::Local, &query)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn free_quit_key() {}
+fn alive(app: &App, row: &SessionInfo) -> bool {
+    data::status(&row.session, data::live_of(app, HostKey::Local, row).as_ref()).alive
+}
+
+/// AppKit can deliver Quit while the window is hidden and eframe runs logic without drawing.
+pub(crate) fn advance_quit(app: &mut App, ctx: &egui::Context) {
+    #[cfg(target_os = "macos")]
+    if quit_menu::take(ctx) {
+        request_quit(app);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+    if !app.feat.lifecycle.quit_if_idle || !matches!(app.ui.modal, Some(Modal::Quit)) {
+        return;
+    }
+    let q = quit_sessions(app);
+    if q.error.is_some() || !app.hub.state(HostKey::Local).is_connected() {
+        return;
+    }
+    let Some(rows) = q.data else { return };
+    app.feat.lifecycle.quit_if_idle = false;
+    if !rows.iter().any(|row| alive(app, row)) && unsaved_docs(app).is_empty() && !crate::views::notes::has_unsaved(app)
+    {
+        stop_and_quit(app, ctx, false);
+    }
+}
 
 /// Open the resume choice by itself only for interrupted sessions it was not shown for yet
 /// (`UiState::resume_seen`, saved with the layout, so it is read only after the layout is back).
@@ -271,19 +267,29 @@ enum QuitAct {
 }
 
 pub fn show_quit_modal(app: &mut App, ctx: &egui::Context) -> bool {
+    if app.feat.lifecycle.stopping {
+        // Keep the document editor out of focus while the last writes are acknowledged.
+        dialog(ctx, "quit-progress", 360.0, |ui| {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("기록을 보존하고 Runwick을 종료하는 중이에요.");
+            });
+        });
+        return true;
+    }
     if let Some(left) = app.feat.lifecycle.leftovers.clone() {
         return show_leftovers(app, ctx, &left);
     }
-    let q = data::all_sessions(app, HostKey::Local);
+    let q = quit_sessions(app);
     // Without an answer from the host nothing can be stopped from here; the window can close.
-    let known = q.data.is_some();
-    let list: Vec<SessionInfo> = q.data.map(|l| l.as_ref().clone()).unwrap_or_default();
-    let statuses = capture_statuses(app);
-    let running: Vec<SessionInfo> = list
-        .iter()
-        .filter(|s| data::status(&s.session, data::live_of(app, HostKey::Local, s).as_ref()).alive)
-        .cloned()
-        .collect();
+    let connected = app.hub.state(HostKey::Local).is_connected();
+    let known = q.data.is_some() && q.error.is_none() && connected;
+    let checking = q.loading && q.error.is_none() && connected;
+    let list = q.data.unwrap_or_default();
+    let running: Vec<SessionInfo> = list.iter().filter(|s| alive(app, s)).cloned().collect();
+    let unsaved = unsaved_docs(app);
+    let unsaved_notes = crate::views::notes::has_unsaved(app);
+    let statuses = if running.is_empty() { None } else { capture_statuses(app) };
     let ids: HashSet<SessionId> = running.iter().map(|s| s.session.id).collect();
     // Groups: a running session with running workers, then everything else.
     let mut groups: Vec<(String, Vec<SessionInfo>)> = Vec::new();
@@ -317,17 +323,17 @@ pub fn show_quit_modal(app: &mut App, ctx: &egui::Context) -> bool {
             (t, g)
         })
         .collect();
-    let unsaved = unsaved_docs(app);
     let st = &app.feat.lifecycle;
-    let stopping = st.stopping;
     let stopped = st.stopped.clone();
     let mut act = None;
     let ((), close) = dialog(ctx, "quit", 560.0, |ui| {
-        if !known {
+        if !known && checking {
+            dialog_title(ui, "실행 중인 작업을 확인하고 있어요", None);
+        } else if !known {
             dialog_title(
                 ui,
                 "실행 상태를 확인하지 못했어요",
-                Some("호스트가 응답하지 않아 실행을 멈출 수 없어요. 창만 닫으면 실행 중인 작업은 그대로 계속돼요."),
+                Some("이 창에서 실행 상태를 확인할 수 없어요. 창만 닫으면 백그라운드 작업은 계속돼요."),
             );
         } else {
             let title = if running.is_empty() {
@@ -380,6 +386,9 @@ pub fn show_quit_modal(app: &mut App, ctx: &egui::Context) -> bool {
                     .color(c::TEXT),
             );
         }
+        if unsaved_notes {
+            ui.label("노트를 저장한 뒤 실행 관리자를 종료할 수 있어요.");
+        }
         if !running.is_empty() {
             ui.label(RichText::new("실제로 멈췄는지 확인한 뒤에 종료로 표시해요.").font(font(12.5)).color(c::TEXT));
             ui.add(
@@ -398,53 +407,55 @@ pub fn show_quit_modal(app: &mut App, ctx: &egui::Context) -> bool {
         }
         ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let label = if stopping {
-                "멈추는 중…"
-            } else if running.is_empty() {
-                "종료"
-            } else {
-                "작업까지 종료"
-            };
+            let label = if running.is_empty() { "종료" } else { "작업까지 종료" };
             let b = egui::Button::new(
                 RichText::new(label).font(medium(12.5)).color(egui::Color32::from_rgb(0x2B, 0x0A, 0x0E)),
             )
             .fill(c::ROSE)
             .min_size(egui::vec2(0.0, 32.0))
             .corner_radius(CornerRadius::same(7));
-            if known && ui.add_enabled(!stopping, b).clicked() {
-                act = Some(QuitAct::StopAll);
+            if known {
+                let stop = ui.add_enabled(!unsaved_notes, b);
+                crate::terminal::verify::target("quit:종료", stop.rect);
+                if stop.clicked() {
+                    act = Some(QuitAct::StopAll);
+                }
             }
-            if !running.is_empty() || !known {
+            if !running.is_empty() || !known || unsaved_notes {
                 let w = egui::Button::new(RichText::new("창만 닫기").font(medium(12.5)).color(c::TEXT_STRONG))
                     .fill(c::LINE_STRONG)
                     .min_size(egui::vec2(0.0, 32.0))
                     .corner_radius(CornerRadius::same(7));
-                if ui
-                    .add_enabled(!stopping, w)
-                    .on_hover_text("실행은 계속돼요. 다시 열면 같은 실행에 연결돼요")
-                    .clicked()
-                {
+                let only = ui.add(w).on_hover_text("실행은 계속돼요. 다시 열면 같은 실행에 연결돼요");
+                crate::terminal::verify::target("quit:창만 닫기", only.rect);
+                if only.clicked() {
                     act = Some(QuitAct::WindowOnly);
                 }
             }
-            if ui.add_enabled(!stopping, egui::Button::new("취소").min_size(egui::vec2(0.0, 32.0))).clicked() {
+            let cancel = ui.add(egui::Button::new("취소").min_size(egui::vec2(0.0, 32.0)));
+            crate::terminal::verify::target("quit:취소", cancel.rect);
+            if cancel.clicked() {
                 act = Some(QuitAct::Cancel);
             }
         });
     });
     match act {
-        Some(QuitAct::StopAll) if !running.is_empty() => stop_and_quit(app, ctx),
-        Some(QuitAct::StopAll | QuitAct::WindowOnly) => {
+        Some(QuitAct::StopAll) => stop_and_quit(app, ctx, !running.is_empty()),
+        Some(QuitAct::WindowOnly) => {
             crate::views::docs::save_drafts(app);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         Some(QuitAct::Cancel) => {
+            app.feat.lifecycle.quit_if_idle = false;
             app.feat.lifecycle.stopped = None;
             return false;
         }
         None => {}
     }
-    stopping || !close
+    if close {
+        app.feat.lifecycle.quit_if_idle = false;
+    }
+    app.feat.lifecycle.stopping || !close
 }
 
 /// Runs the host could not stop completely, by session title (or a plain word when unknown).
@@ -507,14 +518,40 @@ fn show_leftovers(app: &mut App, ctx: &egui::Context, left: &[(String, Vec<Strin
     true
 }
 
-fn stop_and_quit(app: &mut App, ctx: &egui::Context) {
+fn stop_and_quit(app: &mut App, ctx: &egui::Context, stop_runs: bool) {
+    if app.feat.lifecycle.stopping {
+        return;
+    }
     app.feat.lifecycle.stopping = true;
+    crate::views::history::commit_title(app);
     let ctx = ctx.clone();
-    app.hub.call::<HostShutdown>(HostKey::Local, ShutdownParams { stop_runs: true }, move |app, res| {
+    crate::shell::layout::save_before_shutdown(app, move |app, saved| {
+        if let Err(e) = saved {
+            app.feat.lifecycle.stopping = false;
+            app.ui.modal = Some(Modal::Quit);
+            app.toast_error(&format!("종료 전 저장을 마치지 못했어요. {}", e.message));
+            return;
+        }
+        if crate::views::notes::has_unsaved(app) {
+            app.feat.lifecycle.stopping = false;
+            app.ui.modal = Some(Modal::Quit);
+            return;
+        }
+        if !stop_runs && !app.window_presence.begin_idle_quit() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        shutdown(app, ctx, stop_runs);
+    });
+}
+
+fn shutdown(app: &mut App, ctx: egui::Context, stop_runs: bool) {
+    app.hub.call::<HostShutdown>(HostKey::Local, ShutdownParams { stop_runs }, move |app, res| {
         app.feat.lifecycle.stopping = false;
         match res {
             Ok(r) if !r.leftovers.is_empty() => {
                 // Not everything stopped: say which runs, by name, and keep the window open.
+                app.window_presence.cancel_idle_quit();
                 let titles = data::all_sessions(app, HostKey::Local).data;
                 let named = leftover_rows(&r.leftovers, titles.as_deref().map(|v| v.as_slice()).unwrap_or(&[]));
                 app.hub.disconnect(HostKey::Local);
@@ -526,10 +563,16 @@ fn stop_and_quit(app: &mut App, ctx: &egui::Context) {
                 app.hub.disconnect(HostKey::Local);
                 app.feat.lifecycle.stopped =
                     Some(format!("실행 {}개를 멈췄어요 (강제 종료 {}개)", r.stopped.len(), r.killed.len()));
-                crate::views::docs::save_drafts(app);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            Err(e) => app.toast_error(&format!("작업을 멈추지 못했어요: {}", e.message)),
+            Err(e) => {
+                if !stop_runs {
+                    app.window_presence.cancel_idle_quit();
+                }
+                app.hub.invalidate(HostKey::Local, &[runwick_core::rpc::topic::SESSIONS]);
+                app.ui.modal = Some(Modal::Quit);
+                app.toast_error(&format!("실행 관리자를 종료하지 못했어요. {}", e.message));
+            }
         }
     });
 }

@@ -6,7 +6,9 @@ use super::Entry;
 use super::model::{Doc, Draft};
 use crate::App;
 use crate::client::HostKey;
+use crate::shell::layout;
 use runwick_core::api::host::{KvGet, KvKey, KvPut, KvSet};
+use runwick_core::rpc::{RpcError, codes};
 use std::time::{Duration, Instant};
 
 const KEY: &str = "docs.drafts";
@@ -20,7 +22,8 @@ pub struct State {
     /// Drafts were read (or there were none); only then may they be written.
     restored: bool,
     changed_at: Option<Instant>,
-    last_written: Option<String>,
+    last_written: Option<Vec<Draft>>,
+    pending_writes: usize,
 }
 
 /// Something about unsaved buffers changed; write the drafts soon.
@@ -46,12 +49,14 @@ pub fn restore(app: &mut App) {
                 // Keep trying later; never overwrite drafts we could not read.
                 tracing::warn!("drafts not restored: {}", e.message);
                 app.feat.docs.drafts.requested = false;
+                layout::continue_shutdown_save(app, Err(e));
                 return;
             }
         };
         app.feat.docs.drafts.restored = true;
-        let n = drafts.len();
-        for d in drafts {
+        let mut drafts = drafts;
+        drafts.sort_by(|a, b| (a.ws, &a.path).cmp(&(b.ws, &b.path)));
+        for d in &drafts {
             let key = (d.ws, d.path.clone());
             match app.feat.docs.entries.get_mut(&key) {
                 // Typed into before the drafts arrived: keep that buffer, it is newer.
@@ -59,57 +64,90 @@ pub fn restore(app: &mut App) {
                 // Opened (maybe still loading) before the drafts arrived: the draft replaces the
                 // untouched buffer and is checked against the disk like any restored draft.
                 Some(e) => {
-                    e.doc = Doc::from_draft(&d);
+                    e.doc = Doc::from_draft(d);
                     e.ui.reading = false;
                     e.ui.polling = false;
                 }
                 None => {
-                    app.feat.docs.entries.insert(key, Entry::new(Doc::from_draft(&d)));
+                    app.feat.docs.entries.insert(key, Entry::new(Doc::from_draft(d)));
                 }
             }
         }
-        if n > 0 {
-            app.feat.docs.drafts.last_written = None;
-            tracing::info!("restored {n} unsaved document(s)");
+        if !drafts.is_empty() {
+            tracing::info!("restored {} unsaved document(s)", drafts.len());
         }
+        app.feat.docs.drafts.last_written = Some(drafts);
+        layout::continue_shutdown_save(app, Ok(()));
     });
 }
 
-fn collect(app: &App) -> Vec<Draft> {
-    let mut v: Vec<Draft> = app
+fn collect(app: &App, include_large: bool) -> Vec<Draft> {
+    let mut drafts: Vec<Draft> = app
         .feat
         .docs
         .entries
         .values()
         .filter_map(|e| e.doc.draft())
-        .filter(|d| d.text.len() <= MAX_DRAFT_BYTES)
+        .filter(|d| include_large || d.text.len() <= MAX_DRAFT_BYTES)
         .collect();
-    v.sort_by(|a, b| (a.ws, &a.path).cmp(&(b.ws, &b.path)));
-    v
+    drafts.sort_by(|a, b| (a.ws, &a.path).cmp(&(b.ws, &b.path)));
+    drafts
 }
 
-fn write(app: &mut App) {
-    if !app.feat.docs.drafts.restored || !app.hub.state(HostKey::Local).is_connected() {
-        return;
+/// Dirty buffers can change again while the host is committing an earlier snapshot.
+fn write(app: &mut App, include_large: bool) -> Result<bool, RpcError> {
+    if !app.hub.state(HostKey::Local).is_connected() {
+        return Err(RpcError::new(codes::DISCONNECTED, "실행 관리자에 연결되지 않아 문서 초안을 저장하지 못했어요"));
     }
-    let drafts = collect(app);
-    // Compare without the save time so unchanged drafts are not rewritten.
-    let sig = drafts.iter().map(|d| format!("{:?}{}{}\u{1}", d.ws, d.path, d.text)).collect::<String>();
-    app.feat.docs.drafts.changed_at = None;
-    if app.feat.docs.drafts.last_written.as_deref() == Some(sig.as_str()) {
-        return;
+    if !app.feat.docs.drafts.restored {
+        return Ok(false);
     }
-    let Ok(value) = serde_json::to_value(&drafts) else {
-        return;
-    };
-    app.feat.docs.drafts.last_written = Some(sig);
+    let mut drafts = collect(app, include_large);
+    let st = &mut app.feat.docs.drafts;
+    st.changed_at = None;
+    if let Some(previous) = &st.last_written {
+        // The timestamp describes the save itself. Compare every other persisted field.
+        for (draft, saved) in drafts.iter_mut().zip(previous) {
+            draft.saved_at = saved.saved_at;
+        }
+        if previous == &drafts {
+            return Ok(st.pending_writes == 0);
+        }
+    }
+    let now = runwick_core::now();
+    for draft in &mut drafts {
+        draft.saved_at = now;
+    }
+    let value = serde_json::to_value(&drafts).map_err(RpcError::internal)?;
+    st.last_written = Some(drafts);
+    st.pending_writes += 1;
     app.hub.call::<KvPut>(HostKey::Local, KvSet { key: KEY.into(), value }, |app, res| {
-        if let Err(e) = res {
-            tracing::warn!("drafts not saved: {}", e.message);
-            app.feat.docs.drafts.last_written = None;
+        let st = &mut app.feat.docs.drafts;
+        st.pending_writes -= 1;
+        // The host serves requests concurrently. Confirm the latest snapshot again after
+        // overlapping saves rather than relying on their commit order.
+        if res.is_err() || st.pending_writes > 0 {
+            st.last_written = None;
             touch(app);
         }
+        if let Err(e) = &res {
+            tracing::warn!("drafts not saved: {}", e.message);
+        }
+        layout::continue_shutdown_save(app, res);
     });
+    Ok(false)
+}
+
+/// Called again after each host reply until the latest draft set is durable.
+pub(super) fn ready_for_shutdown(app: &mut App) -> Result<bool, RpcError> {
+    if !app.feat.docs.drafts.restored {
+        restore(app);
+        return Ok(false);
+    }
+    if app.feat.docs.drafts.pending_writes != 0 {
+        return Ok(false);
+    }
+    write(app, true)
 }
 
 /// Write the drafts a moment after the last change.
@@ -119,7 +157,7 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
     };
     let waited = at.elapsed();
     if waited >= DEBOUNCE {
-        write(app);
+        let _ = write(app, false);
     } else {
         ctx.request_repaint_after(DEBOUNCE - waited);
     }
@@ -128,6 +166,6 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
 /// Write now (the window is closing).
 pub fn flush(app: &mut App) {
     if app.feat.docs.drafts.changed_at.is_some() || app.feat.docs.drafts.last_written.is_none() {
-        write(app);
+        let _ = write(app, false);
     }
 }
