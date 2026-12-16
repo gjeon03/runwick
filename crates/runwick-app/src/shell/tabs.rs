@@ -9,7 +9,7 @@ use crate::state::layout::{Direction, Preset};
 use crate::state::{Tab, TabId, TabKind, WsKey};
 use crate::theme::{self, Tone, c, font, icon_font, size, ty};
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2};
-use runwick_core::api::sessions::SessionInfo;
+use runwick_core::api::sessions::{SessionInfo, Tool};
 use std::collections::HashMap;
 
 /// How a tab is labelled and what its dot says.
@@ -27,7 +27,7 @@ const CLOSE_KEEPS_RUN: &str = "탭 닫기 (⌘W) — 실행은 계속돼요";
 const CLOSE_STOPS_SHELL: &str = "탭 닫기 (⌘W) — 셸도 종료해요. 명령이 실행 중이면 먼저 물어봐요";
 
 pub enum Mark {
-    Text(&'static str),
+    Tool(Tool),
     Icon(&'static str),
 }
 
@@ -54,7 +54,7 @@ pub fn look(app: &App, tab: &Tab, sessions: &HashMap<uuid::Uuid, SessionInfo>) -
                 let agent = s.session.tool.is_agent();
                 TabLook {
                     title: s.session.title.clone(),
-                    mark: Mark::Text(data::tool_mark(s.session.tool)),
+                    mark: Mark::Tool(s.session.tool),
                     dot,
                     tip: format!(
                         "{}\n{} · {}\n{}",
@@ -362,7 +362,7 @@ fn tab_ui(
     let fg = if active || in_split { c::TEXT_STRONG } else { c::TEXT_2 };
     let badge = Rect::from_min_size(Pos2::new(r.left() + 10.0, cy - 9.0), Vec2::new(20.0, 18.0));
     match lk.mark {
-        Mark::Text(m) => theme::paint_tool_badge(&painter, badge, m, c::CONTROL),
+        Mark::Tool(tool) => theme::paint_tool_badge(&painter, badge, tool, c::CONTROL),
         Mark::Icon(g) => {
             painter.rect_filled(badge, CornerRadius::same(4), c::CONTROL);
             painter.text(badge.center(), Align2::CENTER_CENTER, g, icon_font(11.0), c::TEXT);

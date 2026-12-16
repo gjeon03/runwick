@@ -101,7 +101,7 @@ fn tool_card(ui: &mut egui::Ui, t: &ToolInfo) {
     };
     group(ui, &name, |ui| {
         ui.horizontal(|ui| {
-            theme::tool_badge(ui, data::tool_mark(t.tool), 28.0, c::CONTROL);
+            theme::tool_badge(ui, t.tool, 28.0, c::CONTROL);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.horizontal(|ui| {

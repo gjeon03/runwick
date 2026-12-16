@@ -10,7 +10,7 @@ use crate::state::{Modal, RightPanel, SidebarMode, TabKind, WsKey};
 use crate::theme::{self, c, font, icon_font, medium, size};
 use egui::{Align2, CornerRadius, Key, Pos2, Rect, RichText, Sense, Vec2};
 use runwick_core::api::projects::ProjectId;
-use runwick_core::api::sessions::SessionId;
+use runwick_core::api::sessions::{SessionId, Tool};
 
 #[derive(Default)]
 pub struct State {
@@ -62,7 +62,7 @@ enum Action {
 #[derive(Clone)]
 enum Mark {
     Icon(&'static str),
-    Tool(&'static str),
+    Tool(Tool),
 }
 
 #[derive(Clone)]
@@ -247,7 +247,7 @@ fn entries(app: &mut App) -> Vec<Entry> {
             v.push(Entry {
                 title: s.session.title.clone(),
                 sub: format!("{pname} / {} · {} · {}", w.name, s.session.tool.label(), st.label),
-                mark: Mark::Tool(data::tool_mark(s.session.tool)),
+                mark: Mark::Tool(s.session.tool),
                 hint: "세션",
                 action: Action::Session {
                     project: w.project_id,
@@ -371,7 +371,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     }
                     let badge = Rect::from_center_size(Pos2::new(r.left() + 22.0, r.center().y), Vec2::splat(24.0));
                     match e.mark {
-                        Mark::Tool(m) => theme::paint_tool_badge(ui.painter(), badge, m, c::CONTROL_HOVER),
+                        Mark::Tool(tool) => theme::paint_tool_badge(ui.painter(), badge, tool, c::CONTROL_HOVER),
                         Mark::Icon(g) => {
                             ui.painter().rect_filled(
                                 badge,

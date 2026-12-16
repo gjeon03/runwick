@@ -5,7 +5,7 @@ use crate::App;
 use crate::icons;
 use crate::shell::{actions, data, widgets};
 use crate::state::{RightPanel, TabKind};
-use crate::theme::{c, icon_font, mono, size};
+use crate::theme::{self, c, icon_font, size};
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, narrow: bool) {
@@ -50,8 +50,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, narrow: bool) {
                     let live = data::live_of(app, ws.host, s);
                     let st = data::status(&s.session, live.as_ref());
                     let r = Rect::from_center_size(Pos2::new(cx, y + 17.0), Vec2::splat(34.0));
-                    let tip = format!("{}, {}", s.session.title, st.label);
-                    let mark = data::tool_mark(s.session.tool);
+                    let tip = format!("{}\n{} · {}", s.session.title, s.session.tool.label(), st.label);
                     let on = active == Some(s.session.id);
                     let dot = match st.tone {
                         crate::theme::Tone::Neutral => c::TEXT_2,
@@ -60,7 +59,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, narrow: bool) {
                     };
                     let pulse = st.pulse;
                     let resp = square(ui, r, &format!("rail-{}", s.session.id), &tip, false, on, |p, r, _| {
-                        p.text(r.center(), Align2::CENTER_CENTER, mark, mono(10.5), c::TEXT_STRONG);
+                        theme::paint_tool_mark(p, r.center(), s.session.tool, 19.0);
                     });
                     widgets::dot(ui, Pos2::new(r.right() - 7.5, r.top() + 7.5), dot, pulse, 3.5);
                     if resp.clicked() {

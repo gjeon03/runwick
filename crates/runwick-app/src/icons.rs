@@ -1,4 +1,4 @@
-//! Lucide icon glyphs (ISC license, assets/fonts/lucide.ttf). Generated; add names as needed.
+//! UI glyphs from Lucide (ISC license, assets/fonts/lucide.ttf). Generated; add names as needed.
 //! Draw with `RichText::new(icons::SEARCH).family(theme::icon_family())` or `theme::icon(...)`.
 
 pub const TERMINAL: &str = "\u{e181}";
@@ -194,3 +194,7 @@ pub const FLAME: &str = "\u{e0d2}";
 pub const CHART_GANTT: &str = "\u{e624}";
 pub const PANEL_LEFT_OPEN: &str = "\u{e21d}";
 pub const CIRCLE_X: &str = "\u{e084}";
+
+// Provider silhouettes from LobeHub (MIT, assets/fonts/Provider-Icons-LICENSE.txt).
+pub const CLAUDE: &str = "\u{f000}";
+pub const CODEX: &str = "\u{f001}";

@@ -615,7 +615,7 @@ pub fn show_resume_modal(app: &mut App, ctx: &egui::Context) -> bool {
                                     pick.remove(&s.session.id);
                                 }
                             }
-                            theme::tool_badge(ui, data::tool_mark(s.session.tool), 22.0, c::CONTROL);
+                            theme::tool_badge(ui, s.session.tool, 22.0, c::CONTROL);
                             let fg = if can { c::TEXT_STRONG } else { c::TEXT_3 };
                             let width = (ui.available_width() - 130.0).max(80.0);
                             ui.vertical(|ui| {

@@ -146,7 +146,7 @@ fn tool_card(
     } else {
         Rect::from_center_size(Pos2::new(r.left() + 29.0, r.center().y), Vec2::splat(30.0))
     };
-    theme::paint_tool_badge(ui.painter(), badge, data::tool_mark(tool), c::CONTROL_HOVER);
+    theme::paint_tool_badge(ui.painter(), badge, tool, c::CONTROL_HOVER);
     let (name_pos, state_pos) = if tall {
         (Pos2::new(r.left() + 14.0, r.top() + 56.0), Pos2::new(r.left() + 14.0, r.top() + 77.0))
     } else {
@@ -316,7 +316,7 @@ fn welcome_tools(app: &mut App, ui: &mut egui::Ui) {
                 ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, c::LINE));
             }
             let badge = Rect::from_center_size(Pos2::new(r.left() + 29.0, r.center().y), Vec2::splat(30.0));
-            theme::paint_tool_badge(ui.painter(), badge, data::tool_mark(tool), c::CONTROL);
+            theme::paint_tool_badge(ui.painter(), badge, tool, c::CONTROL);
             let name = match (tool, info) {
                 (Tool::Shell, Some(t)) if t.installed => format!("셸 ({})", data::shell_name(t)),
                 _ => tool.label().to_string(),

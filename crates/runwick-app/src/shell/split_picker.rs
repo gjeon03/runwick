@@ -245,7 +245,7 @@ pub(super) fn target_row(ui: &mut egui::Ui, mark: &tabs::Mark, title: &str, sele
 
 pub(super) fn paint_mark(ui: &egui::Ui, badge: Rect, mark: &tabs::Mark) {
     match mark {
-        tabs::Mark::Text(mark) => theme::paint_tool_badge(ui.painter(), badge, mark, c::CONTROL),
+        tabs::Mark::Tool(tool) => theme::paint_tool_badge(ui.painter(), badge, *tool, c::CONTROL),
         tabs::Mark::Icon(icon) => {
             ui.painter().text(badge.center(), Align2::CENTER_CENTER, *icon, icon_font(12.0), c::TEXT_2);
         }

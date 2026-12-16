@@ -205,7 +205,7 @@ pub(super) fn show_session_chooser(
                 );
             }
             let badge = Rect::from_center_size(Pos2::new(r.left() + 26.0, r.center().y), Vec2::splat(28.0));
-            theme::paint_tool_badge(ui.painter(), badge, data::tool_mark(tool), c::CONTROL_HOVER);
+            theme::paint_tool_badge(ui.painter(), badge, tool, c::CONTROL_HOVER);
             let fg = if line.startable { c::TEXT_STRONG } else { c::TEXT_2 };
             ui.painter().text(
                 Pos2::new(badge.right() + 12.0, r.center().y - 9.0),
@@ -482,7 +482,7 @@ fn stop_confirm(app: &mut App, ctx: &egui::Context) {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    theme::tool_badge(ui, data::tool_mark(info.session.tool), 22.0, c::CONTROL);
+                    theme::tool_badge(ui, info.session.tool, 22.0, c::CONTROL);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.label(RichText::new(&info.session.title).font(medium(ty::BODY)).color(c::TEXT_STRONG));

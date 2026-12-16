@@ -10,7 +10,7 @@ use crate::client::HostKey;
 use crate::icons;
 use crate::shell::{actions, data, widgets};
 use crate::state::{RenameTarget, SidebarMode, TabKind, WsKey};
-use crate::theme::{self, Seg, Tone, c, font, icon_font, mono};
+use crate::theme::{self, Seg, Tone, c, font, icon_font};
 pub(super) use archive::{ArchiveDialog, set_archived, show_archive_dialog};
 use egui::{Align2, Pos2, Rect, Stroke, Vec2};
 use grouping::SessionGroups;
@@ -252,7 +252,7 @@ fn session_row(
     let resp = widgets::row(ui, 44.0, selected, &s.session.title);
     let r = resp.rect;
     let badge = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.top() + 7.0), Vec2::splat(20.0));
-    theme::paint_tool_badge(ui.painter(), badge, data::tool_mark(s.session.tool), c::CONTROL);
+    theme::paint_tool_badge(ui.painter(), badge, s.session.tool, c::CONTROL);
     if live.is_some_and(runwick_core::api::activity::has_new_response) {
         widgets::dot(ui, badge.right_top(), Tone::Info.fg(), false, 3.0);
     }
@@ -334,8 +334,7 @@ fn worker_row(
     if live.is_some_and(runwick_core::api::activity::has_new_response) {
         widgets::dot(ui, Pos2::new(r.right() - 26.0, cy), Tone::Info.fg(), false, 3.0);
     }
-    let mark = data::tool_mark(s.session.tool);
-    ui.painter().text(Pos2::new(r.right() - 8.0, cy), Align2::RIGHT_CENTER, mark, mono(10.5), c::TEXT_3);
+    theme::paint_tool_mark(ui.painter(), Pos2::new(r.right() - 15.0, cy), s.session.tool, 13.0);
     let text_rect = Rect::from_min_max(Pos2::new(r.left() + 28.0, r.top()), Pos2::new(r.right() - 26.0, r.bottom()));
     widgets::paint_clipped(ui, text_rect, &title, font(12.5), c::TEXT, true);
     let resp = resp.on_hover_text(format!("{title}\n{} · {}", s.session.tool.label(), st.label));

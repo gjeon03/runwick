@@ -128,7 +128,7 @@ fn head(app: &mut App, ui: &mut egui::Ui, rect: Rect, list: &[SessionInfo], show
     let cy = rect.center().y;
     if let Some(s) = shown {
         let badge = Rect::from_center_size(Pos2::new(rect.left() + 22.0, cy), Vec2::splat(20.0));
-        theme::paint_tool_badge(ui.painter(), badge, data::tool_mark(s.session.tool), c::CONTROL);
+        theme::paint_tool_badge(ui.painter(), badge, s.session.tool, c::CONTROL);
         let name = s.session.tool.label();
         let x = badge.right() + 8.0;
         ui.painter().text(Pos2::new(x, cy), Align2::LEFT_CENTER, name, medium(12.5), c::TEXT_STRONG);

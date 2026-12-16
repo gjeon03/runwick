@@ -6,6 +6,7 @@ use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Pos2, Response, RichText, Sense,
     Stroke, Ui, Vec2,
 };
+use runwick_core::api::sessions::Tool;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -15,6 +16,8 @@ pub mod c {
     const fn rgb(hex: u32) -> Color32 {
         Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
     }
+    pub const CLAUDE: Color32 = rgb(0xEF9A70);
+    pub const CODEX: Color32 = rgb(0x87B7FF);
     // Grounds
     pub const TERMINAL: Color32 = rgb(0x0B0C0E);
     pub const WINDOW: Color32 = rgb(0x0F1012);
@@ -314,6 +317,7 @@ pub fn install_fonts(ctx: &egui::Context) {
                 .tweak(egui::FontTweak { y_offset_factor: 0.08, ..Default::default() }),
         ),
     );
+    add(&mut defs, "providers", include_bytes!("../../../assets/fonts/providers.ttf"));
     let cjk_faces = system_cjk_fonts().map(|[regular, medium, semibold]| {
         defs.font_data.insert("cjk".to_owned(), Arc::new(regular));
         defs.font_data.insert("cjk-medium".to_owned(), Arc::new(medium));
@@ -357,7 +361,7 @@ pub fn install_fonts(ctx: &egui::Context) {
     defs.families.insert(semibold_family(), chain("Geist-SemiBold", cjk_weight("cjk-semibold")));
     defs.families.insert(FontFamily::Monospace, mono_chain("JetBrainsMono"));
     defs.families.insert(mono_bold_family(), mono_chain("JetBrainsMono-Bold"));
-    defs.families.insert(icon_family(), vec!["lucide".to_owned()]);
+    defs.families.insert(icon_family(), vec!["lucide".to_owned(), "providers".to_owned()]);
     ctx.set_fonts(defs);
 }
 
@@ -656,29 +660,25 @@ pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, id: egui::Id, he
         .inner
 }
 
-/// Short tool mark (`Cl`, `Cx`, `$`) on a dark square, as in tabs and session rows.
-pub fn tool_badge(ui: &mut Ui, mark: &str, side: f32, bg: Color32) -> Response {
+/// The same provider symbol is used in tabs, session lists and the CLI chooser.
+pub fn tool_badge(ui: &mut Ui, tool: Tool, side: f32, bg: Color32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
-    paint_tool_badge(ui.painter(), rect, mark, bg);
+    paint_tool_badge(ui.painter(), rect, tool, bg);
     resp
 }
 
-pub fn paint_tool_badge(painter: &egui::Painter, rect: egui::Rect, mark: &str, bg: Color32) {
-    let size = if rect.height() >= 28.0 {
-        11.5
-    } else if rect.height() >= 22.0 {
-        10.0
-    } else {
-        9.5
-    };
+pub fn paint_tool_badge(painter: &egui::Painter, rect: egui::Rect, tool: Tool, bg: Color32) {
     painter.rect_filled(rect, CornerRadius::same(if rect.height() >= 28.0 { 7 } else { 4 }), bg);
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        mark,
-        FontId::new(size, mono_bold_family()),
-        c::TEXT_STRONG,
-    );
+    paint_tool_mark(painter, rect.center(), tool, rect.width().min(rect.height()) - 4.0);
+}
+
+pub fn paint_tool_mark(painter: &egui::Painter, center: Pos2, tool: Tool, size: f32) {
+    let (mark, font, color) = match tool {
+        Tool::Claude => (icons::CLAUDE, icon_font(size), c::CLAUDE),
+        Tool::Codex => (icons::CODEX, icon_font(size), c::CODEX),
+        Tool::Shell => ("$", FontId::new(size * 0.75, mono_bold_family()), c::TEXT_STRONG),
+    };
+    painter.text(center, egui::Align2::CENTER_CENTER, mark, font, color);
 }
 
 /// Visible keyboard focus: a light outline distinct from selection and running state.

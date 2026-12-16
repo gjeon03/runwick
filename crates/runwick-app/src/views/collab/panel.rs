@@ -75,7 +75,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId)
                     egui::Frame::new().fill(c::ROW).corner_radius(8).inner_margin(Margin::same(10)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            theme::tool_badge(ui, data::tool_mark(worker.session.tool), 24.0, c::CONTROL);
+                            theme::tool_badge(ui, worker.session.tool, 24.0, c::CONTROL);
                             theme::truncated(ui, title, medium(13.0), c::TEXT_STRONG);
                         });
                         ui.horizontal(|ui| {

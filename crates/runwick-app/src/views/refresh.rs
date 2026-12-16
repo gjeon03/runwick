@@ -713,7 +713,7 @@ fn pending_row(ui: &mut egui::Ui, p: &Pending) -> bool {
         ui.set_min_height(34.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            theme::tool_badge(ui, crate::shell::data::tool_mark(p.tool), 22.0, c::CONTROL);
+            theme::tool_badge(ui, p.tool, 22.0, c::CONTROL);
             let action = match (p.job, p.tool) {
                 (Some(JobPhase::Scheduled), _) => "예약됨",
                 (Some(_), _) => "진행 중",
