@@ -7,7 +7,7 @@
 const MESSAGES = {
   "ko": {
     "meta.title": "Runwick — 맥락을 이어 가는 AI CLI 작업실",
-    "meta.description": "Claude Code, Codex, 셸을 프로젝트별로. 실행은 이어지고, 대화와 파일은 한곳에 남습니다. Rust와 egui로 만든 macOS용 AI CLI 작업실, Runwick.",
+    "meta.description": "Claude Code·Codex의 지난 대화를 검색하고, 결정한 메시지를 핀으로 남겨 원래 작업 공간에서 다시 읽으세요. macOS용 네이티브 CLI 작업실 Runwick.",
     "a11y.skip": "본문으로 건너뛰기",
     "a11y.nav": "주 탐색",
     "nav.features": "기능",
@@ -15,15 +15,14 @@ const MESSAGES = {
     "nav.install": "설치",
     "nav.download": "다운로드",
     "hero.eyebrow": "macOS를 위한 AI CLI 작업실",
-    "hero.title": "CLI는 자유롭게.<br /><span>맥락은 그대로.</span>",
-    "hero.sub": "Claude Code, Codex, 셸을 프로젝트별로 오가세요. 익숙한 CLI에서 하던 일을 이어 가고, 대화와 파일은 한곳에 남겨 두세요.",
+    "hero.title": "지난 대화를 찾아<br /><span>작업을 이어 가세요.</span>",
+    "hero.sub": "Claude Code와 Codex에서 나눈 대화를 검색하세요. 다시 쓸 답변은 핀으로 남기고, 그 대화가 속한 작업 공간에서 문서와 함께 열어 보세요.",
     "hero.download": "macOS용 다운로드",
     "a11y.appInfo": "앱 정보",
     "hero.free": "무료 · MIT",
-    "hero.live": "작업은 이어집니다",
     "a11y.workOpen": "작업 화면 크게 보기",
     "image.work": "Runwick에서 프로젝트 터미널과 README 문서를 나란히 연 화면",
-    "hero.caption": "프로젝트 · 작업 공간 · 세션, 한 화면에서.",
+    "hero.caption": "‘산책 지도’에서 ‘산책로’를 검색해 핀을 남긴 답변과 앞뒤 대화를 연 화면입니다.",
     "principle": "쓰던 CLI 그대로. <strong>작업에 필요한 맥락을 곁에.</strong>",
     "features.kicker": "작업실 안에서",
     "features.title": "실행부터 다음 작업까지,<br />흐름이 끊기지 않도록.",
@@ -47,10 +46,6 @@ const MESSAGES = {
     "showcase.kicker": "쌓이는 맥락",
     "showcase.title": "끝난 대화도, 다음 작업의 시작.",
     "showcase.sub": "무엇을 결정했고 어디까지 했는지, 기록으로 돌아와 이어 가세요.",
-    "showcase.resume.title": "멈춘 곳에서 다시 시작하고",
-    "showcase.resume.body": "마지막 작업과 노트, 남은 일을 한 카드에서 보고, 같은 대화를 재개하거나 새 대화에 넘겨 이어 갑니다.",
-    "a11y.resumeOpen": "이어하기 카드 크게 보기",
-    "image.resume": "마지막 작업, 노트, 남은 일과 날짜별 기록을 보여 주는 Runwick 이어하기 카드",
     "showcase.timeline.title": "어제의 흐름을 이어 가세요",
     "showcase.timeline.body": "세션, 대화, 핀, 커밋, 협업 기록을 날짜별로 모아 봅니다. 실제로 남은 기록만 보여 줍니다.",
     "a11y.timelineOpen": "타임라인 크게 보기",
@@ -66,7 +61,7 @@ const MESSAGES = {
     "how.note": "재부팅 후에는 기록과 마지막 화면을 복원합니다. 다시 실행할 세션은 직접 선택합니다.",
     "install.kicker": "설치",
     "install.title": "Mac에 작은 작업실 하나.",
-    "install.sub": "macOS 11 이상. 사용할 AI CLI는 별도로 설치하고 로그인해 주세요.",
+    "install.sub": "다운로드 번들은 Apple Silicon Mac용이며 macOS 11 이상이 필요합니다. 사용할 AI CLI는 별도로 설치하고 로그인해 주세요.",
     "install.s1.title": "다운로드",
     "install.s1.body": "<a href=\"https://github.com/gjeon03/runwick/releases/latest\">최신 릴리스</a>에서 Mac에 맞는 배포 파일을 받으세요.",
     "install.s2.title": "응용 프로그램으로 옮기기",
@@ -98,11 +93,15 @@ const MESSAGES = {
     "faq.a5": "GitHub 백업·동기화로 기록을 다른 컴퓨터에서 이어 쓸 수 있습니다. SSH로 다른 Mac의 Runwick에 연결하면 그 기기의 작업 공간도 열 수 있습니다. 원격 실행은 구현되어 있지만 실제 두 Mac 사이의 연결 검증은 아직 남아 있습니다.",
     "faq.q6": "무료인가요? 라이선스는요?",
     "faq.a6": "Runwick은 무료 오픈소스이며 <a href=\"https://github.com/gjeon03/runwick/blob/main/LICENSE\">MIT 라이선스</a>로 공개합니다. 사용하는 AI CLI 서비스의 비용은 별도입니다.",
-    "footer.tagline": "작업은 이어지고, 맥락은 남습니다."
+    "footer.tagline": "작업은 이어지고, 맥락은 남습니다.",
+    "showcase.work.title": "터미널 옆에서 문서 열기",
+    "showcase.work.body": "한 공간에서 CLI의 작업 결과와 README를 나란히 확인합니다.",
+    "a11y.historyOpen": "산책 지도 대화 검색 화면 크게 보기",
+    "image.history": "산책 지도 기본 공간에서 산책로 검색 결과 두 건과 핀으로 남긴 노면 표시 기준의 원문을 연 화면"
   },
   "en": {
     "meta.title": "Runwick — a workroom for your AI CLIs",
-    "meta.description": "Claude Code, Codex, and your shell, organized by project. Keep runs alive and context close. A native macOS workroom built with Rust and egui.",
+    "meta.description": "Search past Claude Code and Codex conversations, pin a decision, and return to its workspace. Runwick is a native CLI workroom for macOS.",
     "a11y.skip": "Skip to content",
     "a11y.nav": "Main navigation",
     "nav.features": "Features",
@@ -110,15 +109,14 @@ const MESSAGES = {
     "nav.install": "Install",
     "nav.download": "Download",
     "hero.eyebrow": "An AI CLI workroom for macOS",
-    "hero.title": "Your CLIs.<br /><span>All in context.</span>",
-    "hero.sub": "Move between Claude Code, Codex, and your shell, project by project. Work in the CLI you know, with your conversations and files close at hand.",
+    "hero.title": "Find a past decision.<br /><span>Pick up the work.</span>",
+    "hero.sub": "Search conversations from Claude Code and Codex. Pin the answer you need and reopen it beside the project’s files in its original workspace.",
     "hero.download": "Download for macOS",
     "a11y.appInfo": "App information",
     "hero.free": "Free · MIT",
-    "hero.live": "Keep the work running",
     "a11y.workOpen": "View the workroom screenshot at full size",
     "image.work": "Runwick with a project terminal and a README document open side by side",
-    "hero.caption": "Projects, workspaces, and sessions. One workroom.",
+    "hero.caption": "In the sample walking-map project, a search for “산책로” (walking trail) leads to a pinned answer in its original conversation.",
     "principle": "The CLI you know. <strong>The context you need, right beside it.</strong>",
     "features.kicker": "Inside the workroom",
     "features.title": "From the first command<br />to what comes next.",
@@ -142,10 +140,6 @@ const MESSAGES = {
     "showcase.kicker": "Context that stays",
     "showcase.title": "Past conversations. Future starting points.",
     "showcase.sub": "Return to the decisions you made and the work you left off, then pick up from there.",
-    "showcase.resume.title": "Start again where you stopped",
-    "showcase.resume.body": "See your last work, notes, and remaining tasks in one card, then resume the same conversation or hand it off to a new one.",
-    "a11y.resumeOpen": "View the resume card screenshot at full size",
-    "image.resume": "Runwick resume card showing the last work, notes, remaining tasks, and dated project records",
     "showcase.timeline.title": "Pick up yesterday’s thread",
     "showcase.timeline.body": "Browse sessions, conversations, pins, commits, and collaboration by date. Only records that actually happened are shown.",
     "a11y.timelineOpen": "View the timeline screenshot at full size",
@@ -161,7 +155,7 @@ const MESSAGES = {
     "how.note": "After a reboot, Runwick restores your records and layout. You choose which supported sessions to resume.",
     "install.kicker": "Install",
     "install.title": "A place for your work, on your Mac.",
-    "install.sub": "macOS 11 or later. Install and sign in to the AI CLIs you want to use separately.",
+    "install.sub": "The download is for Apple Silicon Macs running macOS 11 or later. Install and sign in to your chosen AI CLIs separately.",
     "install.s1.title": "Download",
     "install.s1.body": "Get the package for your Mac from the <a href=\"https://github.com/gjeon03/runwick/releases/latest\">latest release</a>.",
     "install.s2.title": "Move to Applications",
@@ -193,7 +187,11 @@ const MESSAGES = {
     "faq.a5": "GitHub backup and sync lets you carry your records to another computer. Connect over SSH to open workspaces on another Mac running Runwick. Remote execution is implemented, but validation between two real Macs is still pending.",
     "faq.q6": "Is it free? What’s the license?",
     "faq.a6": "Runwick is free and open source under the <a href=\"https://github.com/gjeon03/runwick/blob/main/LICENSE\">MIT license</a>. Any fees for your AI CLI services are separate.",
-    "footer.tagline": "Keep the work going. Keep the context."
+    "footer.tagline": "Keep the work going. Keep the context.",
+    "showcase.work.title": "Open a document beside the terminal",
+    "showcase.work.body": "Read the CLI output and the project README side by side in one workspace.",
+    "a11y.historyOpen": "Enlarge the conversation search screenshot",
+    "image.history": "Two search results for walking trails and the original pinned answer on trail surfaces in the sample walking-map workspace"
   }
 };
 
@@ -249,7 +247,7 @@ function setLanguage(language, persist = false) {
   document.querySelector('meta[name="description"]')?.setAttribute('content', messages['meta.description']);
   document.querySelector('meta[property="og:title"]')?.setAttribute('content', messages['meta.title']);
   document.querySelector('meta[property="og:description"]')?.setAttribute('content', messages['meta.description']);
-  document.querySelector('meta[property="og:image:alt"]')?.setAttribute('content', messages['image.work']);
+  document.querySelector('meta[property="og:image:alt"]')?.setAttribute('content', messages['image.history']);
   document.querySelector('meta[property="og:locale"]')?.setAttribute('content', language === 'ko' ? 'ko_KR' : 'en_US');
 
   if (persist) {

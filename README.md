@@ -9,13 +9,14 @@
   <a href="#english">English</a>
 </p>
 
-![Runwick 작업 화면 — 프로젝트, 작업 공간, CLI 세션](docs/screenshots/work.png)
+![산책 지도 예제의 기본 공간에서 산책로 검색 결과와 핀을 남긴 답변을 함께 연 Runwick 화면](site/assets/history.png)
 
 Runwick은 Claude Code·Codex·셸을 원래 CLI 화면 그대로 쓰면서, 프로젝트마다 실행과 대화 맥락을 이어 가는 앱입니다. Rust와 egui로 만들었으며 UI는 한국어입니다.
 
 ## 무엇을 하나요
 
 - **터미널·실행 유지** — 프로젝트 → 작업 공간 → 세션으로 이동하고, 폴더를 열면 기본 공간에서 바로 시작합니다. 한글 입력·색·붙여넣기·마우스를 지원하며, 창을 닫아도 CLI 실행은 유지됩니다. 다시 열면 같은 실행에 연결하고 메뉴 막대에서 확인할 일과 실행 수를 봅니다.
+- **대화 보기** — Claude·Codex 세션과 비서 상단에서 `대화`와 `터미널`을 전환합니다. 대화에 나온 작업 공간 파일을 열거나 로컬 웹 앱을 미리 보고, 아래 CLI에서 입력과 승인 요청을 이어갑니다. 선택은 세션마다 기억하며, `모든 세션에 적용`을 누르면 기존 세션과 새 세션의 기본 보기가 함께 바뀝니다.
 - **기록·검색·핀** — CLI가 남기는 대화 파일을 읽어 기록을 만들고 한국어 부분 검색을 지원합니다. 메시지와 터미널 발췌를 핀으로 고정할 수 있습니다.
 - **파일·문서** — 파일 트리와 이름 검색, Markdown·텍스트 편집과 미리보기, 코드 보기를 제공합니다. CLI가 같은 파일을 바꾸면 덮어쓰지 않고 3열 비교로 확인합니다.
 - **타임라인·이어하기** — 세션·대화 활동·핀·커밋·파일·협업 기록을 날짜별로 모아 보고, 이어하기 카드로 다음 작업을 시작합니다. 관측한 기록만 보여 주며 AI 요약은 만들지 않습니다.
@@ -28,7 +29,7 @@ Runwick은 Claude Code·Codex·셸을 원래 CLI 화면 그대로 쓰면서, 프
 
 ## 설치
 
-**macOS 11 이상**이 필요합니다. Claude Code나 Codex를 사용하려면 해당 CLI를 별도로 설치해야 합니다.
+배포 ZIP은 **Apple Silicon(arm64), macOS 11 이상**용입니다. Claude Code나 Codex를 사용하려면 해당 CLI를 별도로 설치해야 합니다.
 
 1. [GitHub Releases](https://github.com/gjeon03/runwick/releases)에서 ZIP 파일을 다운로드합니다.
 2. 압축을 풀고 `Runwick.app`을 `/Applications`로 옮깁니다.
@@ -39,6 +40,8 @@ xattr -dr com.apple.quarantine /Applications/Runwick.app
 ```
 
 Developer ID 서명과 공증은 아직 적용하지 않았습니다.
+
+앱을 교체한 뒤 이전 실행 관리자에 연결하면 새 창은 세션을 읽기 전용으로 표시합니다. 작업을 마친 뒤 상단의 **업데이트 적용**에서 멈출 실행을 확인하고 실행 관리자를 갱신하면 대화 보기와 입력을 사용할 수 있습니다.
 
 ## 소스에서 빌드
 
@@ -93,8 +96,9 @@ Codex는 새 실행과 재개 모두 `--no-daemon`으로 시작해, 도구 명�
 ## 보안 범위
 
 - 호스트 소켓과 데이터 폴더는 사용자 본인만 접근할 수 있습니다.
-- 환경변수·동기화·백업·세션 입력은 Runwick 창만 수행할 수 있습니다. 호스트는 창 토큰, 연결한 프로세스가 Runwick 실행 파일인지, 관리 중인 CLI 실행에서 온 요청인지 확인합니다. 원격 연결은 SSH 로그인 여부도 확인합니다.
-- CLI 안의 에이전트는 자기 세션의 협업 명령만 사용할 수 있습니다. 자기 작업자에게만 지시할 수 있으며, 다른 프로젝트나 세션에 접근할 수 없습니다.
+- **Runwick 창**은 환경변수·동기화·백업·세션 입력을 다룹니다. 호스트는 창 토큰, 연결한 프로세스의 실행 파일과 실행 계보를 확인합니다. 원격 창은 SSH 로그인 여부도 확인합니다.
+- **일반 CLI 세션**은 자기 협업 범위에서 작업자를 만들고, 지시·대기·결과 보고를 할 수 있습니다. 명령마다 호출 세션과 작업자 관계를 확인합니다.
+- **비서 세션**은 v0.1.3 이후 개발판에 추가됐습니다. 호스트가 프로세스 계보로 확인한 비서만 `runwick ctl`로 다른 프로젝트를 조회하거나 작업을 맡길 수 있습니다. 민감한 조작은 창에서 확인 카드를 승인해야 하며, 비밀값·설정·동기화·백업·기기 관리는 창 전용입니다. [비서의 권한과 확인 절차](docs/assistant.md)
 - 동기화로 받은 환경변수는 검토 전까지 적용하지 않습니다. 호스트가 프로젝트 폴더에서 Git을 실행할 때는 저장소 설정의 hook·fsmonitor·filter를 끕니다.
 - **완전한 격리는 아닙니다.** 같은 사용자로 실행되는 프로그램은 키체인과 데이터 파일을 직접 읽을 수 있습니다. 이 경계는 실수와 프롬프트 주입을 줄이기 위한 장치입니다.
 - Runwick 터미널 안에서 띄운 Runwick 창에는 창 권한을 부여하지 않습니다. 개발 중 앱 창은 `open`이나 Finder로 실행하세요.
@@ -112,7 +116,9 @@ Codex는 새 실행과 재개 모두 `--no-daemon`으로 시작해, 도구 명�
 
 ## 문서
 
-기획 문서와 디자인 시안에는 구현 전 제안이 포함되어 있습니다. 확정된 결정과 구현 상태, 남은 검증은 [결정 기록](docs/decisions.md)에서 구분합니다. 이 README의 구현 설명은 [`5bc1616`](https://github.com/gjeon03/runwick/commit/5bc1616)을 기준으로 합니다.
+배포 기준은 **v0.1.3**(커밋 `96b1384`)입니다. 위의 비서 권한 설명은 후속 개발 리비전 `08abcc0` 기준입니다. [v0.1.3 릴리스](https://github.com/gjeon03/runwick/releases/tag/v0.1.3) · [개발판 요청 권한 코드](crates/runwick-host/src/router.rs)
+
+기획 문서와 디자인 시안에는 구현 전 제안이 포함되어 있습니다. 확정된 결정과 구현 상태, 남은 검증은 결정 기록에서 확인할 수 있습니다. [결정 기록](docs/decisions.md)
 
 | 문서 | 내용 |
 | --- | --- |
@@ -128,9 +134,11 @@ Codex는 새 실행과 재개 모두 `--no-daemon`으로 시작해, 도구 명�
 
 ## 알려진 한계
 
-- **배포 서명** — 현재 번들은 ad-hoc 서명과 hardened runtime을 사용합니다. Developer ID 서명·공증과 자동 업데이트는 아직 준비되지 않았습니다.
-- **원격 연결 검증** — 실제 두 Mac 사이 SSH 연결 성공 경로는 시뮬레이션 기기와 단위 테스트로만 확인했습니다. 개발에 사용한 Mac은 원격 로그인이 꺼져 있습니다.
-- **세션 새로고침 검증** — 실제 Claude Code의 `--resume` 경로는 토큰 사용 때문에 가짜 CLI 테스트로 확인했습니다. 실제 CLI로의 추가 검증이 필요합니다.
+- **배포 번들** — v0.1.3 ZIP의 SHA-256을 배포 체크섬과 대조했습니다. 압축 안의 실행 파일은 arm64이며 `codesign --verify --strict --deep`을 통과했습니다. 서명 플래그는 `adhoc,runtime`, 번들의 최소 OS는 11.0입니다. Developer ID 서명과 공증은 미적용 상태입니다. [배포 파일](https://github.com/gjeon03/runwick/releases/tag/v0.1.3) · [릴리스 워크플로](.github/workflows/release.yml) · [번들 스크립트](scripts/bundle-macos.sh)
+- **로컬 검증** — macOS 27.0.1(arm64) 한 대에서 임시 데이터 폴더와 합성 기록으로 대화 검색, 핀 표시, 원래 공간의 대화 원문을 확인했습니다. 대표 화면은 이 개발 빌드에서 캡처했습니다.
+- **실제 CLI 검증** — Claude Code 2.1.319와 codex-cli 0.167.0으로 양방향 위임, Codex 간 위임, 호스트 재시작 후 대화 재개를 확인했습니다. 개발판의 Claude Code 2.1.346 비서는 세션 시작·이동·종료 확인을 통과했습니다. codex-cli 0.177.1 비서는 신뢰 표시가 없는 폴더에서 권한 상승이 거절돼 `ctl`에 연결하지 못했습니다. [협업 시험 기록](docs/decisions.md) · [비서 시험 기록](docs/assistant.md)
+- **원격 연결 검증** — 한 Mac에서 시뮬레이션 기기로 원격 경로를 시험했습니다. 두 Mac 사이 실제 SSH 연결과 연결 복구는 실기기 검증이 남아 있습니다.
+- **세션 새로고침 검증** — 설정을 바꾼 뒤 새로고침하는 경로의 Claude Code `--resume`은 가짜 CLI로 시험했습니다. 이 설정 변경 경로는 실제 CLI 검증이 남아 있습니다.
 - **분리된 프로세스** — 실행 종료 시 세션에서 완전히 떨어져 나간 프로그램은 종료하지 않고 **계속 실행 중**으로 알립니다. 새 Codex 실행은 공유 서버를 사용하지 않아 자식 도구·MCP 서버가 종료 대상 계보에 포함됩니다. 다른 실행의 공유 서버는 건드리지 않습니다. 다만 Apple 기본 프로그램(예: `/usr/bin/perl`)으로 떨어져 나간 경우에는 macOS가 정보를 숨겨 알리지 못합니다.
 - **Git 설정 경쟁** — 호스트가 저장소 설정의 실행 항목을 끄더라도, 같은 순간에 설정 파일을 바꿔 치는 경쟁은 완전히 막지 못합니다. 해당 폴더에 쓸 수 있는 프로그램이 계속 경쟁하는 경우에 해당합니다.
 - **Codex 상태 표시** — 입력창에 번호 목록을 쓰는 동안에는 전송 전까지 **선택 필요**로 보일 수 있습니다.
@@ -152,4 +160,4 @@ Runwick is a macOS-native workroom for Claude Code, Codex, and shell sessions, b
 - Back up and sync records through a private GitHub repository, excluding stored secrets.
 - Access another Mac's workspaces over SSH; real two-Mac connectivity still needs validation.
 
-**Install:** Download the ZIP from [Releases](https://github.com/gjeon03/runwick/releases), move `Runwick.app` to `/Applications`, then right-click → Open on first launch (ad-hoc signed; not notarized). If blocked, run `xattr -dr com.apple.quarantine /Applications/Runwick.app`. Requires macOS 11+ and separately installed Claude Code and/or Codex CLI to use those tools. See [known limitations](#알려진-한계) before use.
+**Install:** Download the ZIP from [Releases](https://github.com/gjeon03/runwick/releases), move `Runwick.app` to `/Applications`, then right-click → Open on first launch (ad-hoc signed; not notarized). If blocked, run `xattr -dr com.apple.quarantine /Applications/Runwick.app`. The ZIP contains an Apple Silicon (arm64) binary for macOS 11+. It requires separately installed Claude Code and/or Codex CLI to use those tools. See [known limitations](#알려진-한계) before use.

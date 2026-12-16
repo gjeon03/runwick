@@ -412,37 +412,58 @@ pub fn show(
     }
 }
 
-/// Markdown images would be read from this computer's disk (or the web) by the preview; show
-/// their text instead so a remote document never mixes in local files.
-pub(crate) fn strip_images(text: &str) -> std::borrow::Cow<'_, str> {
-    if !text.contains("![") {
-        return std::borrow::Cow::Borrowed(text);
+/// Render image alternatives without invoking a loader on this computer. On a linked
+/// workspace keep device-local destinations in the document as text.
+fn preview_text(text: &str, remote: bool) -> std::borrow::Cow<'_, str> {
+    use crate::views::conversation::artifacts::{device_address, http_url};
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+    if !remote && !text.contains("![") {
+        return text.into();
     }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find("![") {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + 2..];
-        let parsed = after.find("](").and_then(|close| {
-            let alt = &after[..close];
-            let tail = &after[close + 2..];
-            (!alt.contains('\n')).then_some(())?;
-            tail.find(')').filter(|end| !tail[..*end].contains('\n')).map(|end| (alt, close + 2 + end + 1))
-        });
-        match parsed {
-            Some((alt, used)) => {
-                let alt = if alt.trim().is_empty() { "이미지" } else { alt.trim() };
-                out.push_str(&format!("`이미지: {alt}`"));
-                rest = &after[used..];
+    let mut out = String::new();
+    let mut last = 0;
+    for (event, range) in Parser::new_ext(text, Options::all()).into_offset_iter() {
+        if range.start < last {
+            continue;
+        }
+        let image = match event {
+            Event::Start(Tag::Image { .. }) => true,
+            Event::Start(Tag::Link { dest_url, .. })
+                if remote && http_url(&dest_url).is_none_or(|url| device_address(&url)) =>
+            {
+                false
             }
-            None => {
-                out.push_str("![");
-                rest = after;
+            _ => continue,
+        };
+        let src = &text[range.clone()];
+        let label = src
+            .strip_prefix("![")
+            .or_else(|| src.strip_prefix('['))
+            .and_then(|s| s.split_once(']').map(|(name, _)| name))
+            .unwrap_or_else(|| src.trim_matches(['<', '>']))
+            .replace(['`', '\n', '\r'], " ");
+        let label = label.trim();
+        out.push_str(&text[last..range.start]);
+        out.push('`');
+        if image {
+            out.push_str("이미지");
+            if !label.is_empty() {
+                out.push_str(": ");
             }
         }
+        out.push_str(label);
+        out.push('`');
+        last = range.end;
     }
-    out.push_str(rest);
-    std::borrow::Cow::Owned(out)
+    if last == 0 {
+        return text.into();
+    }
+    out.push_str(&text[last..]);
+    out.into()
+}
+
+pub(crate) fn strip_images(text: &str) -> std::borrow::Cow<'_, str> {
+    preview_text(text, false)
 }
 
 fn preview(ui: &mut egui::Ui, e: &mut Entry, md: &mut egui_commonmark::CommonMarkCache) {
@@ -453,7 +474,10 @@ fn preview(ui: &mut egui::Ui, e: &mut Entry, md: &mut egui_commonmark::CommonMar
             ui.style_mut().override_text_style = Some(egui::TextStyle::Body);
             // The default text color only, so links keep the link color.
             ui.visuals_mut().widgets.noninteractive.fg_stroke.color = c::TEXT;
-            let text = strip_images(&e.doc.text);
+            let text = preview_text(
+                &e.doc.text,
+                e.ui.preview_from_other_device || e.doc.ws.host != crate::client::HostKey::Local,
+            );
             if text.trim().is_empty() {
                 ui.label(
                     RichText::new("빈 문서예요. 편집에서 내용을 쓰면 여기에 보여요.")
@@ -654,10 +678,16 @@ mod tests {
 
     #[test]
     fn images_become_text_in_preview() {
-        assert_eq!(strip_images("a ![logo](x.png) b"), "a `이미지: logo` b");
-        assert_eq!(strip_images("[![b](u)](l)"), "[`이미지: b`](l)");
-        assert_eq!(strip_images("no images"), "no images");
-        assert_eq!(strip_images("odd ![x"), "odd ![x");
+        assert_eq!(preview_text("a ![logo](x.png) b", false), "a `이미지: logo` b");
+        assert_eq!(preview_text("[![b](u)](l)", false), "[`이미지: b`](l)");
+        assert_eq!(preview_text("no images", false), "no images");
+        assert_eq!(preview_text("odd ![x", false), "odd ![x");
+        assert!(
+            preview_text("![remote][photo]\n\n[photo]: https://example.org/p.png", false)
+                .starts_with("`이미지: remote`")
+        );
+        assert_eq!(preview_text("[server](http://127.0.0.1:3000)", true), "`server`");
+        assert_eq!(preview_text("[docs](https://example.org)", true), "[docs](https://example.org)");
     }
 
     #[test]
