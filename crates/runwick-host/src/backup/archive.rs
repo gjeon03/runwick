@@ -179,8 +179,13 @@ fn make(src: &Source, dir: &Path, staging: &Path, reason: Option<&str>) -> Resul
     let counts = {
         let c = Connection::open(&snap).map_err(|e| e.to_string())?;
         // The search index can be rebuilt from the messages; leave it out of the archive.
-        c.execute_batch("INSERT INTO messages_fts(messages_fts) VALUES('delete-all'); VACUUM;")
-            .map_err(|e| format!("스냅샷을 정리하지 못했어요: {e}"))?;
+        c.execute_batch(
+            "DROP TABLE IF EXISTS messages_fts_new;
+             INSERT INTO messages_fts(messages_fts) VALUES('delete-all');
+             UPDATE record_index_check SET verified = NOT EXISTS(SELECT 1 FROM messages);
+             VACUUM;",
+        )
+        .map_err(|e| format!("스냅샷을 정리하지 못했어요: {e}"))?;
         counts(&c).map_err(|e| e.to_string())?
     };
     let mut files = Vec::new();

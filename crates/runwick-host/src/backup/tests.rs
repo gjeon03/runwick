@@ -116,6 +116,7 @@ fn a_backup_is_made_while_the_store_is_open_and_verifies() {
     let c = rusqlite::Connection::open(check.join("runwick.db")).unwrap();
     let indexed: i64 = c.query_row("SELECT COUNT(*) FROM messages_fts_docsize", [], |r| r.get(0)).unwrap();
     assert_eq!(indexed, 0);
+    assert!(!c.query_row("SELECT verified FROM record_index_check", [], |r| r.get::<_, bool>(0)).unwrap());
     // The manifest is readable from the sidecar and from the archive alone.
     std::fs::remove_file(archive::sidecar_path(&path)).unwrap();
     assert!(archive::read_manifest(&path).is_some());
@@ -298,6 +299,7 @@ fn restore_replaces_the_data_and_rebuilds_the_index() {
     restore::activate(&live.store, &unpacked).unwrap();
     assert_eq!(live.count("SELECT COUNT(*) FROM messages"), 1);
     assert_eq!(search(&live.store, "백업 때 있던"), 1);
+    assert_eq!(live.count("SELECT verified FROM record_index_check"), 1);
     assert_eq!(search(&live.store, "백업 뒤의"), 0);
     // Identity is kept; the sync merge base is dropped so the next sync is a union.
     assert_eq!(live.count("SELECT COUNT(*) FROM kv WHERE key = 'host.id' AND value = '\"this-host\"'"), 1);

@@ -19,7 +19,7 @@ pub fn role_to_sql(r: Role) -> &'static str {
     }
 }
 
-fn role_from_sql(s: &str) -> Role {
+pub(super) fn role_from_sql(s: &str) -> Role {
     match s {
         "user" => Role::User,
         "assistant" => Role::Assistant,
@@ -374,9 +374,11 @@ pub fn context(c: &Connection, q: &ContextQuery) -> rusqlite::Result<Option<Cont
         }
     };
     let Some(head) = c
-        .query_row("SELECT title, tool, project_id, workspace_id FROM sessions WHERE id = ?1", [session_id], |r| {
-            Ok((r.get::<_, String>(0)?, tool_from_sql(&r.get::<_, String>(1)?), r.get(2)?, r.get(3)?))
-        })
+        .query_row(
+            "SELECT title, tool, project_id, workspace_id, origin_host FROM sessions WHERE id = ?1",
+            [session_id],
+            |r| Ok((r.get::<_, String>(0)?, tool_from_sql(&r.get::<_, String>(1)?), r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
         .optional()?
     else {
         return Ok(None);
@@ -405,6 +407,7 @@ pub fn context(c: &Connection, q: &ContextQuery) -> rusqlite::Result<Option<Cont
     }
     let pins = pins_on(c, &messages)?;
     Ok(Some(Context {
+        origin_host: head.4,
         session_id,
         session_title: crate::sessions::visible(&head.0),
         tool: head.1,

@@ -26,6 +26,7 @@ use serde_json::Value;
 
 /// Host events for features (after the shell and terminal have seen them).
 pub fn on_event(app: &mut App, host: HostKey, topic: &str, data: &Value) {
+    history::on_event(app, host, topic, data);
     assistant::on_event(app, host, topic, data);
     devices::on_event(app, host, topic, data);
     docs::on_event(app, host, topic, data);

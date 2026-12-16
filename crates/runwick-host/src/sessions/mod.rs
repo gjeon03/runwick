@@ -133,7 +133,11 @@ impl Manager {
     pub fn session_for_token(&self, token: &str) -> Option<SessionId> {
         self.tokens.lock().unwrap_or_else(|e| e.into_inner()).get(token).copied()
     }
-    /// Sessions whose process is alive right now.
+    pub(crate) fn is_running(&self, id: SessionId) -> bool {
+        self.get(id).is_some_and(|rt| run::is_running(&rt))
+    }
+
+    /// Sessions whose process is managed by this host.
     pub fn running_ids(&self) -> Vec<Uuid> {
         self.all().into_iter().filter(|rt| run::is_running(rt)).map(|rt| rt.id).collect()
     }

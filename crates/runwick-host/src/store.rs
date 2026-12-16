@@ -38,6 +38,7 @@ pub fn all_migrations() -> Vec<Migration> {
 
 pub struct Store {
     conn: Mutex<Connection>,
+    pub(crate) record_index: Mutex<crate::records::repair::State>,
 }
 
 impl Store {
@@ -70,8 +71,9 @@ impl Store {
                  applied_at TEXT NOT NULL
              );",
         )?;
-        let store = Self { conn: Mutex::new(conn) };
+        let mut store = Self { conn: Mutex::new(conn), record_index: Default::default() };
         store.migrate(&all_migrations())?;
+        store.record_index = store.with(crate::records::repair::State::load)?;
         Ok(store)
     }
 
@@ -185,7 +187,7 @@ mod tests {
     fn handoff_migration_preserves_existing_sessions_and_runs_once() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL);").unwrap();
-        let store = Store { conn: Mutex::new(c) };
+        let store = Store { conn: Mutex::new(c), record_index: Default::default() };
         let migrations = all_migrations();
         let old: Vec<_> = migrations.iter().copied().filter(|m| m.0 != "sessions_handoff_1").collect();
         store.migrate(&old).unwrap();
@@ -217,7 +219,7 @@ mod tests {
     fn notes_migration_preserves_checklists_and_converts_each_nonempty_memo_once() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL);").unwrap();
-        let store = Store { conn: Mutex::new(c) };
+        let store = Store { conn: Mutex::new(c), record_index: Default::default() };
         let migrations = all_migrations();
         let before_notes = migrations.iter().position(|m| m.0 == "notes_1").unwrap();
         store.migrate(&migrations[..before_notes]).unwrap();

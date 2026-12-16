@@ -6,7 +6,7 @@
 
 use super::{Opened, fmt, note};
 use crate::App;
-use crate::client::HostKey;
+use crate::client::{HostKey, Hub, Query};
 use crate::shell::widgets;
 use crate::shell::{actions, data};
 use crate::state::WsKey;
@@ -26,31 +26,46 @@ const MAX_WIDTH: f32 = 720.0;
 const INLINE_H: f32 = 22.0;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, in_panel: bool) {
-    let Some(open) = app.feat.history.reader.open.clone() else {
+    let Some(mut open) = app.feat.history.reader.open.clone() else {
         empty(ui, "검색 결과나 핀의 '원문'을 고르면 여기에서 앞뒤 문맥을 읽어요.");
         return;
     };
     let q = ContextQuery { anchor: open.anchor, before: open.before, after: open.after };
-    let res = app.hub.query::<RecordsContext>(open.host, &q);
+    let hosts = super::connected_hosts(app);
+    if let Anchor::Message { id } = open.anchor
+        && let Some(host) = app.feat.history.browser.preferred(id, &hosts)
+        && (!hosts.contains(&open.host) || host.1)
+    {
+        open.host = host.0;
+    }
+    let (host, res) = locate_context(&mut app.hub, open.host, &hosts, &q);
+    open.host = host;
+    let offline = !hosts.contains(&host);
     let cx = match (res.data, &app.feat.history.reader.shown) {
         (Some(cx), _) => {
             app.feat.history.reader.shown = Some(cx.clone());
             cx
         }
-        // A longer read of the same session is loading: keep showing what is there.
         (None, Some(prev)) if res.error.is_none() && same_session(prev, &open) => prev.clone(),
         (None, _) => {
             match res.error {
+                Some(e) if e.code == runwick_core::rpc::codes::NOT_FOUND && res.loading => {
+                    empty(ui, "원본에서 메시지를 찾지 못해 다른 기기의 사본을 확인하고 있어요.");
+                }
                 Some(e) if e.code == runwick_core::rpc::codes::NOT_FOUND => empty(
                     ui,
                     "기록에서 이 메시지를 찾을 수 없어요. 원본 기록이 지워졌을 수 있어요. 핀은 저장된 사본으로 계속 읽을 수 있어요.",
                 ),
                 Some(e) => empty(ui, &format!("기록을 읽지 못했어요: {}", e.message)),
+                None if offline => empty(ui, "원본 기기와 연결이 끊겼어요. 연결된 기기에서 사본을 확인해요."),
                 None => empty(ui, "기록을 불러오는 중…"),
             }
             return;
         }
     };
+    if offline {
+        note(ui, "원본 기기 연결이 끊겼어요. 마지막으로 읽은 기록을 표시해요.");
+    }
     let info = app.hub.query::<SessionsGet>(open.host, &ById { id: cx.session_id }).data;
     header(app, ui, &open, &cx, info.as_deref(), in_panel);
     let foot_h = 30.0;
@@ -61,6 +76,43 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, in_panel: bool) {
     });
     let foot = egui::Rect::from_min_max(egui::pos2(body.left(), list.bottom()), body.max);
     footer(app, ui, foot, open.host, &cx);
+}
+
+// The query cache retains its previous data on refresh errors. A confirmed deletion
+// takes precedence over that copy, including when probing another connected host.
+fn current_context(mut res: Query<Context>) -> Query<Context> {
+    if res.error.is_some() {
+        res.data = None;
+    }
+    res
+}
+
+fn locate_context(hub: &mut Hub, requested: HostKey, hosts: &[HostKey], q: &ContextQuery) -> (HostKey, Query<Context>) {
+    let read = |hub: &mut Hub, host| current_context(hub.query::<RecordsContext>(host, q));
+    let mut host = requested;
+    let mut res = read(hub, host);
+    if !hosts.contains(&host) || res.error.as_ref().is_some_and(|e| e.code == runwick_core::rpc::codes::NOT_FOUND) {
+        for &peer in hosts.iter().filter(|&&h| h != requested) {
+            let copy = read(hub, peer);
+            if copy.data.is_some() {
+                host = peer;
+                res = copy;
+                break;
+            }
+            if copy.loading && res.data.is_none() {
+                res.loading = true;
+            }
+        }
+    }
+    if let Some(origin) = res.data.as_ref().and_then(|cx| cx.origin_host)
+        && let Some(owner) = hosts.iter().copied().find(|&h| hub.state(h).info().is_some_and(|i| i.host_id == origin))
+    {
+        let original = read(hub, owner);
+        if original.data.is_some() {
+            return (owner, original);
+        }
+    }
+    (host, res)
 }
 
 pub(super) fn same_session(prev: &Context, open: &Opened) -> bool {
@@ -96,8 +148,15 @@ fn running(app: &App, host: HostKey, info: &SessionInfo) -> bool {
 
 fn header(app: &mut App, ui: &mut egui::Ui, open: &Opened, cx: &Context, info: Option<&SessionInfo>, in_panel: bool) {
     let host = open.host;
-    let alive = info.is_some_and(|i| running(app, host, i));
-    let resumable = info.is_some_and(|i| i.session.tool.is_agent() && i.session.provider_conv_id.is_some());
+    let connected = app.hub.state(host).is_connected();
+    let alive = connected && info.is_some_and(|i| i.session.origin_device.is_none() && running(app, host, i));
+    let resumable = connected
+        && info.is_some_and(|i| {
+            !i.session.archived
+                && i.session.origin_device.is_none()
+                && i.session.tool.is_agent()
+                && i.session.provider_conv_id.is_some()
+        });
     let ws_name = data::workspaces(app)
         .data
         .and_then(|l| data::find_ws(&l, &WsKey { host, id: cx.workspace_id }).map(|w| w.name.clone()));
@@ -128,6 +187,10 @@ fn header(app: &mut App, ui: &mut egui::Ui, open: &Opened, cx: &Context, info: O
                     )
                     .on_disabled_hover_text(if alive {
                         "실행 중이에요. '살아 있는 실행 열기'로 이어서 보세요"
+                    } else if info.is_some_and(|i| i.session.origin_device.is_some()) {
+                        "동기화된 사본이에요. 원본 기기에서 같은 대화를 재개할 수 있어요"
+                    } else if info.is_some_and(|i| i.session.archived) {
+                        "보관을 해제한 뒤 같은 대화를 재개할 수 있어요"
                     } else {
                         "저장된 대화 ID가 없어 같은 대화를 재개할 수 없어요"
                     });
@@ -579,4 +642,45 @@ fn footer(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect, host: HostKey, cx:
     }
     let r = rect.shrink2(egui::vec2(12.0, 0.0));
     crate::shell::widgets::paint_clipped(ui, r, &line, font(12.0), c::TEXT_3, true);
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+    use runwick_core::rpc::RpcError;
+    use uuid::Uuid;
+
+    #[test]
+    fn a_deleted_original_opens_an_available_copy_and_ignores_the_stale_body() {
+        let mut hub = Hub::offline(egui::Context::default());
+        let remote = HostKey::Device(Uuid::new_v4());
+        let id = Uuid::new_v4();
+        let q = ContextQuery { anchor: Anchor::Message { id }, before: 6, after: 6 };
+        let cx = Context {
+            session_id: Uuid::new_v4(),
+            origin_host: None,
+            session_title: "기록".into(),
+            tool: runwick_core::api::sessions::Tool::Codex,
+            project_id: Uuid::new_v4(),
+            workspace_id: Uuid::new_v4(),
+            anchor: Some(id),
+            messages: vec![],
+            has_before: false,
+            has_after: false,
+            pins: vec![],
+            handoff_links: vec![],
+        };
+        let missing = RpcError::not_found("원본 삭제");
+        let stale = Query { data: Some(Arc::new(cx.clone())), loading: false, error: Some(missing.clone()) };
+        assert!(current_context(stale).data.is_none());
+        hub.seed_error::<RecordsContext>(remote, &q, missing.clone());
+        hub.seed::<RecordsContext>(HostKey::Local, &q, cx.clone());
+        let hosts = [HostKey::Local, remote];
+        let (host, result) = locate_context(&mut hub, remote, &hosts, &q);
+        assert_eq!((host, result.data.unwrap().anchor), (HostKey::Local, Some(id)));
+        hub.seed_error::<RecordsContext>(HostKey::Local, &q, missing);
+        let (_, result) = locate_context(&mut hub, remote, &hosts, &q);
+        assert!(result.data.is_none());
+        assert_eq!(result.error.unwrap().code, runwick_core::rpc::codes::NOT_FOUND);
+    }
 }

@@ -15,7 +15,10 @@ struct Data {
 
 /// Two projects; a Claude session with four messages and a Codex session with one.
 fn data() -> Data {
-    let store = Store::open_in_memory().unwrap();
+    data_in(Store::open_in_memory().unwrap())
+}
+
+fn data_in(store: Store) -> Data {
     let (p, q, w, wq) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
     let (s, x) = (Uuid::now_v7(), Uuid::now_v7());
     let mut ids = Vec::new();
@@ -62,6 +65,26 @@ fn data() -> Data {
         })
         .unwrap();
     Data { store, project: p, other_project: q, session: s, codex: x, ids }
+}
+
+fn test_host(store: Store) -> (Arc<Host>, tokio::sync::mpsc::UnboundedReceiver<runwick_core::wire::Frame>) {
+    use runwick_core::api::host::HostInfo;
+    let info = HostInfo {
+        host_id: Uuid::new_v4(),
+        device_name: "A".into(),
+        version: String::new(),
+        os: String::new(),
+        arch: String::new(),
+        home: String::new(),
+        started_at: runwick_core::now(),
+        pid: 1,
+        client_id: 0,
+        build: String::new(),
+    };
+    let h = Host::new(info, store);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    h.bus.add(Arc::new(crate::host::Client::new(1, tx)));
+    (h, rx)
 }
 
 fn find(d: &Data, text: &str, scope: Scope) -> SearchResult {
@@ -207,11 +230,7 @@ fn reads_for_other_features() {
 #[test]
 fn rebuilding_the_index_keeps_search_working() {
     let d = data();
-    assert!(search::begin_reindex());
-    assert!(!search::begin_reindex(), "one rebuild at a time");
-    search::reindex(&d.store).unwrap();
-    assert!(search::begin_reindex(), "flag released");
-    search::reindex(&d.store).unwrap();
+    d.store.with(repair::rebuild).unwrap();
     assert_eq!(find(&d, "밀리초", Scope::All).total, 1);
     // Triggers are back: new messages are indexed.
     d.store
@@ -263,3 +282,7 @@ fn message_unpin_and_repin_preserve_the_record_and_excerpt() {
     assert_ne!(again.id, whole.id);
     assert_eq!((again.message_id, again.title, again.text), (whole.message_id, whole.title, whole.text));
 }
+
+mod index;
+mod pagination;
+mod performance;

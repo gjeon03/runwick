@@ -2,7 +2,9 @@
 
 mod context;
 pub(crate) mod fmt;
+mod pages;
 mod pins;
+pub(crate) use pages::on_event;
 mod search;
 
 pub use pins::source_line as pins_source_line;
@@ -112,8 +114,7 @@ pub struct State {
     pub scope: ScopeKind,
     pub date: DateRange,
     pub tool: Option<Tool>,
-    /// Pages of results asked for ("더 보기").
-    pub pages: u32,
+    browser: pages::Browser,
     /// Show only results from one computer.
     pub host_filter: Option<HostKey>,
     pub edit_pin: Option<PinDraft>,
@@ -142,7 +143,7 @@ fn apply_verification_state(app: &mut App) {
     if let Some(t) = v.get("text").and_then(|t| t.as_str()) {
         st.text = t.to_string();
         st.sent = t.trim().to_string();
-        st.pages = 1;
+        st.browser.reset();
     }
     match v.get("scope").and_then(|m| m.as_str()) {
         Some("session") => st.scope = ScopeKind::Session,

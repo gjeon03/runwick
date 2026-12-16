@@ -12,7 +12,8 @@ use runwick_core::api::records::{Hit, Scope, SearchQuery, SearchResult};
 use runwick_core::api::sessions::SessionId;
 use rusqlite::Connection;
 use rusqlite::types::Value as SqlValue;
-use std::sync::atomic::{AtomicBool, Ordering};
+
+pub(super) mod page;
 
 pub const DEFAULT_LIMIT: u32 = 50;
 pub const MAX_LIMIT: u32 = 500;
@@ -195,8 +196,6 @@ fn scope_counts(c: &Connection, scope: &Scope, among: Among) -> rusqlite::Result
     )
 }
 
-static REINDEXING: AtomicBool = AtomicBool::new(false);
-
 pub fn search(store: &Store, q: &SearchQuery, among: Among) -> rusqlite::Result<SearchResult> {
     let terms = terms(&q.text);
     let limit = if q.limit == 0 { DEFAULT_LIMIT } else { q.limit.min(MAX_LIMIT) };
@@ -206,75 +205,14 @@ pub fn search(store: &Store, q: &SearchQuery, among: Among) -> rusqlite::Result<
         return Ok(out);
     }
     out.scanned = !terms.is_empty() && match_expr(&terms).is_none();
-    match store.with(|c| run(c, q, &terms, true, limit, among)) {
-        Ok((hits, total)) => {
-            out.hits = hits;
-            out.total = total;
-        }
-        Err(e) if match_expr(&terms).is_some() => {
-            tracing::warn!("search index failed, scanning instead: {e}");
-            out.index_error =
-                Some(format!("검색 색인을 쓰지 못해 전체를 훑어 찾았어요 ({e}). 색인을 다시 만드는 중이에요."));
-            let (hits, total) = store.with(|c| run(c, q, &terms, false, limit, among))?;
-            out.hits = hits;
-            out.total = total;
-            out.scanned = true;
-        }
-        Err(e) => return Err(e),
-    }
+    let ((hits, total), notice) = store.with(|c| {
+        super::repair::query(store, c, match_expr(&terms).is_some(), |index| run(c, q, &terms, index, limit, among))
+    })?;
+    out.hits = hits;
+    out.total = total;
+    out.scanned |= notice.is_some() && !terms.is_empty();
+    out.index_error = notice;
     Ok(out)
-}
-
-/// Whether a rebuild should start (the caller runs [`reindex`] on a blocking thread).
-pub fn begin_reindex() -> bool {
-    !REINDEXING.swap(true, Ordering::SeqCst)
-}
-
-/// Rebuild the index next to the current one and swap it in. Each step holds the store only
-/// briefly, so searches (on the old index, or by scanning) continue meanwhile.
-pub fn reindex(store: &Store) -> rusqlite::Result<()> {
-    let result = (|| {
-        store.with(|c| {
-            c.execute_batch(
-                "DROP TABLE IF EXISTS messages_fts_new;
-                 CREATE VIRTUAL TABLE messages_fts_new USING fts5(text, content='messages', content_rowid='rid',
-                     tokenize='trigram case_sensitive 0');",
-            )
-        })?;
-        let mut last: i64 = 0;
-        loop {
-            let next: Option<i64> = store.with(|c| {
-                c.execute(
-                    "INSERT INTO messages_fts_new (rowid, text)
-                     SELECT rid, text FROM messages WHERE rid > ?1 ORDER BY rid LIMIT 2000",
-                    [last],
-                )?;
-                c.query_row("SELECT MAX(rowid) FROM messages_fts_new", [], |r| r.get(0))
-            })?;
-            match next {
-                Some(n) if n > last => last = n,
-                _ => break,
-            }
-        }
-        store.tx(|tx| {
-            tx.execute(
-                "INSERT INTO messages_fts_new (rowid, text) SELECT rid, text FROM messages WHERE rid > ?1",
-                [last],
-            )?;
-            // Triggers go first: renaming checks every trigger against the schema.
-            tx.execute_batch(&format!(
-                "DROP TRIGGER IF EXISTS messages_ai;
-                 DROP TRIGGER IF EXISTS messages_ad;
-                 DROP TRIGGER IF EXISTS messages_au;
-                 DROP TABLE messages_fts;
-                 ALTER TABLE messages_fts_new RENAME TO messages_fts;
-                 {}",
-                super::FTS_TRIGGERS
-            ))
-        })
-    })();
-    REINDEXING.store(false, Ordering::SeqCst);
-    result
 }
 
 /// Lowercased characters with their byte offsets in the original text.

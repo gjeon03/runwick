@@ -16,6 +16,8 @@ use std::path::Path;
 fn skipped(name: &str) -> bool {
     name.starts_with("sqlite_")
         || name == "schema_migrations"
+        || name == "record_index_check"
+        || name == "record_search_state"
         || name.starts_with("messages_fts")
         || KEPT_TABLES.contains(&name)
 }
@@ -64,7 +66,7 @@ pub fn activate(store: &Store, dir: &Path) -> Result<(), String> {
 fn copy_all(c: &Connection, backup_db: &Path) -> rusqlite::Result<()> {
     c.execute("ATTACH DATABASE ?1 AS restored", [backup_db.to_string_lossy().as_ref()])?;
     let res = (|| {
-        let tx = c.unchecked_transaction()?;
+        let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
         tx.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
         // Triggers would index and log every copied row; set them aside and put them back.
         let triggers: Vec<(String, String)> = {
@@ -145,7 +147,13 @@ fn copy_all(c: &Connection, backup_db: &Path) -> rusqlite::Result<()> {
         for (_, sql) in &triggers {
             tx.execute_batch(&format!("{sql};"))?;
         }
-        tx.execute_batch("INSERT INTO messages_fts(messages_fts) VALUES('rebuild');")?;
+        tx.execute_batch(
+            "INSERT INTO messages_fts(messages_fts) VALUES('rebuild');
+             INSERT INTO messages_fts(messages_fts, rank) VALUES('integrity-check', 1);",
+        )?;
+        tx.execute(crate::records::repair::VERIFIED, [])?;
+        // Restore reuses row IDs with unrelated contents, even when restoring the same archive twice.
+        tx.execute("UPDATE main.record_search_state SET generation = randomblob(16)", [])?;
         tx.commit()
     })();
     let _ = c.execute("DETACH DATABASE restored", []);

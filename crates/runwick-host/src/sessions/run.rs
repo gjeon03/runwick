@@ -291,6 +291,9 @@ fn finish(host: &Arc<Host>, rt: &Arc<Rt>, seq: u64, code: Option<i32>) {
         tracing::warn!(session = %rt.id, "record end failed: {e}");
     }
     crate::assistant::run_ended(host, rt.id);
+    if rt.tool != Tool::Shell {
+        crate::records::run_ended(host, rt.id);
+    }
     {
         let mut st = rt.lock();
         if st.run_seq == seq {

@@ -14,19 +14,20 @@ mod db;
 mod locate;
 mod parse;
 mod pins;
+pub(crate) mod repair;
 mod search;
 
 use crate::host::{Ctx, Host};
 use crate::router::Router;
 use crate::store::{Migration, Store, db_err};
-use capture::Collector;
+pub(crate) use capture::Collector;
 use runwick_core::api::projects::{ById, ProjectId};
 use runwick_core::api::records::*;
 use runwick_core::api::sessions::SessionId;
 use runwick_core::rpc::{RpcError, topic};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-/// Index triggers (also recreated after a rebuild, see `search::reindex`).
+/// Index triggers (also recreated after a rebuild, see `repair::swap`).
 macro_rules! fts_triggers {
     () => {
         "CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN
@@ -44,10 +45,11 @@ macro_rules! fts_triggers {
 
 pub(crate) const FTS_TRIGGERS: &str = fts_triggers!();
 
-pub const MIGRATIONS: &[Migration] = &[(
-    "records_1",
-    concat!(
-        "CREATE TABLE messages (
+pub const MIGRATIONS: &[Migration] = &[
+    (
+        "records_1",
+        concat!(
+            "CREATE TABLE messages (
             rid INTEGER PRIMARY KEY,
             id BLOB NOT NULL UNIQUE,
             session_id BLOB NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -70,8 +72,8 @@ pub const MIGRATIONS: &[Migration] = &[(
         CREATE VIRTUAL TABLE messages_fts USING fts5(text, content='messages', content_rowid='rid',
             tokenize='trigram case_sensitive 0');
         ",
-        fts_triggers!(),
-        "
+            fts_triggers!(),
+            "
         CREATE TABLE record_sources (
             session_id BLOB PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
             conv_id TEXT,
@@ -105,13 +107,26 @@ pub const MIGRATIONS: &[Migration] = &[(
         CREATE INDEX pins_message ON pins(message_id);
         CREATE INDEX pins_project ON pins(project_id, created_at);
         CREATE INDEX pins_created ON pins(created_at);"
+        ),
     ),
-)];
+    (
+        "records_index_check_1",
+        "CREATE TABLE record_index_check (id INTEGER PRIMARY KEY CHECK (id = 1), verified INTEGER NOT NULL);
+     INSERT INTO record_index_check (id, verified) SELECT 1, NOT EXISTS(SELECT 1 FROM messages);",
+    ),
+    (
+        "records_search_generation_1",
+        "CREATE TABLE record_search_state (id INTEGER PRIMARY KEY CHECK (id = 1), generation BLOB NOT NULL);
+         INSERT INTO record_search_state VALUES (1, randomblob(16));
+         CREATE TRIGGER messages_search_generation BEFORE DELETE ON messages
+         WHEN old.rid = (SELECT MAX(rid) FROM messages) BEGIN
+             UPDATE record_search_state SET generation = randomblob(16);
+         END;",
+    ),
+];
 
-static COLLECTOR: OnceLock<Arc<Collector>> = OnceLock::new();
-
-async fn collector() -> Arc<Collector> {
-    if let Some(c) = COLLECTOR.get() {
+async fn collector(host: &Host) -> Arc<Collector> {
+    if let Some(c) = host.records.get() {
         return c.clone();
     }
     // Reading the login environment may wait for the login shell once.
@@ -119,14 +134,21 @@ async fn collector() -> Arc<Collector> {
         claude: runwick_core::paths::user_home().join(".claude").join("projects"),
         codex: runwick_core::paths::user_home().join(".codex").join("sessions"),
     });
-    COLLECTOR.get_or_init(|| Arc::new(Collector::new(roots))).clone()
+    host.records.get_or_init(|| Arc::new(Collector::new(roots))).clone()
+}
+
+/// Even a short-lived run can finish between background polls.
+pub(crate) fn run_ended(host: &Host, id: SessionId) {
+    // The wait thread may finish before the collector's first poll.
+    host.records.get_or_init(|| Arc::new(Collector::new(locate::Roots::from_login_env()))).ended(id);
 }
 
 /// Start background collection (called once after the host starts).
 pub fn boot(host: &Arc<Host>) {
+    repair::schedule(host);
     let host = host.clone();
     tokio::spawn(async move {
-        let c = collector().await;
+        let c = collector(&host).await;
         capture::run(host, c).await;
     });
 }
@@ -145,6 +167,13 @@ pub fn register(r: &mut Router) {
         let f = db::StatusFilter { project_id: q.project_id, session_id: q.session_id };
         blocking(&ctx.host, move |s| s.with(|c| db::statuses(c, &f, &running)).map_err(db_err)).await
     });
+    r.add::<RecordsSearchPage, _, _>(|ctx: Ctx, q: PageQuery| async move {
+        let page = blocking(&ctx.host, move |s| search::page::read(s, &q).map_err(db_err)).await?;
+        if page.index_error.is_some() {
+            repair::schedule(&ctx.host);
+        }
+        Ok(page)
+    });
     r.add::<RecordsSearch, _, _>(
         |ctx: Ctx, q: SearchQuery| async move { searched(&ctx.host, q, search::Among::All).await },
     );
@@ -161,12 +190,12 @@ pub fn register(r: &mut Router) {
     );
     r.add::<RecordsCollect, _, _>(|ctx: Ctx, p: ById| async move {
         let host = ctx.host.clone();
-        let running = host.sessions.running_ids().contains(&p.id);
-        let c = collector().await;
-        let out = capture::pass(&host, &c, vec![(p.id, running)], true).await;
+        let c = collector(&host).await;
+        let out = capture::pass(&host, &c, vec![p.id], true).await;
         tracing::debug!(session = %p.id, added = out.added, "collected on request");
         let f = db::StatusFilter { project_id: None, session_id: Some(p.id) };
-        blocking(&host, move |s| s.with(|c| db::statuses(c, &f, &[])).map_err(db_err))
+        let live = host.sessions.running_ids();
+        blocking(&host, move |s| s.with(|c| db::statuses(c, &f, &live)).map_err(db_err))
             .await?
             .into_iter()
             .next()
@@ -201,12 +230,8 @@ pub fn register(r: &mut Router) {
 /// Search, and rebuild the index when it failed.
 async fn searched(host: &Arc<Host>, q: SearchQuery, among: search::Among) -> Result<SearchResult, RpcError> {
     let out = blocking(host, move |s| search::search(s, &q, among).map_err(db_err)).await?;
-    if out.index_error.is_some() && search::begin_reindex() {
-        let h = host.clone();
-        tokio::task::spawn_blocking(move || match search::reindex(&h.store) {
-            Ok(()) => tracing::info!("search index rebuilt"),
-            Err(e) => tracing::error!("search index rebuild failed: {e}"),
-        });
+    if out.index_error.is_some() {
+        repair::schedule(host);
     }
     Ok(out)
 }

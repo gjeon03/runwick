@@ -155,6 +155,76 @@ pub struct Hit {
     pub pinned: bool,
 }
 
+/// The cursor is meaningful only on the host and for the query that issued it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SearchCursor {
+    /// Changes when a row id can be reused or a backup replaces the records.
+    #[serde(default)]
+    pub generation: Uuid,
+    pub max_rid: i64,
+    pub last_at: String,
+    pub last_rid: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PageQuery {
+    pub search: SearchQuery,
+    pub after: Option<SearchCursor>,
+}
+
+/// Just the preview needed by a result row. Read the whole message through records.context.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SearchRow {
+    pub id: MessageId,
+    pub project_id: ProjectId,
+    pub session_id: SessionId,
+    pub at: Ts,
+    pub role: Role,
+    pub sidechain: bool,
+    pub session_title: String,
+    pub project_name: String,
+    pub tool: Tool,
+    pub snippet: String,
+    pub highlights: Vec<(u32, u32)>,
+    pub pinned: bool,
+    /// This host owns the session, so it is the preferred place to open it.
+    pub original: bool,
+}
+
+impl From<Hit> for SearchRow {
+    fn from(hit: Hit) -> Self {
+        let m = hit.message;
+        Self {
+            id: m.id,
+            session_id: m.session_id,
+            project_id: m.project_id,
+            at: m.at,
+            role: m.role,
+            sidechain: m.sidechain,
+            session_title: hit.session_title,
+            project_name: hit.project_name,
+            tool: hit.tool,
+            snippet: hit.snippet,
+            highlights: hit.highlights,
+            pinned: hit.pinned,
+            original: false,
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct SearchPage {
+    /// Start a fresh search before appending rows from a different database generation.
+    #[serde(default)]
+    pub stale: bool,
+    pub hits: Vec<SearchRow>,
+    pub next: Option<SearchCursor>,
+    pub collecting: u32,
+    pub incomplete: u32,
+    pub scanned: bool,
+    pub index_error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct SearchResult {
     pub hits: Vec<Hit>,
@@ -195,6 +265,9 @@ pub struct ContextQuery {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Context {
+    /// Stable id of the execution host when reading a synced copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_host: Option<Uuid>,
     pub session_id: SessionId,
     pub session_title: String,
     pub tool: Tool,
@@ -309,6 +382,7 @@ pub struct TurnInfo {
 }
 
 method!(RecordsStatus, "records.status", StatusQuery => Vec<CaptureStatus>, [topic::MESSAGES, topic::SESSIONS]);
+method!(RecordsSearchPage, "records.search_page", PageQuery => SearchPage, [topic::MESSAGES, topic::PINS, topic::SESSIONS]);
 method!(RecordsSearch, "records.search", SearchQuery => SearchResult, [topic::MESSAGES, topic::PINS, topic::SESSIONS]);
 method!(RecordsContext, "records.context", ContextQuery => Context, [topic::MESSAGES, topic::PINS, topic::SESSIONS]);
 method!(RecordsTurn, "records.turn", ById => TurnInfo, [topic::MESSAGES]);
