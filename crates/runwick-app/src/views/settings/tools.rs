@@ -43,7 +43,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     header(
         ui,
         "CLI 도구",
-        "이 컴퓨터에서 Runwick이 찾은 CLI예요. 로그인 셸의 PATH 기준으로 찾고, 로그인 여부는 설정 파일로만 판단해요.",
+        "이 컴퓨터에서 Runwick이 찾은 실행 파일과 로그인 상태예요. ‘다시 확인’을 누르면 로그인 셸의 PATH를 새로 읽어요.",
     );
     let q = data::tools(app, HOST);
     let checking = app.feat.settings.tools.checking || q.loading;
@@ -121,6 +121,8 @@ fn tool_card(ui: &mut egui::Ui, t: &ToolInfo) {
             ui.add(egui::Label::new(RichText::new(n).font(font(12.0)).color(c::TEXT_3)).wrap());
         }
         if !t.installed && t.tool != Tool::Shell {
+            let lookup = if t.tool == Tool::Codex { "command -v codex" } else { "command -v claude" };
+            command_line(ui, "터미널에서 실행 경로 확인", lookup);
             ui.label(RichText::new("설치 방법").font(medium(12.0)).color(c::TEXT_2));
             for (label, cmd) in install_commands(t.tool) {
                 command_line(ui, label, cmd);

@@ -260,10 +260,8 @@ pub fn activity_counts(app: &mut App) -> Option<(usize, usize)> {
     crate::views::activity::counts(app)
 }
 
-/// A CLI that is not on this computer: a known state with an install hint, shown the same way
-/// everywhere (welcome, start, settings, devices) — these words, [`NOT_INSTALLED_ICON`] and
-/// `Tone::Check`, never the "unknown" look.
-pub const NOT_INSTALLED: &str = "설치 안 됨";
+/// The host could not locate the executable on its search path.
+pub const NOT_INSTALLED: &str = "실행 파일 못 찾음";
 pub const NOT_INSTALLED_ICON: &str = crate::icons::DOWNLOAD;
 
 /// Text for a tool on the start screens, from what `tools.list` observed.
@@ -283,7 +281,7 @@ pub fn tool_line(tool: Tool, info: Option<&ToolInfo>, for_start: bool) -> ToolLi
     };
     if !t.installed {
         return ToolLine {
-            text: NOT_INSTALLED.into(), tone: Tone::Check, startable: false, help: Some("설치 방법")
+            text: NOT_INSTALLED.into(), tone: Tone::Check, startable: false, help: Some("경로·설치 확인")
         };
     }
     if tool == Tool::Shell {

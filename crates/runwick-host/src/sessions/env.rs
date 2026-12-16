@@ -4,7 +4,8 @@
 //!    so `claude`/`codex` would not be found. Once per host start the login shell is run as
 //!    `$SHELL -l -i -c '<print env>'` starting from a minimal environment — what a fresh
 //!    Terminal window gets — and the result is cached. If that fails or takes longer than
-//!    5 seconds, this process's environment is used instead.
+//!    5 seconds, this process's environment is used instead. On macOS, existing Homebrew
+//!    bin directories follow the shell PATH. Rechecking the CLI tools refreshes that PATH.
 //! 2. **Stripped:** variables that describe another terminal or a running agent session
 //!    ([`STRIPPED`], [`STRIPPED_PREFIXES`]). This host may itself have been started from inside
 //!    Claude Code or Codex; their session markers must not leak into nested CLIs.
@@ -19,8 +20,8 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 use uuid::Uuid;
 
 /// Exact names removed from every managed terminal.
@@ -145,80 +146,76 @@ impl LoginEnv {
     }
 }
 
-struct Pending {
-    value: Mutex<Option<Arc<LoginEnv>>>,
-    ready: Condvar,
-}
-
-static LOGIN: OnceLock<Pending> = OnceLock::new();
+static LOGIN: OnceLock<Mutex<Arc<LoginEnv>>> = OnceLock::new();
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
 const MARK_BEGIN: &str = "__RUNWICK_ENV_BEGIN_7f3a__";
 const MARK_END: &str = "__RUNWICK_ENV_END_7f3a__";
 
-/// Start reading the login environment in the background (called at host boot).
+/// Warm the single shared capture. A concurrent first session uses the same result.
 pub fn start_capture() {
-    let pending = LOGIN.get_or_init(|| Pending { value: Mutex::new(None), ready: Condvar::new() });
-    if pending.value.lock().map(|v| v.is_some()).unwrap_or(true) {
-        return;
-    }
-    let spawned = std::thread::Builder::new().name("runwick-login-env".into()).spawn(|| {
-        let env = Arc::new(capture());
-        if let Some(p) = LOGIN.get() {
-            if let Ok(mut v) = p.value.lock() {
-                *v = Some(env);
-            }
-            p.ready.notify_all();
-        }
-    });
-    if spawned.is_err() {
-        set(Arc::new(fallback()));
-    }
+    let _ = std::thread::Builder::new().name("runwick-login-env".into()).spawn(login_env);
 }
 
-fn set(env: Arc<LoginEnv>) {
-    let pending = LOGIN.get_or_init(|| Pending { value: Mutex::new(None), ready: Condvar::new() });
-    if let Ok(mut v) = pending.value.lock() {
-        *v = Some(env);
-    }
-    pending.ready.notify_all();
+fn cached_login() -> &'static Mutex<Arc<LoginEnv>> {
+    LOGIN.get_or_init(|| Mutex::new(Arc::new(capture())))
 }
 
-/// The cached login environment, waiting for the capture if it is still running.
 pub fn login_env() -> Arc<LoginEnv> {
-    start_capture();
-    let Some(pending) = LOGIN.get() else { return Arc::new(fallback()) };
-    let deadline = Instant::now() + CAPTURE_TIMEOUT + Duration::from_secs(1);
-    let Ok(mut guard) = pending.value.lock() else { return Arc::new(fallback()) };
-    loop {
-        if let Some(env) = guard.as_ref() {
-            return env.clone();
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            return Arc::new(fallback());
-        }
-        match pending.ready.wait_timeout(guard, deadline - now) {
-            Ok((g, _)) => guard = g,
-            Err(_) => return Arc::new(fallback()),
-        }
-    }
+    cached_login().lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
-fn fallback() -> LoginEnv {
-    LoginEnv { vars: std::env::vars().collect(), source: Source::HostProcess }
+/// Desktop users can install a CLI or edit their shell PATH while the host stays alive.
+/// Only refresh executable lookup. Other session settings keep their normal lifecycle.
+pub(crate) fn refresh_login_path() -> Arc<LoginEnv> {
+    let Some(cache) = LOGIN.get() else { return login_env() };
+    let fresh = capture();
+    let mut cached = cache.lock().unwrap_or_else(|p| p.into_inner());
+    if fresh.source == Source::LoginShell {
+        Arc::make_mut(&mut cached).vars.insert("PATH".into(), fresh.path().to_owned());
+    }
+    cached.clone()
 }
 
 /// Run the login shell from a minimal environment and read its variables.
 fn capture() -> LoginEnv {
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(passwd_shell);
-    match run_login_shell(&shell, CAPTURE_TIMEOUT) {
-        Some(vars) if vars.contains_key("PATH") => LoginEnv { vars, source: Source::LoginShell },
+    let (vars, source) = match run_login_shell(&shell, CAPTURE_TIMEOUT) {
+        Some(vars) if vars.contains_key("PATH") => (vars, Source::LoginShell),
         _ => {
             tracing::warn!(%shell, "login environment unavailable; using the host environment");
-            fallback()
+            (std::env::vars().collect(), Source::HostProcess)
+        }
+    };
+    let env = LoginEnv { vars, source };
+    #[cfg(target_os = "macos")]
+    let env = {
+        let mut env = env;
+        // Finder or a shell without Homebrew initialization can omit the package directory.
+        // Keep user-selected programs first in both tools.list and the managed process PATH.
+        #[cfg(target_arch = "aarch64")]
+        let prefixes = ["/opt/homebrew/bin", "/usr/local/bin"];
+        #[cfg(not(target_arch = "aarch64"))]
+        let prefixes = ["/usr/local/bin", "/opt/homebrew/bin"];
+        let path = append_directories(env.path(), &prefixes);
+        env.vars.insert("PATH".into(), path);
+        env
+    };
+    env
+}
+
+#[cfg(target_os = "macos")]
+fn append_directories(base: &str, directories: &[&str]) -> String {
+    let mut path = base.to_owned();
+    for &dir in directories {
+        if !path.split(':').any(|entry| entry == dir) && std::path::Path::new(dir).is_dir() {
+            if !path.is_empty() {
+                path.push(':');
+            }
+            path.push_str(dir);
         }
     }
+    path
 }
 
 fn run_login_shell(shell: &str, timeout: Duration) -> Option<BTreeMap<String, String>> {
@@ -320,6 +317,14 @@ pub fn is_stripped(name: &str) -> bool {
     STRIPPED.contains(&name) || STRIPPED_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
+pub(crate) fn managed_path(base: &str) -> String {
+    let bin = paths::bin_dir().to_string_lossy().into_owned();
+    std::iter::once(bin.as_str())
+        .chain(base.split(':').filter(|p| !p.is_empty() && *p != bin))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
 /// Full environment for a new run.
 pub fn session_env(base: &LoginEnv, session: Uuid, cwd: &str, overlay: &EnvOverlay) -> Vec<(String, String)> {
     let mut vars: BTreeMap<String, String> =
@@ -337,9 +342,7 @@ pub fn session_env(base: &LoginEnv, session: Uuid, cwd: &str, overlay: &EnvOverl
     vars.insert(paths::ENV_SOCKET.into(), paths::socket_path().to_string_lossy().into_owned());
     vars.insert(paths::ENV_HOME.into(), paths::home().to_string_lossy().into_owned());
     vars.insert("PWD".into(), cwd.to_string());
-    let bin = paths::bin_dir().to_string_lossy().into_owned();
-    let path = base.path().split(':').filter(|p| !p.is_empty() && *p != bin).collect::<Vec<_>>().join(":");
-    vars.insert("PATH".into(), if path.is_empty() { bin } else { format!("{bin}:{path}") });
+    vars.insert("PATH".into(), managed_path(base.path()));
     for k in &overlay.unset {
         vars.remove(k);
     }
@@ -451,6 +454,19 @@ mod tests {
         assert_eq!(vars["B"], "x=y");
         assert_eq!(vars["EMPTY"], "");
         assert!(parse_env_output(b"no markers").is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn desktop_lookup_appends_installed_package_dirs_after_the_users_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let package = tmp.path().to_str().unwrap();
+        let missing = tmp.path().join("not-installed");
+        let dirs = [package, missing.to_str().unwrap(), package];
+        let with_package = format!("/user/tools:{package}");
+        assert_eq!(append_directories("/user/tools", &dirs), with_package);
+        assert_eq!(append_directories(&with_package, &dirs), with_package);
+        assert_eq!(append_directories("", &dirs), package);
     }
 
     #[test]

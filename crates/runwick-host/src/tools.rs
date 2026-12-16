@@ -1,10 +1,11 @@
 //! Detection of installed CLI tools: where each is on the login PATH, its version, and whether
-//! it looks logged in. Login is judged from files and variables without reading secret values;
-//! when that cannot tell, the state is `Unknown`.
+//! it looks logged in. Login is judged from files and variables on this computer, never by asking
+//! the provider; secret values are not kept or logged. When that cannot tell, the state is
+//! `Unknown`.
 
 use crate::host::Ctx;
 use crate::router::Router;
-use crate::sessions::env::{LoginEnv, login_env};
+use crate::sessions::env::{LoginEnv, login_env, managed_path, refresh_login_path};
 use runwick_core::api::sessions::Tool;
 use runwick_core::api::tools::*;
 use runwick_core::josa;
@@ -14,8 +15,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -26,15 +28,21 @@ pub struct ToolCache {
 
 pub fn register(r: &mut Router) {
     r.add::<ToolsList, _, _>(|ctx: Ctx, q: ToolsQuery| async move {
+        // Coalesce first reads and prevent an older probe overwriting an explicit refresh.
+        let mut cached = ctx.host.tools.cached.lock().await;
         if !q.refresh
-            && let Some(list) = ctx.host.tools.cached.lock().ok().and_then(|c| c.clone())
+            && let Some(list) = cached.as_ref()
         {
-            return Ok(list);
+            return Ok(list.clone());
         }
-        let list = tokio::task::spawn_blocking(detect_all).await.map_err(RpcError::internal)?;
-        if let Ok(mut c) = ctx.host.tools.cached.lock() {
-            *c = Some(list.clone());
-        }
+        let list = tokio::task::spawn_blocking(move || {
+            let env = if q.refresh { refresh_login_path() } else { login_env() };
+            detect_all(env)
+        })
+        .await
+        .map_err(RpcError::internal)?;
+        *cached = Some(list.clone());
+        drop(cached);
         if q.refresh {
             ctx.host.bus.changed(&[topic::TOOLS]);
         }
@@ -42,8 +50,9 @@ pub fn register(r: &mut Router) {
     });
 }
 
-fn detect_all() -> Vec<ToolInfo> {
-    let env = login_env();
+fn detect_all(mut env: Arc<LoginEnv>) -> Vec<ToolInfo> {
+    let path = managed_path(env.path());
+    Arc::make_mut(&mut env).vars.insert("PATH".into(), path);
     let handles: Vec<_> = Tool::ALL
         .into_iter()
         .map(|tool| {
@@ -94,7 +103,7 @@ fn missing(tool: Tool, env: Option<&LoginEnv>) -> ToolInfo {
         version: None,
         auth: AuthState::Unknown,
         support: support(tool),
-        note: Some(format!("로그인 셸의 PATH에서 {} 찾지 못했어요", josa::eul_reul(&format!("‘{name}’")))),
+        note: Some(format!("이 기기의 실행 경로에서 {} 찾지 못했어요", josa::eul_reul(&format!("‘{name}’")))),
         checked_at: runwick_core::now(),
     }
 }
@@ -170,6 +179,8 @@ fn claude_auth(env: &LoginEnv) -> AuthState {
     if has_account { AuthState::LoggedIn } else { AuthState::Unknown }
 }
 
+/// Logged in when Codex has a login file whose ChatGPT token has not run out. After that only
+/// Codex can tell: it renews the token on its next run, or finds that the login was ended.
 fn codex_auth(env: &LoginEnv) -> AuthState {
     let home = env
         .get("CODEX_HOME")
