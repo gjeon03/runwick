@@ -180,7 +180,8 @@ fn make(src: &Source, dir: &Path, staging: &Path, reason: Option<&str>) -> Resul
         let c = Connection::open(&snap).map_err(|e| e.to_string())?;
         // The search index can be rebuilt from the messages; leave it out of the archive.
         c.execute_batch(
-            "DROP TABLE IF EXISTS messages_fts_new;
+            "DELETE FROM session_processes;
+             DROP TABLE IF EXISTS messages_fts_new;
              INSERT INTO messages_fts(messages_fts) VALUES('delete-all');
              UPDATE record_index_check SET verified = NOT EXISTS(SELECT 1 FROM messages);
              VACUUM;",

@@ -192,17 +192,24 @@ fn show_plan(app: &mut App, ctx: &egui::Context, host: HostKey, plan: &Plan) -> 
         });
     }
     if start && !starting {
-        request(app, host, plan.session, when, false);
+        request(app, host, plan.session, when, false, plan.run);
     }
     !(close || cancel)
 }
 
 /// Ask the host to refresh (or only verify again).
-fn request(app: &mut App, host: HostKey, session: SessionId, when: When, verify_only: bool) {
+fn request(
+    app: &mut App,
+    host: HostKey,
+    session: SessionId,
+    when: When,
+    verify_only: bool,
+    run: Option<runwick_core::api::sessions::RunIdentity>,
+) {
     let (cols, rows) = app.shell.center.terminal_grid();
     app.feat.refresh.starting = Some(session);
     let p = StartParams { session, when, verify_only, cols, rows };
-    app.hub.call::<RefreshStart>(host, p, move |app, res| {
+    let done = move |app: &mut App, res: Result<Job, runwick_core::rpc::RpcError>| {
         let st = &mut app.feat.refresh;
         if st.starting == Some(session) {
             st.starting = None;
@@ -215,7 +222,15 @@ fn request(app: &mut App, host: HostKey, session: SessionId, when: When, verify_
             }
             Err(e) => app.toast_error(&format!("새로고침하지 못했어요: {}", e.message)),
         }
-    });
+    };
+    if verify_only {
+        app.hub.call::<RefreshStart>(host, p, done);
+    } else if let Some(run) = run {
+        app.hub.call::<RefreshStartObserved>(host, RefreshObserved { start: p, run }, done);
+    } else {
+        app.feat.refresh.starting = None;
+        app.toast_error("실행을 식별할 수 없어요. 실행 관리자 업데이트 후 다시 시도해 주세요");
+    }
 }
 
 fn changes(ui: &mut egui::Ui, plan: &Plan) {
@@ -507,7 +522,7 @@ fn apply(
         return true;
     }
     if acts.retry_verify {
-        request(app, host, session, When::Now, true);
+        request(app, host, session, When::Now, true, None);
         return true;
     }
     if acts.retry_full {

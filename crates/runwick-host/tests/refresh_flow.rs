@@ -197,7 +197,15 @@ async fn saved_variables_reach_a_running_shell_only_after_its_refresh() {
     // The same session, a new shell with the value; the other session was not touched.
     let s = t.call::<SessionsGet>(ById { id: a }).await.unwrap().session;
     assert_eq!(s.env_version, 1);
-    t.type_line(a, "echo after=[$RW_FLOW_VAR]");
+    let screen =
+        t.call::<SessionsAttachObserved>(Attach { id: a, cols: 100, rows: 30, interactive: true }).await.unwrap();
+    runwick_host::sessions::on_run_input(
+        &t.host,
+        &t.ctx.client,
+        a,
+        screen.run.unwrap(),
+        b"echo after=[$RW_FLOW_VAR]\r".to_vec(),
+    );
     t.screen_until(a, "after=[hello world]").await;
     let pending = t.call::<RefreshPending>(()).await.unwrap();
     assert_eq!(pending.iter().map(|p| p.session).collect::<Vec<_>>(), vec![other]);
@@ -236,6 +244,28 @@ async fn saved_variables_reach_a_running_shell_only_after_its_refresh() {
     for id in [a, other] {
         t.call::<SessionsStop>(Stop { id, force: true }).await.unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scheduled_and_delayed_refreshes_leave_the_replacement_shell_alive() {
+    let t = T::new();
+    let id = t.shell().await;
+    t.type_line(id, "while :; do echo stay_busy; sleep 0.2; done");
+    t.screen_until(id, "stay_busy").await;
+    let plan = t.call::<RefreshPlan>(Target { session: id }).await.unwrap();
+    let refresh = RefreshObserved {
+        start: StartParams { session: id, when: When::AfterResponse, verify_only: false, cols: 80, rows: 24 },
+        run: plan.run.unwrap(),
+    };
+    let job = t.call::<RefreshStartObserved>(refresh.clone()).await.unwrap();
+    assert_eq!(job.phase, JobPhase::Scheduled);
+    let replacement = t.call::<SessionsRestart>(Restart { id, resume: false, cols: 80, rows: 24 }).await.unwrap();
+    let new = replacement.live.unwrap();
+    let stale = t.call::<RefreshStartObserved>(refresh).await.unwrap_err();
+    assert!(stale.message.contains("실행이 바뀌"));
+    assert_eq!(t.job_until(id, |j| !j.phase.is_active()).await.phase, JobPhase::Cancelled);
+    assert_eq!(t.call::<SessionsGet>(ById { id }).await.unwrap().live.unwrap().run, new.run);
+    t.call::<SessionsStop>(Stop { id, force: true }).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

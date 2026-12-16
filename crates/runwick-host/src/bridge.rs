@@ -114,6 +114,9 @@ mod tests {
         assert_eq!(with_device_token(other.clone(), t), other);
         let input = Frame::Input { session: uuid::Uuid::nil(), data: b"ls\r".to_vec() };
         assert_eq!(with_device_token(input.clone(), t), input);
+        let run = runwick_core::api::sessions::RunIdentity { instance: uuid::Uuid::new_v4(), seq: 7 };
+        let guarded = Frame::RunInput { session: uuid::Uuid::new_v4(), run, data: vec![0, 255] };
+        assert_eq!(with_device_token(guarded.clone(), t), guarded);
         // No token file on this device: the hello stays as it was.
         let gui = req("host.hello", json!({"interactive": true}));
         assert_eq!(with_device_token(gui.clone(), || None), gui);

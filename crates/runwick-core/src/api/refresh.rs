@@ -7,7 +7,7 @@ use crate::Ts;
 use crate::api::env::EnvChange;
 use crate::api::mcp::{self, McpChange};
 use crate::api::projects::{ProjectId, WorkspaceId};
-use crate::api::sessions::{SessionId, Tool};
+use crate::api::sessions::{RunIdentity, SessionId, Tool};
 use crate::method;
 use crate::rpc::topic;
 use serde::{Deserialize, Serialize};
@@ -64,6 +64,8 @@ pub struct Blocker {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Plan {
     pub session: SessionId,
+    #[serde(default)]
+    pub run: Option<RunIdentity>,
     pub project_id: ProjectId,
     pub workspace_id: WorkspaceId,
     pub title: String,
@@ -125,6 +127,12 @@ pub struct StartParams {
     pub verify_only: bool,
     pub cols: u16,
     pub rows: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RefreshObserved {
+    pub start: StartParams,
+    pub run: RunIdentity,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -256,6 +264,7 @@ pub struct Pending {
 
 method!(RefreshPlan, "refresh.plan", Target => Plan, [TOPIC, topic::ENV, topic::SESSIONS, mcp::TOPIC]);
 method!(RefreshStart, "refresh.start", StartParams => Job);
+method!(RefreshStartObserved, "refresh.start_observed", RefreshObserved => Job);
 method!(RefreshCancel, "refresh.cancel", Target => ());
 method!(RefreshStatus, "refresh.status", Target => Option<Job>, [TOPIC]);
 // Forget a finished job (the result card was closed).

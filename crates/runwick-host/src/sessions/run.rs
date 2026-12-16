@@ -6,11 +6,12 @@
 //! - waiter: process exit → record and live state
 //! - (Codex) watcher: discovers the thread id for resume
 
+use super::draft::{Attempts, Input};
 use super::env::{self, EnvOverlay};
 use super::rt::{Rt, RtState};
-use super::{codex, pty, record, screens};
+use super::{codex, pty, record};
 use crate::host::Host;
-use runwick_core::api::sessions::{Phase, Session, StartErrorKind, Tool};
+use runwick_core::api::sessions::{Phase, RunIdentity, Session, StartErrorKind, Tool};
 use runwick_core::rpc::topic;
 use runwick_core::wire::Frame;
 use std::ffi::OsString;
@@ -21,12 +22,13 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 pub struct Run {
-    pub seq: u64,
+    pub identity: RunIdentity,
+    pub attempts: Attempts,
     pub pid: u32,
-    pub input: mpsc::Sender<Vec<u8>>,
+    pub input: mpsc::Sender<Input>,
     pub master: OwnedFd,
 }
 
@@ -59,17 +61,55 @@ pub fn start(host: &Arc<Host>, rt: &Arc<Rt>, launch: Launch<'_>, overlay: &EnvOv
     let mut spec = pty::Spec { program, args, env: vars, cwd: cwd.clone() };
 
     let mut st = rt.lock();
-    // Proof of being this session for the `runwick` command (collab::identity). Issued under the
-    // lock, so a late end of the previous run (which revokes under the same lock) cannot take it.
-    spec.env.push((runwick_core::paths::ENV_SESSION_TOKEN.into(), host.sessions.issue_token(s.id)));
-    let size = st.term.size();
-    let spawned = pty::spawn(&spec, size.cols, size.rows)
-        .map_err(|e| (StartErrorKind::SpawnFailed, format!("{} 실행에 실패했어요: {e}", s.tool.label())))?;
+    if st.run_active() || s.archived {
+        return Err((StartErrorKind::SpawnFailed, "이 세션은 현재 새로 실행할 수 없어요".into()));
+    }
+    st.screen.restore().map_err(|e| (StartErrorKind::SpawnFailed, format!("마지막 화면을 읽지 못했어요: {e}")))?;
+    st.launch_pending = true;
+    let size = st.screen.size();
+    drop(st);
+    let token = super::Manager::new_token();
+    spec.env.push((runwick_core::paths::ENV_SESSION_TOKEN.into(), token.clone()));
+    let started = record::record_start(
+        &host.store,
+        s.id,
+        &runwick_core::now(),
+        overlay.version,
+        s.provider_conv_id.as_deref(),
+        host.instance_id,
+        || {
+            pty::spawn(&spec, size.cols, size.rows).map(|p| {
+                let pid = p.child.id();
+                (pty::Pending::new(p, &token), pid)
+            })
+        },
+    );
+    let mut st = rt.lock();
+    st.launch_pending = false;
+    let spawned = started
+        .map_err(|e| {
+            (
+                StartErrorKind::SpawnFailed,
+                format!("시작 기록을 저장하지 못해 {} 실행을 취소했어요. {}", s.tool.label(), e.message),
+            )
+        })?
+        .map_err(|e| (StartErrorKind::SpawnFailed, format!("{} 실행에 실패했어요: {e}", s.tool.label())))?
+        .confirmed();
+    host.sessions.register_token(s.id, token);
+    // A window may have resized during the transaction.
+    let size = st.screen.size();
+    if let Err(e) = pty::resize(&spawned.master, size.cols, size.rows) {
+        tracing::debug!("cannot apply the latest size at launch: {e}");
+    }
     st.run_seq += 1;
     let seq = st.run_seq;
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let (tx, rx) = mpsc::channel();
+    let identity = RunIdentity { instance: host.instance_id, seq };
+    st.last_run = Some(identity);
     let pid = spawned.child.id();
-    st.run = Some(Run { seq, pid, input: tx, master: spawned.master });
+    // Capture the kernel start identity before the waiter is allowed to reap this pid.
+    let codex_process = (s.tool == Tool::Codex && s.provider_conv_id.is_none()).then(|| pty::proc(pid)).flatten();
+    st.run = Some(Run { identity, attempts: Default::default(), pid, input: tx, master: spawned.master });
     st.phase = Phase::Starting;
     st.ever_ran = true;
     st.exit_code = None;
@@ -80,17 +120,16 @@ pub fn start(host: &Arc<Host>, rt: &Arc<Rt>, launch: Launch<'_>, overlay: &EnvOv
     st.has_input = initial_input(&launch);
     drop(st);
 
-    let now = runwick_core::now();
-    if let Err(e) = record::mark_started(&host.store, s.id, &now, overlay.version) {
-        tracing::warn!(session = %s.id, "record start failed: {e}");
-    }
     host.sessions.started(host, s, overlay);
     let (done_tx, done_rx) = mpsc::channel::<()>();
     spawn_thread("pty-read", {
         let (host, rt) = (host.clone(), rt.clone());
         move || read_loop(&host, &rt, seq, spawned.reader, done_tx)
     });
-    spawn_thread("pty-write", move || write_loop(rx, spawned.writer));
+    spawn_thread("pty-write", {
+        let rt = rt.clone();
+        move || write_loop(&rt, rx, spawned.writer)
+    });
     spawn_thread("pty-wait", {
         let (host, rt) = (host.clone(), rt.clone());
         let mut child = spawned.child;
@@ -102,12 +141,12 @@ pub fn start(host: &Arc<Host>, rt: &Arc<Rt>, launch: Launch<'_>, overlay: &EnvOv
             finish(&host, &rt, seq, code);
         }
     });
-    if s.tool == Tool::Codex && s.provider_conv_id.is_none() {
-        let started = SystemTime::now();
-        let root = codex::sessions_dir(login.get("CODEX_HOME"));
+    if let Some(leader) = codex_process {
+        let root = codex::sessions_dir(&spec.env, &cwd);
+        let writer = codex::Writer::new(leader, &spec.program, &spec.args);
         spawn_thread("codex-thread-id", {
             let (host, rt) = (host.clone(), rt.clone());
-            move || watch_codex_thread(&host, &rt, seq, &root, &cwd, started)
+            move || watch_codex_thread(&host, &rt, identity, writer, &root, &cwd)
         });
     }
     host.sessions.wake();
@@ -224,19 +263,28 @@ fn read_loop(host: &Arc<Host>, rt: &Arc<Rt>, seq: u64, mut reader: File, done: m
         }
         host.sessions.wake();
     }
+    {
+        let mut st = rt.lock();
+        if st.run_seq == seq {
+            st.drained_run = seq;
+            st.release_screen();
+        }
+    }
     let _ = done.send(());
 }
 
 fn on_output(rt: &Rt, st: &mut RtState, data: &[u8]) {
-    let fx = st.term.advance(data);
+    let fx = st.screen.model_mut().advance(data);
     let content = st.scanner.scan(data);
-    st.content_seq += 1;
+    if !fx.forward.is_empty() {
+        st.screen.changed();
+    }
     // Clients get what passed the output guard, the same bytes the host's terminal saw.
     st.attached.retain(|a| Frame::output_chunks(rt.id, &fx.forward).all(|f| a.client.send(f)));
     if !fx.reply.is_empty()
         && let Some(run) = &st.run
     {
-        let _ = run.input.send(fx.reply);
+        let _ = run.input.send(Input::Bytes(fx.reply));
     }
     // Agent CLIs retitle the window constantly; their session title comes from the person or
     // the first user message (records), never from the program. See `live::shell_title`.
@@ -261,34 +309,94 @@ fn on_output(rt: &Rt, st: &mut RtState, data: &[u8]) {
     }
 }
 
-fn write_loop(rx: mpsc::Receiver<Vec<u8>>, mut writer: File) {
-    for data in rx {
-        if writer.write_all(&data).is_err() {
-            break;
+fn write_loop(rt: &Rt, rx: mpsc::Receiver<Input>, mut writer: impl Write) {
+    for input in rx {
+        match input {
+            Input::Bytes(data) if writer.write_all(&data).is_err() => break,
+            Input::Bytes(_) => {}
+            Input::Window { client, run, data } => {
+                if write_window(rt, &mut writer, client, run, &data).is_err() {
+                    break;
+                }
+            }
+            Input::Draft(draft) => draft.write(rt, &mut writer),
         }
     }
+}
+
+/// Each writer owns one run's PTY for its entire lifetime. Recheck ownership and run together
+/// before every partial write, releasing the lock so a blocked PTY cannot block stop or takeover.
+fn write_window(
+    rt: &Rt,
+    writer: &mut impl Write,
+    client: crate::host::ClientId,
+    run: RunIdentity,
+    data: &[u8],
+) -> std::io::Result<()> {
+    let mut remaining = data;
+    while !remaining.is_empty() {
+        {
+            let st = rt.lock();
+            if st.owner != Some(client)
+                || st.run.as_ref().is_none_or(|r| r.identity != run)
+                || !st
+                    .attachment(client)
+                    .is_some_and(|a| a.client.is_interactive() && a.interactive && a.input_run == Some(run))
+            {
+                return Ok(());
+            }
+        }
+        let n = match writer.write(remaining) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let mut st = rt.lock();
+        if st.run.as_ref().is_some_and(|r| r.identity == run) {
+            st.has_input = true;
+        }
+        remaining = &remaining[n..];
+    }
+    Ok(())
 }
 
 fn finish(host: &Arc<Host>, rt: &Arc<Rt>, seq: u64, code: Option<i32>) {
     let screen = {
         let mut st = rt.lock();
-        if st.run_seq != seq {
+        if st.run.as_ref().is_none_or(|run| run.identity.seq != seq) {
             return;
         }
         st.run = None;
         // What stood in its input line went with it.
         st.typed_line = false;
         host.sessions.revoke_token(rt.id);
-        st.saved_seq = st.content_seq;
-        (st.content_seq, st.term.size(), st.term.snapshot_with_history(screens::HISTORY))
+        let snapshot = st.screen.snapshot_if_changed();
+        st.release_screen();
+        snapshot
     };
-    if let Err(e) = screens::save(rt.id, screen.0, screen.1, &screen.2) {
-        tracing::warn!(session = %rt.id, "cannot save the last screen: {e}");
+    if let Some(screen) = screen {
+        screen.persist(rt);
     }
     // Recorded before it is announced: whoever sees the run as ended also finds the record
     // ended (never a stopped run still marked as interrupted).
-    if let Err(e) = record::mark_ended(&host.store, rt.id, &runwick_core::now(), code) {
-        tracing::warn!(session = %rt.id, "record end failed: {e}");
+    let ended_at = runwick_core::now();
+    let mut delay = Duration::from_millis(250);
+    while let Err(e) = record::mark_ended(&host.store, rt.id, host.instance_id, &ended_at, code) {
+        {
+            let mut st = rt.lock();
+            if st.end_record_error.is_none() {
+                tracing::warn!(session = %rt.id, "record end failed: {e}");
+                st.phase = Phase::Exited;
+                st.exit_code = code;
+                st.end_record_error =
+                    Some("프로세스가 종료됐어요. 종료 기록을 저장하지 못해 다시 시도하고 있어요".into());
+                host.sessions.wake();
+                host.bus.changed(&[topic::SESSIONS]);
+            }
+        }
+        std::thread::sleep(delay);
+        delay = (delay * 2).min(Duration::from_secs(5));
     }
     crate::assistant::run_ended(host, rt.id);
     if rt.tool != Tool::Shell {
@@ -297,6 +405,7 @@ fn finish(host: &Arc<Host>, rt: &Arc<Rt>, seq: u64, code: Option<i32>) {
     {
         let mut st = rt.lock();
         if st.run_seq == seq {
+            st.end_record_error = None;
             st.phase = Phase::Exited;
             st.exit_code = code;
             st.attention = None;
@@ -311,25 +420,50 @@ pub fn is_running(rt: &Rt) -> bool {
     rt.lock().run.is_some()
 }
 
-fn watch_codex_thread(host: &Arc<Host>, rt: &Arc<Rt>, seq: u64, root: &Path, cwd: &Path, started: SystemTime) {
+fn watch_codex_thread(host: &Host, rt: &Rt, run: RunIdentity, mut observer: codex::Writer, root: &Path, cwd: &Path) {
     let begun = Instant::now();
     loop {
-        std::thread::sleep(codex::next_poll(begun.elapsed()));
-        if rt.lock().run.as_ref().is_none_or(|r| r.seq != seq) {
+        if !current_codex_run(&rt.lock(), run, observer.leader.pid) || !pty::alive(&observer.leader) {
             return;
         }
-        for c in codex::candidates(root, cwd, started) {
-            match record::conv_id_taken(&host.store, &c.id) {
-                Ok(false) => {}
-                _ => continue,
-            }
-            if let Ok(true) = record::claim_conv_id(&host.store, rt.id, &c.id) {
-                tracing::info!(session = %rt.id, thread = %c.id, "codex thread found");
-                host.bus.changed(&[topic::SESSIONS]);
-                return;
+        if let Some((writer, thread)) = observer.thread(root, cwd) {
+            // File inspection and waiting for the DB are outside the terminal lock. Only a
+            // matching, still-live generation may perform the one compare-and-set.
+            let claimed = host.store.with(|c| claim_codex_thread(c, rt, run, observer.leader, writer, thread));
+            match claimed {
+                Ok(changed) => {
+                    if changed {
+                        host.bus.changed(&[topic::SESSIONS]);
+                    }
+                    return;
+                }
+                Err(error) => tracing::warn!(%error, session = %rt.id, "could not save Codex thread id"),
             }
         }
+        std::thread::sleep(codex::next_poll(begun.elapsed()));
     }
+}
+
+fn current_codex_run(st: &RtState, expected: RunIdentity, pid: u32) -> bool {
+    st.run.as_ref().is_some_and(|r| r.identity == expected && r.pid == pid)
+}
+
+fn claim_codex_thread(
+    c: &rusqlite::Connection,
+    rt: &Rt,
+    run: RunIdentity,
+    leader: pty::Proc,
+    writer: pty::Proc,
+    thread: uuid::Uuid,
+) -> rusqlite::Result<bool> {
+    let st = rt.lock();
+    if !current_codex_run(&st, run, leader.pid)
+        || !pty::alive(&leader)
+        || (writer != leader && (!pty::alive(&writer) || crate::collab::parent_pid(writer.pid) != Some(leader.pid)))
+    {
+        return Ok(false);
+    }
+    record::claim_conv_id(c, rt.id, thread)
 }
 
 #[cfg(test)]
@@ -350,10 +484,98 @@ mod tests {
         }
     }
 
-    fn input_channel(st: &mut RtState) -> mpsc::Receiver<Vec<u8>> {
+    fn input_channel(st: &mut RtState) -> mpsc::Receiver<Input> {
         let (tx, rx) = mpsc::channel();
-        st.run = Some(Run { seq: 1, pid: 0, input: tx, master: File::open("/dev/null").unwrap().into() });
+        st.run = Some(Run {
+            identity: RunIdentity { instance: uuid::Uuid::nil(), seq: 1 },
+            attempts: Default::default(),
+            pid: 0,
+            input: tx,
+            master: File::open("/dev/null").unwrap().into(),
+        });
         rx
+    }
+
+    #[tokio::test]
+    async fn window_input_checks_the_applied_run_at_enqueue_and_again_at_the_pty() {
+        use super::super::{attach, on_input, on_run_input};
+        use runwick_core::api::sessions::Attach;
+        use std::sync::atomic::Ordering;
+        let (mut ctx, _, id, rt) = super::super::archive_tests::fixture();
+        let (tx, _frames) = tokio::sync::mpsc::unbounded_channel();
+        ctx.client = Arc::new(crate::host::Client::new(1, tx));
+        ctx.client.interactive.store(true, Ordering::Relaxed);
+        let params = Attach { id, cols: 80, rows: 24, interactive: true };
+        let first_rx = input_channel(&mut rt.lock());
+        let first = attach(ctx.clone(), params.clone(), true).await.unwrap().run.unwrap();
+        on_run_input(&ctx.host, &ctx.client, id, first, b"queued before stop".to_vec());
+        rt.lock().run.take();
+        let second_rx = input_channel(&mut rt.lock());
+        let second = RunIdentity { instance: first.instance, seq: first.seq + 1 };
+        rt.lock().run.as_mut().unwrap().identity = second;
+        let mut bytes = Vec::new();
+        write_loop(&rt, first_rx, &mut bytes);
+        assert!(bytes.is_empty(), "a dequeued frame cannot write after replacement");
+        on_run_input(&ctx.host, &ctx.client, id, first, b"delayed old screen".to_vec());
+        on_run_input(&ctx.host, &ctx.client, id, second, b"new screen not yet attached".to_vec());
+        assert!(second_rx.try_recv().is_err());
+        assert_eq!(attach(ctx.clone(), params.clone(), true).await.unwrap().run, Some(second));
+        on_run_input(&ctx.host, &ctx.client, id, first, b"old frame after fresh attach".to_vec());
+        on_run_input(
+            &ctx.host,
+            &ctx.client,
+            id,
+            RunIdentity { instance: uuid::Uuid::new_v4(), seq: second.seq },
+            b"other host".to_vec(),
+        );
+        assert!(!on_input(&ctx.host, &ctx.client, id, b"untagged on observed attachment".to_vec()));
+        assert!(second_rx.try_recv().is_err());
+
+        on_run_input(&ctx.host, &ctx.client, id, second, b"before takeover".to_vec());
+        rt.lock().owner = Some(2);
+        let Input::Window { client, run, data } = second_rx.try_recv().unwrap() else { panic!() };
+        write_window(&rt, &mut bytes, client, run, &data).unwrap();
+        assert!(bytes.is_empty(), "a different owner took input while the frame was queued");
+        rt.lock().owner = Some(ctx.client.id);
+        on_run_input(&ctx.host, &ctx.client, id, second, b"current".to_vec());
+        let Input::Window { client, run, data } = second_rx.try_recv().unwrap() else { panic!() };
+        write_window(&rt, &mut bytes, client, run, &data).unwrap();
+        assert_eq!(bytes, b"current");
+
+        // The legacy attachment remains tied to the first observed process across reattach.
+        attach(ctx.clone(), params.clone(), false).await.unwrap();
+        assert!(!on_input(&ctx.host, &ctx.client, id, vec![3]));
+        assert!(second_rx.try_recv().is_ok());
+        rt.lock().run.as_mut().unwrap().identity.seq += 1;
+        super::super::detach(&rt, ctx.client.id);
+        attach(ctx.clone(), params, false).await.unwrap();
+        assert!(on_input(&ctx.host, &ctx.client, id, vec![3]), "legacy peers reconnect for a fresh screen");
+        assert!(second_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_late_waiter_keeps_the_replacement_pid_token_and_start_record() {
+        let (ctx, _, id, rt) = super::super::archive_tests::fixture();
+        let seq = 2;
+        {
+            let mut st = rt.lock();
+            let _rx = input_channel(&mut st);
+            st.run.as_mut().unwrap().identity.seq = seq;
+            st.run_seq = seq;
+            st.phase = Phase::Running;
+        }
+        let token = ctx.host.sessions.issue_token(id);
+        record::record_start(&ctx.host.store, id, &runwick_core::now(), 0, None, ctx.host.instance_id, || {
+            Ok::<_, ()>(((), 0))
+        })
+        .unwrap()
+        .unwrap();
+        finish(&ctx.host, &rt, seq - 1, Some(77));
+        let current = record::get(&ctx.host.store, id).unwrap();
+        assert!(current.was_running && current.session.ended_at.is_none() && current.session.exit_code.is_none());
+        assert_eq!(rt.lock().run.as_ref().unwrap().identity.seq, seq);
+        assert_eq!(rt.lock().phase, Phase::Running);
+        assert_eq!(ctx.host.sessions.session_for_token(&token), Some(id));
     }
 
     #[test]
@@ -363,7 +585,7 @@ mod tests {
             let mut st = rt.lock();
             let rx = input_channel(&mut st);
             assert!(st.send_input(b"task\r".to_vec()));
-            assert_eq!(rx.try_recv().unwrap(), b"task\r");
+            assert!(matches!(rx.try_recv(), Ok(Input::Bytes(b)) if b == b"task\r"));
             on_output(&rt, &mut st, b"answer\x07");
             assert!(st.unread);
             assert!(st.bell_at.is_some());
@@ -372,6 +594,8 @@ mod tests {
             st.attached.push(super::super::rt::Attachment {
                 client: Arc::new(crate::host::Client::new(1, tx)),
                 interactive: true,
+                input_run: None,
+                observed: false,
                 viewing: true,
             });
             st.unread = false;
@@ -390,7 +614,7 @@ mod tests {
         let rx = input_channel(&mut st);
         assert!(!st.send_input(Vec::new()));
         on_output(&rt, &mut st, b"\x1b[6n");
-        assert!(!rx.try_recv().unwrap().is_empty(), "the host replies to terminal queries");
+        assert!(matches!(rx.try_recv(), Ok(Input::Bytes(b)) if !b.is_empty()), "the host replies to terminal queries");
         on_output(&rt, &mut st, b"prompt\x07");
         assert!(!st.has_input);
         assert!(!st.unread);
@@ -417,7 +641,7 @@ mod tests {
         }
     }
 
-    fn session(tool: Tool, conv: Option<&str>) -> Session {
+    pub(super) fn session(tool: Tool, conv: Option<&str>) -> Session {
         Session {
             id: uuid::Uuid::new_v4(),
             project_id: uuid::Uuid::new_v4(),
@@ -605,6 +829,222 @@ mod tests {
                 let tail = if resume { ["resume", "thread-9"] } else { ["--", "--flag-shaped task"] };
                 assert_eq!(&actual[actual.len() - 2..], tail);
             }
+        }
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod codex_ownership_tests {
+    use super::*;
+    use crate::store::Store;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+    use uuid::Uuid;
+
+    // Both processes run in the same folder and share CODEX_HOME. Each can be told when
+    // to open its own rollout, and keeps its writable descriptor until the test ends.
+    struct Cli(Child);
+    impl Drop for Cli {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn cli(cwd: &Path, root: &Path, id: Uuid, source: serde_json::Value) -> Cli {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.current_dir(cwd)
+            .arg("-c")
+            .arg(
+                r#"
+            while IFS= read -r action; do
+                case "$action" in
+                open) exec 9>>"$1"; printf '%s\n' "$2" >&9 ;;
+                readonly) exec 8<"$1" ;;
+                nested) /bin/sh -c 'exec 6>>"$1"; printf "%s\n" "$2" >&6; printf "ready\n"; IFS= read -r _' child "$1" "$2"; continue ;;
+                extra) exec 7>>"$3"; printf '%s\n' "$4" >&7 ;;
+                esac
+                printf 'ready\n'
+            done
+        "#,
+            )
+            .arg("test-writer");
+        for (id, source) in [(id, source), (Uuid::new_v4(), serde_json::json!("cli"))] {
+            let file = root.join(format!("rollout-test-{id}.jsonl"));
+            let meta = serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":cwd,"source":source}});
+            cmd.arg(file).arg(meta.to_string());
+        }
+        Cli(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap())
+    }
+
+    impl Cli {
+        fn action(&mut self, action: &str) {
+            writeln!(self.0.stdin.as_mut().unwrap(), "{action}").unwrap();
+            let mut ack = String::new();
+            BufReader::new(self.0.stdout.as_mut().unwrap()).read_line(&mut ack).unwrap();
+            assert_eq!(ack, "ready\n");
+        }
+        fn observer(&self) -> codex::Writer {
+            codex::Writer::new(pty::proc(self.0.id()).unwrap(), Path::new("/bin/sh"), &[])
+        }
+    }
+
+    fn runtime(id: Uuid, pid: u32, identity: RunIdentity) -> Rt {
+        let rt = Rt::new(id, Tool::Codex, super::super::term::Size::clamped(80, 24));
+        let (input, _) = mpsc::channel();
+        let mut state = rt.lock();
+        state.run_seq = identity.seq;
+        state.run = Some(Run {
+            identity,
+            attempts: Default::default(),
+            pid,
+            input,
+            master: File::open("/dev/null").unwrap().into(),
+        });
+        drop(state);
+        rt
+    }
+
+    #[test]
+    fn reverse_order_overlapping_codex_writers_resume_their_own_threads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().canonicalize().unwrap();
+        let root = cwd.join("sessions");
+        std::fs::create_dir(&root).unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let opened = crate::projects::open_folder(&store, cwd.to_str().unwrap()).unwrap();
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut worker_a = cli(&cwd, &root, a, serde_json::json!("cli"));
+        let mut worker_b = cli(&cwd, &root, b, serde_json::json!("cli"));
+        let mut a_obs = worker_a.observer();
+        let mut b_obs = worker_b.observer();
+        worker_b.action("open");
+        assert!(a_obs.thread(&root, &cwd).is_none());
+        assert_eq!(b_obs.thread(&root, &cwd).unwrap().1, b);
+        worker_a.action("open");
+        let identity = RunIdentity { instance: Uuid::new_v4(), seq: 1 };
+        let program = cwd.join("codex");
+        std::os::unix::fs::symlink("/bin/echo", &program).unwrap();
+        for (mut obs, expected) in [(a_obs, a), (b_obs, b)] {
+            let mut s = super::tests::session(Tool::Codex, None);
+            s.project_id = opened.project.id;
+            s.workspace_id = opened.workspace.id;
+            s.cwd = cwd.to_str().unwrap().into();
+            record::insert(&store, &s, &super::super::Origin::default()).unwrap();
+            let rt = runtime(s.id, obs.leader.pid, identity);
+            let (writer, thread) = obs.thread(&root, &cwd).unwrap();
+            assert_eq!(thread, expected);
+            // The same pid after a restart, or no longer managed, cannot claim for the
+            // old generation even though that process is still holding the descriptor.
+            let mut previous = rt.lock().run.take().unwrap();
+            assert!(!store.with(|c| claim_codex_thread(c, &rt, identity, obs.leader, writer, thread)).unwrap());
+            previous.identity.seq += 1;
+            rt.lock().run = Some(previous);
+            assert!(!store.with(|c| claim_codex_thread(c, &rt, identity, obs.leader, writer, thread)).unwrap());
+            let current = rt.lock().run.as_ref().unwrap().identity;
+            assert!(store.with(|c| claim_codex_thread(c, &rt, current, obs.leader, writer, thread)).unwrap());
+            assert!(!store.with(|c| claim_codex_thread(c, &rt, current, obs.leader, writer, Uuid::new_v4())).unwrap());
+
+            let saved = record::get(&store, s.id).unwrap().session;
+            let resume = Launch { session: &saved, resume: true, initial_prompt: None };
+            let (program, args) = command(&saved, &resume, "/bin/sh", cwd.to_str().unwrap(), None, &[]).unwrap();
+            let echoed = Command::new(program).args(args).output().unwrap();
+            assert_eq!(String::from_utf8(echoed.stdout).unwrap().trim_end(), format!("--no-daemon resume {expected}"));
+        }
+    }
+
+    #[test]
+    fn read_only_subagent_exec_and_ambiguous_rollouts_cannot_supply_a_parent_thread() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().canonicalize().unwrap();
+        for source in
+            [serde_json::json!({"subagent":{"thread_spawn":{}}}), serde_json::json!("exec"), serde_json::Value::Null]
+        {
+            let mut child = cli(&cwd, &cwd, Uuid::new_v4(), source);
+            child.action("open");
+            assert!(child.observer().thread(&cwd, &cwd).is_none());
+        }
+        let id = Uuid::new_v4();
+        let mut child = cli(&cwd, &cwd, id, serde_json::json!("cli"));
+        child.action("open");
+        let mut reader = cli(&cwd, &cwd, id, serde_json::json!("cli"));
+        reader.action("readonly");
+        assert!(reader.observer().thread(&cwd, &cwd).is_none());
+        let mut parent = cli(&cwd, &cwd, Uuid::new_v4(), serde_json::json!("cli"));
+        parent.action("nested");
+        assert!(parent.observer().thread(&cwd, &cwd).is_none());
+        child.action("extra");
+        assert!(child.observer().thread(&cwd, &cwd).is_none());
+    }
+
+    // The parent test invokes this exact test in temporary executables named node and
+    // codex, mirroring both versions of the official wrapper without an npm install.
+    #[test]
+    fn npm_writer_fixture() {
+        use std::os::unix::process::CommandExt;
+        let Some(file) = std::env::var_os("RUNWICK_TEST_ROLLOUT") else { return };
+        if let Some(native) = std::env::var_os("RUNWICK_TEST_CODEX_BIN") {
+            let mut command = Command::new(native);
+            command.args(std::env::args_os().skip(1)).env_remove("RUNWICK_TEST_CODEX_BIN");
+            if std::env::var_os("RUNWICK_TEST_EXEC").is_some() {
+                panic!("exec failed: {}", command.exec());
+            }
+            assert!(command.status().unwrap().success());
+            return;
+        }
+        let mut file = std::fs::File::create(file).unwrap();
+        writeln!(file, "{}", std::env::var("RUNWICK_TEST_META").unwrap()).unwrap();
+        let mut stop = String::new();
+        std::io::stdin().read_line(&mut stop).unwrap();
+    }
+
+    #[test]
+    fn npm_launcher_follows_its_forwarded_native_command_in_both_launch_modes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().canonicalize().unwrap();
+        let dir = cwd.join("@openai/codex/bin");
+        std::fs::create_dir_all(&dir).unwrap();
+        let js = dir.join("codex.js");
+        std::fs::write(&js, []).unwrap();
+        let node = cwd.join("node");
+        let native = cwd.join("codex");
+        for binary in [&node, &native] {
+            std::fs::copy(std::env::current_exe().unwrap(), binary).unwrap();
+        }
+        for spawns in [true, false] {
+            let id = Uuid::new_v4();
+            let file = cwd.join(format!("rollout-test-{id}.jsonl"));
+            let args = [OsString::from("--exact"), "sessions::run::codex_ownership_tests::npm_writer_fixture".into()];
+            let meta = serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":cwd,"source":"cli"}});
+            let mut cmd = Command::new(&node);
+            cmd.args(&args)
+                .env("RUNWICK_TEST_CODEX_BIN", &native)
+                .env("RUNWICK_TEST_META", meta.to_string())
+                .env("RUNWICK_TEST_ROLLOUT", file);
+            if !spawns {
+                cmd.env("RUNWICK_TEST_EXEC", "1");
+            }
+            let mut launcher = Cli(cmd.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap());
+            let leader = pty::proc(launcher.0.id()).unwrap();
+            let mut obs = codex::Writer::new(leader, &js, &args);
+            // macOS can hold a new process before its first instruction while security
+            // checks queue up behind the other tests, so allow far more than it needs.
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let (writer, thread) = loop {
+                if let Some(found) = obs.thread(&cwd, &cwd) {
+                    break found;
+                }
+                assert!(launcher.0.try_wait().unwrap().is_none(), "launcher exited before opening its rollout");
+                assert!(Instant::now() < deadline, "native writer was never identified");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert_eq!(thread, id);
+            assert_eq!(writer != leader, spawns);
+            if spawns {
+                assert!(codex::Writer::new(leader, &js, &[]).thread(&cwd, &cwd).is_none());
+            }
+            drop(launcher.0.stdin.take());
+            assert!(launcher.0.wait().unwrap().success());
         }
     }
 }

@@ -152,21 +152,47 @@ fn key_char(key: Key, shift: bool) -> Option<char> {
     Some(if shift { shifted } else { plain })
 }
 
+/// Some IMEs send the key that accepts a syllable before the commit event. Dispatch the
+/// commit first. Keys used only for candidate selection stay with the IME.
+pub(crate) fn order_ime_keys(events: Vec<egui::Event>, mut composing: bool) -> Vec<egui::Event> {
+    use egui::{Event, ImeEvent};
+    if !composing && !events.iter().any(|e| matches!(e, Event::Ime(_))) {
+        return events;
+    }
+    let mut ordered = Vec::with_capacity(events.len());
+    let mut deferred = Vec::new();
+    for event in events {
+        match &event {
+            Event::Ime(ImeEvent::Preedit { text, .. }) => composing = !text.is_empty(),
+            Event::Ime(ImeEvent::Commit(_)) => {
+                composing = false;
+                ordered.push(event);
+                ordered.append(&mut deferred);
+                continue;
+            }
+            Event::Key { pressed: true, .. } if composing => {
+                deferred.push(event);
+                continue;
+            }
+            _ => {}
+        }
+        ordered.push(event);
+    }
+    if !composing {
+        ordered.append(&mut deferred);
+    }
+    ordered
+}
+
 /// Whether pasting `text` must be confirmed first: without bracketed paste the program gets
 /// each line break as Enter, so every line would run as it arrives.
 pub fn paste_needs_confirm(text: &str, mode: TermMode) -> bool {
-    !mode.contains(TermMode::BRACKETED_PASTE) && text.contains(['\n', '\r'])
+    runwick_core::api::sessions::paste_needs_confirm(text, mode.contains(TermMode::BRACKETED_PASTE))
 }
 
 /// Pasted text as the program should receive it.
 pub fn paste_bytes(text: &str, mode: TermMode) -> Vec<u8> {
-    // ESC (and the 8-bit CSI) could end bracketed paste early or inject sequences.
-    let clean: String = text.chars().filter(|c| *c != '\x1b' && *c != '\u{9b}').collect();
-    if mode.contains(TermMode::BRACKETED_PASTE) {
-        format!("\x1b[200~{clean}\x1b[201~").into_bytes()
-    } else {
-        clean.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
-    }
+    runwick_core::api::sessions::paste_bytes(text, mode.contains(TermMode::BRACKETED_PASTE))
 }
 
 /// Mouse button as encoded in reports.

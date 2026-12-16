@@ -1007,11 +1007,8 @@ async fn retry(host: &Arc<Host>, caller: Caller, p: Retry) -> Result<Delegated, 
     let note = note.as_deref().map(str::trim).filter(|n| !n.is_empty());
     match p.mode {
         RetryMode::Continue => {
-            if host
-                .sessions
-                .live(host, prev.worker_id)
-                .is_none_or(|l| l.phase != runwick_core::api::sessions::Phase::Running)
-            {
+            let worker = crate::sessions::session_info(host, prev.worker_id)?;
+            if worker.live.as_ref().is_none_or(|l| l.run.is_none()) {
                 // Resume only a conversation that was saved; otherwise the CLI starts anew and
                 // the instruction below carries the task.
                 let restart = Restart {
@@ -1020,7 +1017,8 @@ async fn retry(host: &Arc<Host>, caller: Caller, p: Retry) -> Result<Delegated, 
                     cols: p.cols,
                     rows: p.rows,
                 };
-                crate::sessions::restart_session(host.clone(), restart).await?;
+                let expected = runwick_core::api::sessions::ExpectedRun::ended(&worker);
+                crate::sessions::restart_expected(host.clone(), restart, Some(expected)).await?;
             }
             let mut prompt = format!(
                 "이어서 수정해 주세요. 이전 시도({})에서 끝내지 못한 부분만 이어서 하고, 이미 끝낸 부분은 다시 하지 마세요. 이전 검증 결과는 지금 파일에 그대로 쓸 수 없어요.\n\n원래 맡긴 일:\n{}",

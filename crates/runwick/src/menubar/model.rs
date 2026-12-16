@@ -355,6 +355,7 @@ mod tests {
     fn info(title: &str, phase: Phase, attention: bool, busy: bool) -> SessionInfo {
         let id = uuid::Uuid::new_v4();
         SessionInfo {
+            surviving_run: None,
             has_messages: false,
             session: Session {
                 id,
@@ -379,6 +380,9 @@ mod tests {
                 origin_device: None,
             },
             live: Some(SessionLive {
+                last_run: None,
+                exit_record_pending: false,
+                run: None,
                 id,
                 phase,
                 busy,
@@ -395,6 +399,7 @@ mod tests {
                 unread: false,
                 error: None,
                 error_kind: None,
+                retry_resume: None,
                 input_owner_client: None,
                 foreground_job: false,
                 input_prompt: false,

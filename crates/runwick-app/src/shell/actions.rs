@@ -8,10 +8,13 @@ use runwick_core::api::projects::{
     OpenFolder, ProjectId, ProjectUpdate, ProjectsOpen, ProjectsUpdate, WorkspaceUpdate, WorkspacesUpdate,
 };
 use runwick_core::api::sessions::{
-    HandoffSession, Phase, Restart, SessionId, SessionInfo, SessionLive, SessionUpdate, SessionsHandoff,
-    SessionsRestart, SessionsStart, SessionsStop, SessionsUpdate, StartSession, Stop, Tool,
+    AfterStop, CloseIdleShell, CloseShellResult, ExpectedRun, HandoffSession, Phase, Restart, RestartObserved,
+    RunIdentity, SessionId, SessionInfo, SessionLive, SessionUpdate, SessionsCloseIdleShell, SessionsHandoff,
+    SessionsRestartObserved, SessionsStart, SessionsStopObserved, SessionsUpdate, StartSession, Stop, StopObserved,
+    Tool,
 };
 use runwick_core::josa;
+use runwick_core::rpc::{RpcError, codes};
 
 pub const HANDOFF_LABEL: &str = "이전 대화 넘겨 새로 시작";
 pub const HANDOFF_TIP: &str =
@@ -151,8 +154,10 @@ pub fn open_center_tab(app: &mut App, kind: TabKind) {
 pub enum CloseRun {
     /// Only the tab goes; the run continues (AI CLIs, runs that are not alive).
     Keep,
-    /// The tab goes and the run stops (a shell back at its prompt, like a terminal window).
-    Stop,
+    /// Explicitly confirmed stop.
+    Stop(RunIdentity),
+    /// The host must still find this shell at its prompt before it may stop it automatically.
+    Check(RunIdentity),
     /// A shell runs a command: ask whether to keep it running or stop it.
     Ask,
 }
@@ -164,9 +169,10 @@ pub fn close_run(tool: Tool, live: Option<&SessionLive>) -> CloseRun {
         return CloseRun::Keep;
     }
     match live {
-        Some(l) if l.phase == Phase::Starting => CloseRun::Stop,
-        Some(l) if l.phase == Phase::Running && l.foreground_job => CloseRun::Ask,
-        Some(l) if l.phase == Phase::Running => CloseRun::Stop,
+        Some(l) if matches!(l.phase, Phase::Starting | Phase::Running) => match l.run {
+            Some(run) if !l.foreground_job => CloseRun::Check(run),
+            _ => CloseRun::Ask,
+        },
         _ => CloseRun::Keep,
     }
 }
@@ -192,25 +198,54 @@ pub fn close_tab_as(app: &mut App, ws: WsKey, id: TabId, run: Option<CloseRun>) 
         return;
     }
     if let Some(TabKind::Terminal { host, session }) = kind {
-        let run = run.unwrap_or_else(|| {
-            let list = super::data::all_sessions(app, host).data;
-            let info = list.as_ref().and_then(|l| l.iter().find(|s| s.session.id == session));
-            info.map(|s| close_run(s.session.tool, super::data::live_of(app, host, s).as_ref())).unwrap_or(CloseRun::Keep)
-        });
-        if run == CloseRun::Ask {
-            app.shell.modal.close_shell = Some(super::modal::CloseShellAsk { ws, tab: id, host, session });
-            return;
+        let list = super::data::all_sessions(app, host).data;
+        let info = list.as_ref().and_then(|l| l.iter().find(|s| s.session.id == session));
+        let live = info.and_then(|s| super::data::live_of(app, host, s));
+        let run = run.unwrap_or_else(|| info.map_or(CloseRun::Keep, |s| close_run(s.session.tool, live.as_ref())));
+        let ask = super::modal::CloseShellAsk { ws, tab: id, host, session, run: live.and_then(|l| l.run) };
+        match run {
+            CloseRun::Ask => {
+                app.shell.modal.close_shell = Some(ask);
+                return;
+            }
+            CloseRun::Check(expected) => {
+                if app.shell.modal.checking_shell.insert((ws, id)) {
+                    app.hub.call::<SessionsCloseIdleShell>(
+                        host,
+                        CloseIdleShell { id: session, run: expected },
+                        move |app, res| {
+                            app.shell.modal.checking_shell.remove(&(ws, id));
+                            shell_close_reply(app, ask, res);
+                        },
+                    );
+                }
+                return;
+            }
+            CloseRun::Stop(expected) => {
+                stop_observed(app, host, session, Some(expected), AfterStop::Hide, move |app, res| match res {
+                    Ok(()) => app.ui.close_tab(&ws, id),
+                    Err(e) => app.toast_error(&format!("셸을 종료하지 못했어요. {}", e.message)),
+                });
+                return;
+            }
+            CloseRun::Keep => {}
         }
         app.hub.send::<SessionsUpdate>(host, SessionUpdate { id: session, hidden: Some(true), ..Default::default() });
-        if run == CloseRun::Stop {
-            app.hub.call::<SessionsStop>(host, Stop { id: session, force: false }, |app, res| {
-                if let Err(e) = res {
-                    app.toast_error(&format!("셸을 종료하지 못했어요. 사이드바의 ‘실행 종료…’로 다시 시도하세요: {}", e.message));
-                }
-            });
-        }
     }
     app.ui.close_tab(&ws, id);
+}
+
+fn shell_close_reply(app: &mut App, ask: super::modal::CloseShellAsk, result: Result<CloseShellResult, RpcError>) {
+    let kind = TabKind::Terminal { host: ask.host, session: ask.session };
+    if !app.ui.tabset(&ask.ws).is_some_and(|set| set.tabs.iter().any(|tab| tab.id == ask.tab && tab.kind == kind)) {
+        return;
+    }
+    match result {
+        Ok(CloseShellResult::Stopped) => app.ui.close_tab(&ask.ws, ask.tab),
+        Ok(CloseShellResult::Confirm) => app.shell.modal.close_shell = Some(ask),
+        Err(e) if e.code == codes::UNKNOWN_METHOD || e.code == codes::BUSY => app.shell.modal.close_shell = Some(ask),
+        Err(e) => app.toast_error(&format!("셸 종료를 확인하지 못했어요. {}", e.message)),
+    }
 }
 
 /// Start a CLI in a workspace and open its tab.
@@ -270,18 +305,74 @@ pub(super) fn start_session_in_pane(
 }
 
 pub fn stop_session(app: &mut App, host: HostKey, id: SessionId) {
-    app.hub.send::<SessionsStop>(host, Stop { id, force: false });
+    let run = observed_run(app, host, id);
+    stop_observed(app, host, id, run, AfterStop::Keep, report_stop);
+}
+
+pub(crate) fn observed_run(app: &mut App, host: HostKey, id: SessionId) -> Option<RunIdentity> {
+    let list = super::data::all_sessions(app, host).data?;
+    super::data::live_of(app, host, list.iter().find(|s| s.session.id == id)?)?.run
+}
+
+pub(crate) fn report_stop(app: &mut App, result: Result<(), RpcError>) {
+    if let Err(e) = result {
+        app.toast_error(&e.message);
+    }
+}
+
+pub(crate) fn stop_observed(
+    app: &mut App,
+    host: HostKey,
+    id: SessionId,
+    run: Option<RunIdentity>,
+    after: AfterStop,
+    done: impl FnOnce(&mut App, Result<(), RpcError>) + Send + 'static,
+) {
+    let Some(run) = run else {
+        done(app, Err(RpcError::invalid("실행을 식별할 수 없어요. 실행 관리자와 현재 세션 상태를 확인해 주세요")));
+        return;
+    };
+    app.hub.call::<SessionsStopObserved>(
+        host,
+        StopObserved { stop: Stop { id, force: false }, run, after },
+        move |app, res| done(app, res.map_err(guard_error)),
+    );
+}
+
+pub(crate) fn guard_error(e: RpcError) -> RpcError {
+    if e.code == codes::UNKNOWN_METHOD {
+        RpcError::new(codes::UNSUPPORTED, "실행을 확인하려면 해당 기기의 실행 관리자를 업데이트해 주세요")
+    } else {
+        e
+    }
+}
+
+pub(crate) fn restart_error(result: Result<SessionInfo, RpcError>) -> Option<String> {
+    match result {
+        Ok(info) => info.live.and_then(|live| live.error),
+        Err(e) => Some(guard_error(e).message),
+    }
 }
 
 /// Run an ended session again: resume the same conversation or start a new process.
 pub fn restart_session(app: &mut App, host: HostKey, id: SessionId, resume: bool) {
     let (cols, rows) = app.shell.center.terminal_grid();
-    app.hub.call::<SessionsRestart>(host, Restart { id, resume, cols, rows }, move |app, res| {
-        if let Err(e) = res {
-            let what = if resume { "같은 대화를 재개하지" } else { "새로 실행하지" };
-            app.toast_error(&format!("{what} 못했어요: {}", e.message));
-        }
-    });
+    let list = super::data::all_sessions(app, host).data;
+    let Some(info) = list.as_ref().and_then(|l| l.iter().find(|s| s.session.id == id)) else {
+        app.toast_error("세션 정보를 불러온 뒤 다시 시도해 주세요");
+        return;
+    };
+    let expected = ExpectedRun::ended(info);
+    app.hub.call::<SessionsRestartObserved>(
+        host,
+        RestartObserved { restart: Restart { id, resume, cols, rows }, expected },
+        move |app, res| {
+            if let Some(error) = restart_error(res) {
+                let what = if resume { "같은 대화를 재개하지" } else { "새로 실행하지" };
+                app.toast_error(&format!("{what} 못했어요: {error}"));
+            }
+        },
+    );
 }
 
 pub fn set_favorite(app: &mut App, id: ProjectId, favorite: bool) {
@@ -384,6 +475,9 @@ mod tests {
 
     fn live(phase: Phase, foreground_job: bool) -> SessionLive {
         SessionLive {
+            last_run: None,
+            exit_record_pending: false,
+            run: None,
             id: uuid::Uuid::new_v4(),
             phase,
             busy: false,
@@ -396,6 +490,7 @@ mod tests {
             unread: false,
             error: None,
             error_kind: None,
+            retry_resume: None,
             input_owner_client: None,
             foreground_job,
             input_prompt: false,
@@ -505,8 +600,13 @@ mod tests {
 
     #[test]
     fn closing_a_tab_stops_an_idle_shell_asks_for_a_busy_one_and_keeps_ai_clis() {
-        assert_eq!(close_run(Tool::Shell, Some(&live(Phase::Running, false))), CloseRun::Stop);
-        assert_eq!(close_run(Tool::Shell, Some(&live(Phase::Starting, false))), CloseRun::Stop);
+        let expected = RunIdentity { instance: uuid::Uuid::new_v4(), seq: 1 };
+        for phase in [Phase::Starting, Phase::Running] {
+            let mut idle = live(phase, false);
+            assert_eq!(close_run(Tool::Shell, Some(&idle)), CloseRun::Ask, "older host supplied no identity");
+            idle.run = Some(expected);
+            assert_eq!(close_run(Tool::Shell, Some(&idle)), CloseRun::Check(expected));
+        }
         assert_eq!(close_run(Tool::Shell, Some(&live(Phase::Running, true))), CloseRun::Ask);
         for phase in [Phase::Exited, Phase::NotRunning] {
             assert_eq!(close_run(Tool::Shell, Some(&live(phase, false))), CloseRun::Keep, "{phase:?}");
@@ -516,5 +616,23 @@ mod tests {
             assert_eq!(close_run(tool, Some(&live(Phase::Running, true))), CloseRun::Keep, "{tool:?}");
             assert_eq!(close_run(tool, Some(&live(Phase::Running, false))), CloseRun::Keep, "{tool:?}");
         }
+    }
+
+    #[test]
+    fn a_refused_guard_or_an_older_host_keeps_the_shell_tab_until_the_person_decides() {
+        let mut app = App::offline(&egui::Context::default());
+        let ws = WsKey { host: HostKey::Local, id: uuid::Uuid::new_v4() };
+        let session = uuid::Uuid::new_v4();
+        let tab = app.ui.open_tab(ws, TabKind::Terminal { host: ws.host, session });
+        let ask = || super::super::modal::CloseShellAsk { ws, tab, host: ws.host, session, run: None };
+        for result in [Ok(CloseShellResult::Confirm), Err(RpcError::new(codes::UNKNOWN_METHOD, "older host"))] {
+            shell_close_reply(&mut app, ask(), result);
+            assert_eq!(app.shell.modal.close_shell.take().unwrap().tab, tab);
+            assert!(app.ui.tabset(&ws).unwrap().tabs.iter().any(|t| t.id == tab));
+        }
+        shell_close_reply(&mut app, ask(), Ok(CloseShellResult::Stopped));
+        assert!(!app.ui.tabset(&ws).is_some_and(|set| set.tabs.iter().any(|t| t.id == tab)));
+        shell_close_reply(&mut app, ask(), Ok(CloseShellResult::Confirm));
+        assert!(app.shell.modal.close_shell.is_none(), "a late reply cannot reopen a closed tab's dialog");
     }
 }

@@ -1,7 +1,5 @@
-//! One look at this computer's host: a short connection with pipelined requests (the
-//! `menubar.enabled` preference, then the sessions and delegated requests the window's 전체 활동
-//! is built from, and the project and workspace names), then closed. A connection kept open would queue every
-//! event the host broadcasts; a fresh one every few seconds costs nothing.
+//! Poll the local host over a short-lived connection. Request only sessions that can appear
+//! in the activity menu, including participants named by outstanding collaboration requests.
 //! Never starts a host: when nothing answers, the host is gone.
 
 use super::model::{self, Poll};
@@ -37,10 +35,9 @@ pub fn look() -> Poll {
 fn exchange(mut s: UnixStream) -> Result<Option<model::Snapshot>, String> {
     s.set_read_timeout(Some(TIMEOUT)).map_err(|e| e.to_string())?;
     s.set_write_timeout(Some(TIMEOUT)).map_err(|e| e.to_string())?;
-    // The same queries as the window (shell::data::all_sessions, views::activity).
+    // The session query follows the collaboration reply so it includes both participants.
     let requests = [
         request::<KvGet>(&KvKey { key: MENUBAR_ENABLED_KEY.into() }),
-        request::<SessionsList>(&SessionQuery { include_hidden: true, ..Default::default() }),
         request::<CollabList>(&RequestQuery { activity: true, limit: 100, ..Default::default() }),
         request::<ProjectsList>(&()),
         request::<WorkspacesList>(&WorkspaceQuery { include_archived: true, ..Default::default() }),
@@ -65,6 +62,7 @@ fn exchange(mut s: UnixStream) -> Result<Option<model::Snapshot>, String> {
     }
     s.write_all(&out).map_err(|e| format!("보내기 실패: {e}"))?;
 
+    let mut requests = Vec::new();
     let mut answers: [Option<Value>; 5] = Default::default();
     let mut dec = Decoder::new();
     let mut buf = vec![0u8; 64 * 1024];
@@ -79,10 +77,25 @@ fn exchange(mut s: UnixStream) -> Result<Option<model::Snapshot>, String> {
             let Some(slot) = usize::try_from(id).ok().and_then(|i| answers.get_mut(i)) else {
                 continue;
             };
-            *slot = Some(match body {
+            let value = match body {
                 ResBody::Ok(v) => v,
                 ResBody::Err(e) => return Err(e.message),
-            });
+            };
+            if id == 1 {
+                requests = decode::<CollabList>(value)?;
+                let participants =
+                    requests.iter().flat_map(|r| Some(r.worker_id).into_iter().chain(r.parent_id)).collect();
+                let (method, params) = request::<SessionsList>(&SessionQuery {
+                    activity_for: Some(participants),
+                    include_hidden: true,
+                    ..Default::default()
+                });
+                let frame = Frame::Message(Message::Req { id: 4, method: method.into(), params: params? });
+                s.write_all(&frame.encode().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                *slot = Some(Value::Null);
+            } else {
+                *slot = Some(value);
+            }
         }
         if answers.iter().all(Option::is_some) {
             break;
@@ -93,14 +106,13 @@ fn exchange(mut s: UnixStream) -> Result<Option<model::Snapshot>, String> {
         }
         dec.push(&buf[..n]);
     }
-    let [enabled, sessions, reqs, projects, workspaces] = answers.map(Option::unwrap_or_default);
+    let [enabled, _, projects, workspaces, sessions] = answers.map(Option::unwrap_or_default);
     if !menubar_enabled(decode::<KvGet>(enabled)?.as_ref()) {
         return Ok(None);
     }
     let sessions = decode::<SessionsList>(sessions)?;
-    let reqs = decode::<CollabList>(reqs)?;
     let names = model::Names::new(&decode::<ProjectsList>(projects)?, &decode::<WorkspacesList>(workspaces)?);
-    Ok(Some(model::snapshot(&sessions, &reqs, &names)))
+    Ok(Some(model::snapshot(&sessions, &requests, &names)))
 }
 
 fn request<M: Method>(params: &M::Params) -> (&'static str, Result<Value, String>) {

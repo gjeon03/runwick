@@ -67,6 +67,27 @@ fn search(store: &Store, q: &str) -> i64 {
 }
 
 #[test]
+fn a_process_receipt_stays_in_the_live_database_only() {
+    let live = Live::new();
+    live.message("synthetic run");
+    live.store
+        .with(|c| {
+            c.execute(
+                "INSERT INTO session_processes SELECT id,randomblob(16),'local boot and db',123,456 FROM sessions",
+                [],
+            )
+        })
+        .unwrap();
+    let (archive, _) = archive::create(&live.src(), &live.home.join("backups"), None).unwrap();
+    let check = live.home.join("checked-receipt");
+    archive::verify(&archive, &check).unwrap();
+    let snapshot = Store::open(&check.join("runwick.db")).unwrap();
+    let count = "SELECT count(*) FROM session_processes";
+    assert_eq!(live.count(count), 1);
+    assert_eq!(snapshot.with(|c| c.query_row(count, [], |r| r.get::<_, i64>(0))).unwrap(), 0);
+}
+
+#[test]
 fn handoff_links_survive_a_backup_snapshot_and_restore_open() {
     let live = Live::new();
     live.message("original request");

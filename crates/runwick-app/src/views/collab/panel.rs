@@ -10,7 +10,7 @@ use egui::{Margin, RichText};
 use runwick_core::api::activity::RequestIndex;
 use runwick_core::api::collab::*;
 use runwick_core::api::projects::ById;
-use runwick_core::api::sessions::{SessionId, SessionInfo, SessionsStop, Stop};
+use runwick_core::api::sessions::{AfterStop, SessionId, SessionInfo};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId) {
     let q = data::all_sessions(app, host);
@@ -156,17 +156,22 @@ fn worker_status(
 /// session itself and runs started separately keep going.
 pub fn show_stop_all(app: &mut App, ctx: &egui::Context) {
     let Some((host, parent)) = app.feat.collab.stop_all else {
+        app.feat.collab.stop_targets = None;
         return;
     };
     let list = data::all_sessions(app, host).data;
     let reqs = requests_of(app, host, parent).data;
-    let running: Vec<SessionInfo> = list
-        .iter()
-        .flat_map(|l| l.iter())
-        .filter(|s| s.session.parent_id == Some(parent))
-        .filter(|s| data::status(&s.session, data::live_of(app, host, s).as_ref()).alive)
-        .cloned()
-        .collect();
+    let running: Vec<SessionInfo> = app.feat.collab.stop_targets.clone().unwrap_or_else(|| {
+        list.iter()
+            .flat_map(|l| l.iter())
+            .filter(|s| s.session.parent_id == Some(parent))
+            .filter(|s| data::status(&s.session, data::live_of(app, host, s).as_ref()).alive)
+            .map(|s| SessionInfo { live: data::live_of(app, host, s), ..s.clone() })
+            .collect()
+    });
+    if list.is_some() && app.feat.collab.stop_targets.is_none() {
+        app.feat.collab.stop_targets = Some(running.clone());
+    }
     let queued: Vec<RequestId> =
         reqs.iter().flat_map(|l| l.iter()).filter(|r| r.status == ReqStatus::Queued).map(|r| r.id).collect();
     let mut go = false;
@@ -215,7 +220,14 @@ pub fn show_stop_all(app: &mut App, ctx: &egui::Context) {
             app.hub.send::<CollabCancel>(host, ById { id });
         }
         for s in running {
-            app.hub.send::<SessionsStop>(host, Stop { id: s.session.id, force: false });
+            crate::shell::actions::stop_observed(
+                app,
+                host,
+                s.session.id,
+                s.live.and_then(|l| l.run),
+                AfterStop::Keep,
+                crate::shell::actions::report_stop,
+            );
         }
         app.feat.collab.stop_all = None;
     } else if close || cancel {

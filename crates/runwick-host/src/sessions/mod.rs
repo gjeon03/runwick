@@ -13,16 +13,21 @@
 mod archive_tests;
 mod attention;
 mod codex;
+mod draft;
 pub mod env;
 mod handoff;
 mod live;
+mod page;
 mod pty;
 mod record;
 mod rt;
 mod run;
 mod screens;
 mod snapshot;
+#[cfg(test)]
+mod start_tests;
 mod stop;
+mod survivors;
 pub mod term;
 
 pub use live::visible;
@@ -37,7 +42,7 @@ use runwick_core::api::projects::ById;
 use runwick_core::api::sessions::*;
 use runwick_core::rpc::{RpcError, codes, topic};
 use runwick_core::wire::Frame;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use term::Size;
@@ -106,6 +111,8 @@ pub struct Pasted {
 #[derive(Default)]
 pub struct Manager {
     rts: Mutex<HashMap<SessionId, Arc<Rt>>>,
+    lifecycle: Arc<Mutex<Lifecycle>>,
+    survivors: Mutex<survivors::Observed>,
     wake: tokio::sync::Notify,
     env_hook: RwLock<Option<EnvHook>>,
     start_hook: RwLock<Option<StartHook>>,
@@ -114,14 +121,134 @@ pub struct Manager {
     tokens: Mutex<HashMap<String, SessionId>>,
 }
 
+#[derive(Default, Debug)]
+struct Lifecycle {
+    changing: HashSet<SessionId>,
+    shutting_down: bool,
+}
+
+struct SessionChange {
+    lifecycle: Arc<Mutex<Lifecycle>>,
+    id: SessionId,
+}
+
+#[derive(Debug)]
+pub(crate) struct ShutdownGuard<'a> {
+    manager: &'a Mutex<Lifecycle>,
+    confirmed: bool,
+}
+
+impl ShutdownGuard<'_> {
+    pub(crate) fn confirm(mut self) {
+        self.confirmed = true;
+    }
+}
+
+impl Drop for ShutdownGuard<'_> {
+    fn drop(&mut self) {
+        if !self.confirmed {
+            self.manager.lock().unwrap().shutting_down = false;
+        }
+    }
+}
+
+impl Drop for SessionChange {
+    fn drop(&mut self) {
+        self.lifecycle.lock().unwrap().changing.remove(&self.id);
+    }
+}
+
 impl Manager {
+    /// A request aimed at the current run must never wait its turn and then stop its successor.
+    fn begin_change(&self, id: SessionId) -> Result<Arc<SessionChange>, RpcError> {
+        let mut lifecycle = self.lifecycle.lock().unwrap();
+        if lifecycle.shutting_down {
+            return Err(RpcError::new(codes::BUSY, "실행 관리자가 종료 중이에요"));
+        }
+        if !lifecycle.changing.insert(id) {
+            return Err(RpcError::new(codes::BUSY, "이 세션의 실행 상태를 바꾸는 중이에요"));
+        }
+        Ok(Arc::new(SessionChange { lifecycle: self.lifecycle.clone(), id }))
+    }
+
+    pub(crate) fn begin_shutdown(&self, stop_runs: bool) -> Result<ShutdownGuard<'_>, RpcError> {
+        let mut lifecycle = self.lifecycle.lock().unwrap();
+        if lifecycle.shutting_down || !lifecycle.changing.is_empty() {
+            return Err(RpcError::new(codes::BUSY, "실행 상태가 바뀌는 중이에요. 잠시 후 다시 시도해 주세요"));
+        }
+        if !stop_runs {
+            let count = self.all().into_iter().filter(|rt| rt.lock().run_active()).count();
+            if count != 0 {
+                return Err(RpcError::new(codes::BUSY, format!("실행 중인 작업 {count}개가 있어 종료하지 않았어요")));
+            }
+        }
+        lifecycle.shutting_down = true;
+        Ok(ShutdownGuard { manager: &self.lifecycle, confirmed: false })
+    }
+
+    /// A child may have exited while shutdown was stopping the other runs. Let its waiter
+    /// finish persisting the exit before this process can go away.
+    pub(crate) fn check_shutdown_records(&self) -> Result<(), RpcError> {
+        if self.all().iter().any(|rt| rt.lock().run_active()) {
+            return Err(RpcError::new(
+                codes::BUSY,
+                "실행 종료와 기록 저장을 마치는 중이에요. 잠시 후 다시 시도해 주세요",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish_idle_terminals(&self) -> Result<(), RpcError> {
+        let mut ended = HashSet::new();
+        let mut known = Vec::new();
+        for rt in self.all() {
+            let mut st = rt.lock();
+            if st.run_seq != st.drained_run {
+                return Err(RpcError::new(codes::BUSY, "종료된 터미널의 마지막 출력을 읽는 중이에요"));
+            }
+            if st.last_run.is_some() {
+                ended.insert(rt.id);
+            }
+            known.extend(st.leftover_processes.iter().map(|p| (rt.id, *p)));
+            // Retry a pending final snapshot now, before an idle host can release its only copy.
+            if st.screen.deadline().is_some() {
+                let snapshot = st.screen.snapshot_if_changed();
+                drop(st);
+                if let Some(snapshot) = snapshot {
+                    snapshot.persist(&rt);
+                    if rt.lock().screen.deadline().is_some() {
+                        return Err(RpcError::internal("마지막 터미널 화면을 저장하지 못했어요. 다시 시도해 주세요."));
+                    }
+                }
+            }
+        }
+        let mut observed = self.survivors.lock().unwrap();
+        if let Some(run) = observed.after_runs(&ended, known) {
+            drop(observed);
+            self.wake();
+            return Err(RpcError::new(
+                codes::BUSY,
+                format!("이전 실행의 {} (PID {})가 아직 실행 중이에요", run.name, run.pid),
+            ));
+        }
+        Ok(())
+    }
+
     /// A new secret for a run of `id` (any earlier one of that session stops counting).
     pub fn issue_token(&self, id: SessionId) -> String {
-        let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let token = Self::new_token();
+        self.register_token(id, token.clone());
+        token
+    }
+
+    fn new_token() -> String {
+        format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+    }
+
+    fn register_token(&self, id: SessionId, token: String) {
         let mut t = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
         t.retain(|_, s| *s != id);
-        t.insert(token.clone(), id);
-        token
+        t.insert(token, id);
     }
 
     /// The run of `id` ended: its token stops counting.
@@ -135,6 +262,11 @@ impl Manager {
     }
     pub(crate) fn is_running(&self, id: SessionId) -> bool {
         self.get(id).is_some_and(|rt| run::is_running(&rt))
+    }
+
+    /// A previously managed process that must finish before restoring a backup.
+    pub(crate) fn surviving_run(&self) -> Option<SurvivingRun> {
+        self.survivors.lock().unwrap().first()
     }
 
     /// Sessions whose process is managed by this host.
@@ -174,7 +306,8 @@ impl Manager {
     pub fn ready_for_input(&self, id: SessionId) -> bool {
         let Some(rt) = self.get(id) else { return false };
         let st = rt.lock();
-        st.run.is_some() && attention::ready_for_input(rt.tool, &st.term.screen_lines(), st.term.cursor_row())
+        st.run.is_some()
+            && attention::ready_for_input(rt.tool, &st.screen.model().screen_lines(), st.screen.model().cursor_row())
     }
 
     /// The person left typed text in the session's input without sending it.
@@ -259,7 +392,7 @@ impl Manager {
         let rt = self.get(id).ok_or(Untyped::NotRunning)?;
         let mut st = rt.lock();
         Self::check_whole(&rt, &st, text)?;
-        let seq = st.run.as_ref().map(|r| r.seq).ok_or(Untyped::NotRunning)?;
+        let seq = st.run.as_ref().map(|r| r.identity.seq).ok_or(Untyped::NotRunning)?;
         if !Self::paste_into(&mut st, text) {
             return Err(Untyped::NotRunning);
         }
@@ -275,7 +408,7 @@ impl Manager {
     pub fn press_enter(&self, id: SessionId, pasted: Pasted) -> Result<(), Untyped> {
         let rt = self.get(id).ok_or(Untyped::NotRunning)?;
         let mut st = rt.lock();
-        if st.run.as_ref().is_none_or(|r| r.seq != pasted.seq) {
+        if st.run.as_ref().is_none_or(|r| r.identity.seq != pasted.seq) {
             return Err(Untyped::NotRunning);
         }
         if rt.asks(&st) {
@@ -293,7 +426,7 @@ impl Manager {
 
     /// Plain text of the session's screen (and up to `scrollback` lines above it).
     pub fn screen_text(&self, id: SessionId, scrollback: usize) -> Option<String> {
-        Some(self.get(id)?.lock().term.text(scrollback))
+        self.get(id)?.lock().screen.text(scrollback).ok()
     }
 
     fn overlay(&self, host: &Host) -> EnvOverlay {
@@ -319,7 +452,7 @@ impl Manager {
             .or_insert_with(|| match screens::load(id) {
                 Some((saved, bytes)) => {
                     let rt = Rt::new(id, tool, saved);
-                    rt.lock().term.advance(&bytes);
+                    rt.lock().screen.restored(&bytes);
                     Arc::new(rt)
                 }
                 None => Arc::new(Rt::new(id, tool, size)),
@@ -343,12 +476,15 @@ impl Manager {
 
 pub fn register(r: &mut Router) {
     r.add::<SessionsList, _, _>(|ctx: Ctx, q: SessionQuery| async move { session_infos(&ctx.host, &q) });
+    r.add::<SessionsListPage, _, _>(|ctx: Ctx, q: SessionListRequest| async move { page::fetch(&ctx.host, &q) });
     r.add::<SessionsGet, _, _>(
         |ctx: Ctx, p: ById| async move { Ok(info(&ctx.host, record::get(&ctx.host.store, p.id)?)) },
     );
     r.add::<SessionsStart, _, _>(start);
     r.add::<SessionsHandoff, _, _>(handoff::start);
-    r.add::<SessionsAttach, _, _>(attach);
+    r.add::<SessionsSendDraft, _, _>(draft::send);
+    r.add::<SessionsAttach, _, _>(|ctx, p| attach(ctx, p, false));
+    r.add::<SessionsAttachObserved, _, _>(|ctx, p| attach(ctx, p, true));
     r.add::<SessionsDetach, _, _>(|ctx: Ctx, p: ById| async move {
         if let Some(rt) = ctx.host.sessions.get(p.id) {
             detach(&rt, ctx.client.id);
@@ -368,7 +504,32 @@ pub fn register(r: &mut Router) {
         Ok(())
     });
     r.add::<SessionsStop, _, _>(|ctx: Ctx, p: Stop| async move { stop_session(&ctx.host, p.id, p.force).await });
+    r.add::<SessionsCloseIdleShell, _, _>(|ctx: Ctx, p: CloseIdleShell| async move {
+        let host = &ctx.host;
+        let _change = host.sessions.begin_change(p.id)?;
+        let Some(rt) = host.sessions.get(p.id) else { return Ok(CloseShellResult::Confirm) };
+        let Some(outcome) = stop::stop_if(&rt, STOP_GRACE, Some(p.run)).await else {
+            return Ok(CloseShellResult::Confirm);
+        };
+        let mut st = rt.lock();
+        st.leftovers = outcome.leftovers;
+        host.sessions.wake();
+        if st.run_active() || !st.leftovers.is_empty() {
+            return Err(RpcError::new(codes::BUSY, "셸의 실행이 남아 있어요. 종료 상태를 확인해 주세요"));
+        }
+        drop(st);
+        // Hide the shell the window closed before a replacement can start.
+        record::set_flag(&host.store, p.id, record::Flag::Hidden, true)?;
+        host.bus.changed(&[topic::SESSIONS]);
+        Ok(CloseShellResult::Stopped)
+    });
     r.add::<SessionsRestart, _, _>(restart);
+    r.add::<SessionsRestartObserved, _, _>(|ctx: Ctx, p: RestartObserved| async move {
+        restart_expected(ctx.host, p.restart, Some(p.expected)).await
+    });
+    r.add::<SessionsStopObserved, _, _>(|ctx: Ctx, p: StopObserved| async move {
+        stop_expected(&ctx.host, p.stop.id, p.stop.force, Some(p.run), p.after).await
+    });
     r.add::<SessionsUpdate, _, _>(|ctx: Ctx, u: SessionUpdate| async move { update_session(&ctx.host, u) });
     r.add::<SessionsTakeInput, _, _>(|ctx: Ctx, p: ById| async move {
         let rt = ctx.host.sessions.get(p.id).ok_or_else(|| RpcError::not_found("열려 있지 않은 세션이에요"))?;
@@ -399,13 +560,40 @@ pub fn register(r: &mut Router) {
     });
     r.add::<SessionsScreenText, _, _>(|ctx: Ctx, q: ScreenQuery| async move {
         record::get(&ctx.host.store, q.id)?;
-        Ok(ctx.host.sessions.get(q.id).map(|rt| rt.lock().term.text(q.scrollback)).unwrap_or_default())
+        Ok(ctx
+            .host
+            .sessions
+            .get(q.id)
+            .map(|rt| rt.lock().screen.text(q.scrollback))
+            .transpose()
+            .map_err(RpcError::internal)?
+            .unwrap_or_default())
     });
 }
 
 /// Records plus runtime state matching a query, for other host features.
 pub fn session_infos(host: &Host, q: &SessionQuery) -> Result<Vec<SessionInfo>, RpcError> {
-    Ok(record::list(&host.store, q)?.into_iter().map(|s| info(host, s)).collect())
+    let candidates = activity_candidates(host, q);
+    Ok(record::list(&host.store, q, candidates.as_ref())?.into_iter().map(|s| info(host, s)).collect())
+}
+
+fn activity_candidates(host: &Host, q: &SessionQuery) -> Option<HashSet<SessionId>> {
+    q.activity_for.as_ref().map(|extra| {
+        let mut ids: std::collections::HashSet<SessionId> = extra.iter().copied().collect();
+        ids.extend(host.sessions.survivors.lock().unwrap().ids());
+        for rt in host.sessions.all() {
+            let st = rt.lock();
+            if st.run.is_some()
+                || matches!(st.phase, Phase::Running | Phase::Starting)
+                || st.unread
+                || st.bell_at.is_some()
+                || st.error.is_some()
+            {
+                ids.insert(rt.id);
+            }
+        }
+        ids
+    })
 }
 
 /// A session's record, for other host features.
@@ -427,12 +615,13 @@ fn info(host: &Host, stored: record::Stored) -> SessionInfo {
             let st = rt.lock();
             let live = st.has_runtime().then(|| st.live(rt.id, &host.bus, Instant::now()));
             // Until the end is announced (after it is recorded) the run still counts as running.
-            (live, st.run.is_some() || matches!(st.phase, Phase::Starting | Phase::Running))
+            (live, st.run_active())
         }
         None => (None, false),
     };
-    session.interrupted = stored.was_running && !running;
-    SessionInfo { session, live, has_messages: stored.has_messages }
+    let surviving_run = if running { None } else { host.sessions.survivors.lock().unwrap().get(session.id) };
+    session.interrupted = !running && (stored.was_running || surviving_run.is_some());
+    SessionInfo { session, live, has_messages: stored.has_messages, surviving_run }
 }
 
 async fn start(ctx: Ctx, p: StartSession) -> Result<SessionInfo, RpcError> {
@@ -488,11 +677,12 @@ pub(crate) async fn start_session_from(
         origin_device: None,
     };
     // Before the launch, which already asks whether this is the assistant.
+    let change = host.sessions.begin_change(session.id)?;
     record::insert(&host.store, &session, &origin)?;
     let rt = host.sessions.get_or_create(session.id, session.tool, Size::clamped(p.cols, p.rows));
     let launch_session = session.clone();
     let prompt = p.initial_prompt.clone();
-    launch(&host, &rt, move |host, rt, overlay| {
+    launch(&host, &rt, &change, false, move |host, rt, overlay| {
         run::start(
             host,
             rt,
@@ -506,12 +696,14 @@ pub(crate) async fn start_session_from(
 }
 
 /// Start a run on a blocking thread; a failure becomes the session's visible error.
-async fn launch<F>(host: &Arc<Host>, rt: &Arc<Rt>, f: F)
+async fn launch<F>(host: &Arc<Host>, rt: &Arc<Rt>, change: &Arc<SessionChange>, resume: bool, f: F)
 where
     F: FnOnce(&Arc<Host>, &Arc<Rt>, &EnvOverlay) -> Result<(), run::StartError> + Send + 'static,
 {
-    let (h, r) = (host.clone(), rt.clone());
+    let (h, r, change) = (host.clone(), rt.clone(), change.clone());
     let result = tokio::task::spawn_blocking(move || {
+        // A blocking spawn can outlive the caller's future.
+        let _change = change;
         let overlay = h.sessions.overlay(&h);
         f(&h, &r, &overlay)
     })
@@ -520,39 +712,56 @@ where
     if let Err((kind, message)) = result {
         tracing::warn!(session = %rt.id, ?kind, "start failed: {message}");
         let mut st = rt.lock();
-        st.phase = runwick_core::api::sessions::Phase::Exited;
-        st.error = Some((kind, message));
+        if !st.run_active() {
+            st.resume_requested = resume;
+            st.phase = Phase::Exited;
+            st.error = Some((kind, message));
+            st.screen.checkpoint_if_new();
+            st.release_screen();
+        }
     }
     host.sessions.wake();
 }
 
-async fn attach(ctx: Ctx, p: Attach) -> Result<SessionLive, RpcError> {
+async fn attach(ctx: Ctx, p: Attach, observed: bool) -> Result<SessionLive, RpcError> {
     let stored = record::get(&ctx.host.store, p.id)?;
     let host = ctx.host.clone();
     let client = ctx.client.clone();
     let rt = host.sessions.get_or_create(p.id, stored.session.tool, Size::clamped(p.cols, p.rows));
     let live = tokio::task::spawn_blocking(move || {
         let mut st = rt.lock();
+        st.screen.restore().map_err(RpcError::internal)?;
         if p.interactive && st.owner.is_none() {
             st.owner = Some(client.id);
         }
         // Snapshot and registration happen under one lock: the client receives exactly the
         // state before the next chunk of output, then that chunk.
         st.attached.retain(|a| a.client.id != client.id);
-        st.attached.push(Attachment { client: client.clone(), interactive: p.interactive, viewing: false });
+        let input_run =
+            st.run.as_ref().map(|r| if observed { r.identity } else { client.bind_legacy_input(p.id, r.identity) });
+        st.attached.push(Attachment {
+            client: client.clone(),
+            interactive: p.interactive,
+            viewing: false,
+            input_run,
+            observed,
+        });
         // The snapshot below supersedes output this client may have lost.
         client.clear_lag(rt.id);
         if st.may_control(client.id) && p.interactive {
             resize(&mut st, Size::clamped(p.cols, p.rows));
         }
-        let snap = st.term.snapshot();
+        let snap = st.screen.model_mut().snapshot();
         for f in Frame::output_chunks(rt.id, &snap) {
             client.send(f);
         }
-        st.live(rt.id, &host.bus, Instant::now())
+        if observed && client.lagging().contains(&rt.id) {
+            return Err(RpcError::new(codes::BUSY, "터미널 화면을 다시 받고 있어요"));
+        }
+        Ok::<_, RpcError>(st.live(rt.id, &host.bus, Instant::now()))
     })
     .await
-    .map_err(RpcError::internal)?;
+    .map_err(RpcError::internal)??;
     ctx.host.sessions.wake();
     Ok(live)
 }
@@ -571,7 +780,7 @@ pub fn resync(host: &Arc<Host>, client: &Arc<Client>) {
         if st.attachment(client.id).is_none() {
             continue;
         }
-        let snap = st.term.snapshot();
+        let snap = st.screen.model_mut().snapshot();
         for f in Frame::output_chunks(id, &snap) {
             if !client.send(f) {
                 return;
@@ -586,13 +795,14 @@ fn detach(rt: &Rt, client: ClientId) {
     if st.owner == Some(client) {
         st.owner = None;
     }
+    st.release_screen();
 }
 
 fn resize(st: &mut rt::RtState, size: Size) {
-    if st.term.size() == size {
+    if st.screen.size() == size {
         return;
     }
-    st.term.resize(size);
+    st.screen.resize(size);
     if let Some(run) = &st.run
         && let Err(e) = pty::resize(&run.master, size.cols, size.rows)
     {
@@ -606,8 +816,25 @@ async fn restart(ctx: Ctx, p: Restart) -> Result<SessionInfo, RpcError> {
 
 /// `sessions.restart` for other host features (session refresh): same session, new run.
 pub async fn restart_session(host: Arc<Host>, p: Restart) -> Result<SessionInfo, RpcError> {
+    restart_expected(host, p, None).await
+}
+
+fn run_changed() -> RpcError {
+    RpcError::new(codes::BUSY, "실행 상태가 바뀌었어요. 현재 세션을 확인하고 다시 선택해 주세요")
+}
+
+pub(crate) async fn restart_expected(
+    host: Arc<Host>,
+    p: Restart,
+    expected: Option<ExpectedRun>,
+) -> Result<SessionInfo, RpcError> {
+    let change = host.sessions.begin_change(p.id)?;
+    survivors::reject(&host, p.id)?;
     let stored = record::get(&host.store, p.id)?;
     let mut session = stored.session;
+    if session.archived {
+        return Err(RpcError::new(codes::BUSY, "보관한 세션이에요. 보관을 해제한 뒤 실행해 주세요"));
+    }
     if let Some(device) = &session.origin_device {
         return Err(RpcError::new(
             codes::UNSUPPORTED,
@@ -631,14 +858,35 @@ pub async fn restart_session(host: Arc<Host>, p: Restart) -> Result<SessionInfo,
     }
     let size = Size::clamped(p.cols, p.rows);
     let rt = host.sessions.get_or_create(session.id, session.tool, size);
-    stop::stop(&rt, STOP_GRACE).await;
-    if run::is_running(&rt) {
+    if let Some(expected) = expected {
+        let matches = match expected {
+            ExpectedRun::Running(run) => rt.lock().run.as_ref().is_some_and(|r| r.identity == run),
+            ExpectedRun::Ended { ended_at, last_run } => {
+                let ended = {
+                    let st = rt.lock();
+                    !st.run_active() && st.last_run == last_run
+                };
+                ended && record::get(&host.store, p.id)?.session.ended_at == ended_at
+            }
+        };
+        if !matches {
+            return Err(run_changed());
+        }
+    }
+    if let Some(out) = stop::stop(&rt, STOP_GRACE).await
+        && !out.leftovers.is_empty()
+    {
+        rt.lock().leftovers = out.leftovers;
+        host.sessions.wake();
+        return Err(RpcError::new(codes::BUSY, "이전 실행의 프로세스가 남아 있어요"));
+    }
+    if rt.lock().run_active() {
         return Err(RpcError::new(codes::BUSY, "이전 실행이 아직 끝나지 않았어요"));
     }
     if !p.resume && session.tool.is_agent() {
+        crate::records::finish_conversation(&host, p.id).await?;
         // A new conversation in the same session: Claude gets a fresh id, Codex is rediscovered.
         session.provider_conv_id = (session.tool == Tool::Claude).then(|| Uuid::new_v4().to_string());
-        record::set_conv_id(&host.store, session.id, session.provider_conv_id.as_deref())?;
     }
     {
         // The previous output stays: the new run starts below a separator line, with the
@@ -649,13 +897,15 @@ pub async fn restart_session(host: Arc<Host>, p: Restart) -> Result<SessionInfo,
             (false, _) => "새로 실행",
         };
         let mut st = rt.lock();
+        st.screen.restore().map_err(RpcError::internal)?;
         let mut out = Vec::new();
-        if st.term.mode().contains(alacritty_terminal::term::TermMode::ALT_SCREEN) {
+        if st.screen.model().mode().contains(alacritty_terminal::term::TermMode::ALT_SCREEN) {
             // Back on the primary screen, at its own cursor.
-            out.extend(st.term.advance(b"\x1b[?1049l").forward);
+            out.extend(st.screen.model_mut().advance(b"\x1b[?1049l").forward);
         }
-        let at = (st.term.cursor_row(), st.term.cursor_col());
-        out.extend(st.term.advance(&separator(what, chrono::Local::now(), at)).forward);
+        let at = (st.screen.model().cursor_row(), st.screen.model().cursor_col());
+        out.extend(st.screen.model_mut().advance(&separator(what, chrono::Local::now(), at)).forward);
+        st.screen.changed();
         st.attached.retain(|a| Frame::output_chunks(rt.id, &out).all(|f| a.client.send(f)));
         resize(&mut st, size);
         st.unread = false;
@@ -664,13 +914,19 @@ pub async fn restart_session(host: Arc<Host>, p: Restart) -> Result<SessionInfo,
     }
     let resume = p.resume && session.tool.is_agent();
     let tool = session.tool;
-    let failures_before = attention::resume_failures(tool, &rt.lock().term.text(RESUME_SCROLLBACK));
-    launch(&host, &rt, move |host, rt, overlay| {
+    let failures_before =
+        attention::resume_failures(tool, &rt.lock().screen.text(RESUME_SCROLLBACK).map_err(RpcError::internal)?);
+    launch(&host, &rt, &change, resume, move |host, rt, overlay| {
         run::start(host, rt, run::Launch { session: &session, resume, initial_prompt: None }, overlay)
     })
     .await;
+    // Another host may have acquired the SQLite start transaction after our preflight.
+    if rt.lock().error.is_some() {
+        survivors::reject(&host, p.id)?;
+    }
     if resume {
-        tokio::spawn(watch_resume(host.clone(), rt.clone(), tool, failures_before));
+        let seq = rt.lock().run_seq;
+        tokio::spawn(watch_resume(host.clone(), rt.clone(), seq, tool, failures_before));
     }
     host.bus.changed(&[topic::SESSIONS]);
     Ok(info(&host, record::get(&host.store, p.id)?))
@@ -680,7 +936,22 @@ pub async fn restart_session(host: Arc<Host>, p: Restart) -> Result<SessionInfo,
 /// survived it is on the session as leftovers), so the session can be archived next. Nothing to
 /// do when it does not run.
 pub async fn stop_session(host: &Arc<Host>, id: SessionId, force: bool) -> Result<(), RpcError> {
-    let Some(rt) = host.sessions.get(id) else { return Ok(()) };
+    stop_expected(host, id, force, None, AfterStop::Keep).await
+}
+
+pub(crate) async fn stop_expected(
+    host: &Arc<Host>,
+    id: SessionId,
+    force: bool,
+    expected: Option<RunIdentity>,
+    after: AfterStop,
+) -> Result<(), RpcError> {
+    let _change = host.sessions.begin_change(id)?;
+    survivors::reject(host, id)?;
+    let Some(rt) = host.sessions.get(id) else { return if expected.is_some() { Err(run_changed()) } else { Ok(()) } };
+    if expected.is_some_and(|run| rt.lock().run.as_ref().is_none_or(|r| r.identity != run)) {
+        return Err(run_changed());
+    }
     let grace = if force { Duration::ZERO } else { STOP_GRACE };
     if let Some(out) = stop::stop(&rt, grace).await {
         if !out.leftovers.is_empty() {
@@ -689,17 +960,42 @@ pub async fn stop_session(host: &Arc<Host>, id: SessionId, force: bool) -> Resul
         rt.lock().leftovers = out.leftovers;
         host.sessions.wake();
     }
+    let st = rt.lock();
+    if let Some(error) = &st.end_record_error {
+        return Err(RpcError::internal(error));
+    }
+    if st.run_active() {
+        return Err(RpcError::new(codes::BUSY, "이전 실행이 아직 끝나지 않았어요"));
+    }
+    if after != AfterStop::Keep && !st.leftovers.is_empty() {
+        return Err(RpcError::new(codes::BUSY, "실행 중인 프로세스가 남아 있어요. 종료 상태를 확인해 주세요"));
+    }
+    drop(st);
+    match after {
+        AfterStop::Keep => return Ok(()),
+        AfterStop::Hide => record::set_flag(&host.store, id, record::Flag::Hidden, true)?,
+        AfterStop::Archive => {
+            record::set_flag(&host.store, id, record::Flag::Archived, true)?;
+            host.assistant.forget_sent(id);
+        }
+    }
+    host.bus.changed(&[topic::SESSIONS]);
     Ok(())
 }
 
 /// `sessions.update`, also for other host features. Archiving is refused while something of the
 /// run is left.
 pub fn update_session(host: &Host, u: SessionUpdate) -> Result<Session, RpcError> {
+    let _change =
+        (u.archived.is_some() || u.clear_interrupted).then(|| host.sessions.begin_change(u.id)).transpose()?;
     record::get(&host.store, u.id)?;
+    if u.archived == Some(true) || u.clear_interrupted {
+        survivors::reject(host, u.id)?;
+    }
     if u.archived == Some(true)
         && host.sessions.get(u.id).is_some_and(|rt| {
             let st = rt.lock();
-            st.run.is_some() || matches!(st.phase, Phase::Starting | Phase::Running) || !st.leftovers.is_empty()
+            st.run_active() || !st.leftovers.is_empty()
         })
     {
         return Err(RpcError::new(codes::BUSY, "실행이 남아 있어 보관하지 않았어요. 종료 상태를 확인해 주세요."));
@@ -722,7 +1018,7 @@ pub fn update_session(host: &Host, u: SessionUpdate) -> Result<Session, RpcError
             host.assistant.forget_sent(u.id);
         }
     }
-    if u.clear_interrupted && host.sessions.get(u.id).is_none_or(|rt| !run::is_running(&rt)) {
+    if u.clear_interrupted && host.sessions.get(u.id).is_none_or(|rt| !rt.lock().run_active()) {
         record::set_flag(&host.store, u.id, record::Flag::WasRunning, false)?;
     }
     if u.mark_read
@@ -752,6 +1048,9 @@ pub fn boot(host: &Arc<Host>) {
         Ok(_) => {}
         Err(e) => tracing::warn!("cannot read sessions: {e}"),
     }
+    if let Err(e) = survivors::recover(host) {
+        tracing::warn!("cannot read surviving session processes: {e}");
+    }
     tokio::spawn(live::run(host.clone()));
 }
 
@@ -769,19 +1068,50 @@ fn link_runwick_command() {
     }
 }
 
-/// Terminal input from a client.
-pub fn on_input(host: &Arc<Host>, client: &Arc<Client>, session: Uuid, data: Vec<u8>) {
-    let Some(rt) = host.sessions.get(session) else { return };
+/// Legacy input has no run on the wire. A stale sender must reconnect and observe the new screen.
+pub fn on_input(host: &Arc<Host>, client: &Arc<Client>, session: Uuid, data: Vec<u8>) -> bool {
+    queue_window_input(host, client, session, None, data)
+}
+
+pub fn on_run_input(host: &Arc<Host>, client: &Arc<Client>, session: Uuid, run: RunIdentity, data: Vec<u8>) {
+    queue_window_input(host, client, session, Some(run), data);
+}
+
+/// True when an old client needs its automatic reconnect path.
+fn queue_window_input(
+    host: &Arc<Host>,
+    client: &Arc<Client>,
+    session: Uuid,
+    run: Option<RunIdentity>,
+    data: Vec<u8>,
+) -> bool {
+    let Some(rt) = host.sessions.get(session) else { return false };
     let mut st = rt.lock();
-    if !st.may_control(client.id) {
-        return; // another client holds input
+    let Some(a) = st.attachment(client.id) else { return false };
+    if !client.is_interactive()
+        || !a.interactive
+        || a.observed != run.is_some()
+        || !st.may_control(client.id)
+        || data.is_empty()
+    {
+        return false;
     }
-    if st.owner.is_none() {
-        st.owner = Some(client.id);
+    let Some(current) = st.run.as_ref() else { return false };
+    if run.is_none() && a.input_run != Some(current.identity) {
+        return true;
+    }
+    let Some(input_run) = a.input_run else { return false };
+    if run.is_some_and(|r| r != input_run) {
+        return false;
+    }
+    if current.identity != input_run {
+        return false;
     }
     let typed = rt::typed_line_after(st.typed_line, &data);
     let focus = rt::focus_report(&data);
-    if st.send_input(data) {
+    if current.input.send(draft::Input::Window { client: client.id, run: input_run, data }).is_ok() {
+        st.owner = Some(client.id);
+        // Reserve the input line at queue time: delegated Enter must not race a person's pending key.
         let now = Instant::now();
         st.last_input = Some(now);
         if !focus {
@@ -792,6 +1122,7 @@ pub fn on_input(host: &Arc<Host>, client: &Arc<Client>, session: Uuid, data: Vec
     }
     drop(st);
     host.sessions.wake();
+    false
 }
 
 /// A client disconnected: drop its attachments and input ownership.
@@ -809,14 +1140,18 @@ const RESUME_SCROLLBACK: usize = 200;
 /// After `--resume`, the CLI may still say there is nothing to continue (the transcript went
 /// away). A new such answer (earlier output stays on screen, so earlier ones are counted out)
 /// becomes the session's start error: "cannot resume", never a silent exit.
-async fn watch_resume(host: Arc<Host>, rt: Arc<Rt>, tool: Tool, before: usize) {
+async fn watch_resume(host: Arc<Host>, rt: Arc<Rt>, seq: u64, tool: Tool, before: usize) {
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(300)).await;
         let mut st = rt.lock();
-        if attention::resume_failures(tool, &st.term.text(RESUME_SCROLLBACK)) > before {
+        if st.run_seq != seq {
+            return;
+        }
+        if st.screen.text(RESUME_SCROLLBACK).is_ok_and(|text| attention::resume_failures(tool, &text) > before) {
             if st.error.is_none() {
                 let msg = "저장된 대화를 찾지 못해 재개하지 못했어요. 새 대화로 시작하세요";
+                st.resume_requested = true;
                 st.error = Some((StartErrorKind::NotResumable, msg.into()));
             }
             drop(st);

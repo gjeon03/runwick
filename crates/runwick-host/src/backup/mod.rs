@@ -287,6 +287,9 @@ fn blockers(host: &Host, item: &BackupItem, unsaved: u32) -> Vec<String> {
     if running > 0 {
         out.push(format!("실행 중인 작업 {running}개가 있어요. 멈춘 뒤에 바꿀 수 있어요"));
     }
+    if let Some(run) = host.sessions.surviving_run() {
+        out.push(format!("이전 실행의 {} (PID {})가 남아 있어요. 종료한 뒤 복구해 주세요", run.name, run.pid));
+    }
     if unsaved > 0 {
         out.push(format!("저장하지 않은 문서가 {unsaved}개 있어요. 저장하거나 닫은 뒤에 바꿀 수 있어요"));
     }

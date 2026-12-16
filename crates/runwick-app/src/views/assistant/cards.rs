@@ -1222,6 +1222,9 @@ pub(crate) mod tests {
 
     pub(crate) fn running(info: &mut SessionInfo) {
         info.live = Some(SessionLive {
+            last_run: None,
+            exit_record_pending: false,
+            run: None,
             id: info.session.id,
             phase: Phase::Running,
             busy: false,
@@ -1234,6 +1237,7 @@ pub(crate) mod tests {
             unread: false,
             error: None,
             error_kind: None,
+            retry_resume: None,
             input_owner_client: None,
             foreground_job: false,
             input_prompt: true,

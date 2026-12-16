@@ -132,7 +132,7 @@ fn ask_restart(app: &mut App, ctx: &egui::Context, info: &HostInfo) -> bool {
     let rows: Vec<(String, String, &'static str)> = running
         .iter()
         .map(|s| {
-            let meta = format!("{} · {}", s.session.tool.label(), super::lifecycle::ws_name(app, s));
+            let meta = format!("{} · {}", s.session.tool.label(), super::lifecycle::ws_name(app, HostKey::Local, s));
             (s.session.title.clone(), meta, super::lifecycle::after_stop(s, statuses.as_deref()))
         })
         .collect();

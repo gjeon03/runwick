@@ -153,6 +153,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, open: &Opened, cx: &Context, info: O
     let resumable = connected
         && info.is_some_and(|i| {
             !i.session.archived
+                && i.surviving_run.is_none()
                 && i.session.origin_device.is_none()
                 && i.session.tool.is_agent()
                 && i.session.provider_conv_id.is_some()
@@ -187,6 +188,8 @@ fn header(app: &mut App, ui: &mut egui::Ui, open: &Opened, cx: &Context, info: O
                     )
                     .on_disabled_hover_text(if alive {
                         "실행 중이에요. '살아 있는 실행 열기'로 이어서 보세요"
+                    } else if info.is_some_and(|i| i.surviving_run.is_some()) {
+                        "이전 프로세스가 끝나면 재개할 수 있어요"
                     } else if info.is_some_and(|i| i.session.origin_device.is_some()) {
                         "동기화된 사본이에요. 원본 기기에서 같은 대화를 재개할 수 있어요"
                     } else if info.is_some_and(|i| i.session.archived) {

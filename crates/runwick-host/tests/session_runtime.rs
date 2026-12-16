@@ -84,6 +84,10 @@ struct Conn {
 
 impl Conn {
     fn open(socket: &Path, label: &str) -> Conn {
+        Self::with_token(socket, label, window_token())
+    }
+
+    fn with_token(socket: &Path, label: &str, token: String) -> Conn {
         let w = UnixStream::connect(socket).unwrap();
         let mut r = w.try_clone().unwrap();
         let (tx, rx) = mpsc::channel();
@@ -109,7 +113,7 @@ impl Conn {
                 version: "test".into(),
                 interactive: true,
                 // A window of this computer: the host's per-launch window token.
-                token: Some(window_token()),
+                token: Some(token),
             })
             .unwrap();
         c.client_id = info.client_id;
@@ -150,6 +154,13 @@ impl Conn {
 
     fn input(&mut self, session: Uuid, text: &str) {
         for f in Frame::input_chunks(session, text.as_bytes()) {
+            self.w.write_all(&f.encode().unwrap()).unwrap();
+        }
+    }
+
+    fn input_after_snapshot(&mut self, id: Uuid, cols: u16, rows: u16, text: &str) {
+        let live = self.call::<SessionsAttachObserved>(Attach { id, cols, rows, interactive: true }).unwrap();
+        for f in Frame::run_input_chunks(id, live.run.unwrap(), text.as_bytes()) {
             self.w.write_all(&f.encode().unwrap()).unwrap();
         }
     }
@@ -221,6 +232,47 @@ fn start_shell(c: &mut Conn, dir: &Path, cols: u16, rows: u16) -> SessionInfo {
         rows,
     })
     .unwrap()
+}
+
+#[test]
+fn detached_final_screen_retries_after_a_write_failure_and_reattaches() {
+    let dir = new_folder();
+    let home = dir.path().join("home");
+    let (_host, mut c) = fixture_host(&home, &dir.path().join("host.sock"));
+    let id = start_shell(&mut c, dir.path(), 80, 24).session.id;
+    c.call::<SessionsAttach>(Attach { id, cols: 80, rows: 24, interactive: true }).unwrap();
+    wait_prompt(&mut c, id);
+
+    // A directory in place of the destination makes the atomic rename fail for this session.
+    let file = home.join("screens").join(format!("{id}.term"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    if file.is_file() {
+        std::fs::remove_file(&file).unwrap();
+    }
+    std::fs::create_dir(&file).unwrap();
+    c.input(id, "printf 'LAST-%d' 37; exit 17\r");
+    c.wait_live(id, |l| l.phase == Phase::Exited);
+    c.call::<SessionsDetach>(ById { id }).unwrap();
+    let query = ScreenQuery { id, scrollback: 100 };
+    assert!(c.call::<SessionsScreenText>(query.clone()).unwrap().contains("LAST-37"));
+    let error = c.call::<HostShutdown>(ShutdownParams { stop_runs: false }).unwrap_err();
+    assert!(error.message.contains("화면"), "{error:?}");
+    std::fs::remove_dir(&file).unwrap();
+
+    let deadline = Instant::now() + WAIT;
+    while !file.is_file() {
+        assert!(Instant::now() < deadline, "the failure is retried after exit, without new output");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let live = c.call::<SessionsGet>(ById { id }).unwrap();
+    assert!(live.live.unwrap().unread);
+    assert_eq!(live.session.exit_code, Some(17));
+    c.output.remove(&id);
+    c.call::<SessionsAttach>(Attach { id, cols: 80, rows: 24, interactive: true }).unwrap();
+    assert!(render(&c.output[&id], 80, 24).join("\n").contains("LAST-37"));
+    assert!(c.call::<SessionsScreenText>(query).unwrap().contains("LAST-37"));
+    c.call::<SessionsDetach>(ById { id }).unwrap();
+    assert!(c.call::<HostShutdown>(ShutdownParams { stop_runs: false }).unwrap().stopped.is_empty());
 }
 
 /// Visible rows after feeding `bytes` into a fresh terminal, trailing blanks trimmed.
@@ -365,6 +417,262 @@ fn shell_session_end_to_end() {
 }
 
 #[test]
+fn drafts_survive_a_lost_reply_without_repeating_input_or_crossing_runs() {
+    use std::net::Shutdown;
+    let h = host();
+    let mut first = Conn::open(&h.socket, "draft-first");
+    let mut second = Conn::open(&h.socket, "draft-second");
+    let dir = new_folder();
+    let id = start_shell(&mut first, dir.path(), 80, 24).session.id;
+    let attach = Attach { id, cols: 80, rows: 24, interactive: true };
+    let first_screen = first.call::<SessionsAttach>(attach.clone()).unwrap();
+    let run = first_screen.run.unwrap();
+    second.call::<SessionsAttach>(attach.clone()).unwrap();
+    wait_prompt(&mut first, id);
+
+    let mut draft =
+        SendDraft { id, run, attempt: Uuid::new_v4(), text: "echo once >> draft-count; echo DRAFT_$((1))\n".into() };
+    // This client abandons its response; another terminal sees the command actually execute.
+    let req = Message::Req {
+        id: first.next,
+        method: SessionsSendDraft::NAME.into(),
+        params: serde_json::to_value(&draft).unwrap(),
+    };
+    // Even concurrent duplicates may only enqueue one write.
+    let mut duplicate = req.clone();
+    if let Message::Req { id, .. } = &mut duplicate {
+        *id += 1;
+    }
+    first.w.write_all(&Frame::Message(req).encode().unwrap()).unwrap();
+    first.w.write_all(&Frame::Message(duplicate).encode().unwrap()).unwrap();
+    second.wait_output(id, "DRAFT_1", 1);
+    first.w.shutdown(Shutdown::Both).unwrap();
+    drop(first);
+    second.w.shutdown(Shutdown::Both).unwrap();
+    drop(second);
+    // Both window connections disappear. Reopening attaches to the original live process.
+    let mut second = Conn::open(&h.socket, "draft-reopened");
+    let reopened = second.call::<SessionsAttach>(attach.clone()).unwrap();
+    assert_eq!((reopened.run, reopened.pid), (Some(run), first_screen.pid));
+    second.call::<SessionsTakeInput>(ById { id }).unwrap();
+    assert_eq!(second.call::<SessionsSendDraft>(draft.clone()).unwrap(), DraftDelivery::Written);
+
+    let mut old_owner = Conn::open(&h.socket, "draft-old-owner");
+    old_owner.call::<SessionsAttach>(attach).unwrap();
+    draft.attempt = Uuid::new_v4();
+    assert!(matches!(old_owner.call::<SessionsSendDraft>(draft.clone()), Ok(DraftDelivery::Rejected(_))));
+    old_owner.call::<SessionsTakeInput>(ById { id }).unwrap();
+    assert!(
+        matches!(old_owner.call::<SessionsSendDraft>(draft.clone()), Ok(DraftDelivery::Rejected(_))),
+        "the existing attempt keeps its result after ownership moves"
+    );
+
+    // A direct key is ordered after every write that could have been queued above.
+    old_owner.input(id, "echo SYNC_$((2))\r");
+    old_owner.wait_output(id, "SYNC_2", 1);
+    assert_eq!(std::fs::read_to_string(dir.path().join("draft-count")).unwrap(), "once\n");
+    let next = old_owner.call::<SessionsRestart>(Restart { id, resume: false, cols: 80, rows: 24 }).unwrap();
+    let current = next.live.unwrap().run.unwrap();
+    assert_ne!(current, run);
+    draft.attempt = Uuid::new_v4();
+    assert!(matches!(old_owner.call::<SessionsSendDraft>(draft.clone()), Ok(DraftDelivery::Rejected(_))));
+    draft.run = RunIdentity { instance: Uuid::new_v4(), seq: current.seq };
+    assert!(matches!(old_owner.call::<SessionsSendDraft>(draft), Ok(DraftDelivery::Rejected(_))));
+    old_owner.call::<SessionsStop>(Stop { id, force: true }).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.path().join("draft-count")).unwrap(), "once\n");
+}
+
+#[test]
+fn offline_multiline_paste_waits_for_confirmation_before_either_shell_command_runs() {
+    let h = host();
+    let mut window = Conn::open(&h.socket, "paste-test");
+    let dir = new_folder();
+    let id = start_shell(&mut window, dir.path(), 80, 24).session.id;
+    let live = window.call::<SessionsAttach>(Attach { id, cols: 80, rows: 24, interactive: true }).unwrap();
+    wait_prompt(&mut window, id);
+    // The fixture shell accepts each CR as Enter.
+    let parts = vec![DraftPart::Paste("echo first >> pasted\necho second >> pasted\n".into())];
+    let mut request = SendDraft {
+        id,
+        run: live.run.unwrap(),
+        attempt: Uuid::new_v4(),
+        text: DraftInput::Mixed { parts: parts.clone(), confirm_lines: false },
+    };
+    assert_eq!(window.call::<SessionsSendDraft>(request.clone()).unwrap(), DraftDelivery::ConfirmPaste);
+    window.input(id, "echo BEFORE_$((11))\r");
+    window.wait_output(id, "BEFORE_11", 1);
+    assert!(!dir.path().join("pasted").exists());
+    request.attempt = Uuid::new_v4();
+    request.text = DraftInput::Mixed { parts, confirm_lines: true };
+    assert_eq!(window.call::<SessionsSendDraft>(request.clone()).unwrap(), DraftDelivery::Written);
+    assert_eq!(window.call::<SessionsSendDraft>(request).unwrap(), DraftDelivery::Written);
+    window.input(id, "echo AFTER_$((22))\r");
+    window.wait_output(id, "AFTER_22", 1);
+    assert_eq!(std::fs::read_to_string(dir.path().join("pasted")).unwrap(), "first\nsecond\n");
+    window.call::<SessionsStop>(Stop { id, force: true }).unwrap();
+}
+
+#[test]
+fn closing_an_idle_shell_rechecks_the_foreground_job_and_run_identity() {
+    let h = host();
+    let mut c = Conn::open(&h.socket, "guarded-close");
+    let dir = new_folder();
+    let original = start_shell(&mut c, dir.path(), 80, 24);
+    let id = original.session.id;
+    let expected = original.live.unwrap().run.unwrap();
+    c.call::<SessionsAttach>(Attach { id, cols: 80, rows: 24, interactive: true }).unwrap();
+    wait_prompt(&mut c, id);
+    c.input(id, "sleep 42.72\r");
+    c.wait_live(id, |l| l.foreground_job);
+    let guarded = CloseIdleShell { id, run: expected };
+    assert_eq!(c.call::<SessionsCloseIdleShell>(guarded.clone()).unwrap(), CloseShellResult::Confirm);
+    let busy = c.call::<SessionsGet>(ById { id }).unwrap();
+    assert!(busy.live.unwrap().foreground_job && !busy.session.hidden);
+
+    let next = c.call::<SessionsRestart>(Restart { id, resume: false, cols: 80, rows: 24 }).unwrap().live.unwrap();
+    assert_eq!(c.call::<SessionsCloseIdleShell>(guarded).unwrap(), CloseShellResult::Confirm);
+    assert_eq!(c.call::<SessionsGet>(ById { id }).unwrap().live.unwrap().run, next.run);
+    c.input_after_snapshot(id, 80, 24, "echo PROMPT_$((17))\r");
+    c.wait_output(id, "PROMPT_17", 1);
+    let close = CloseIdleShell { id, run: next.run.unwrap() };
+    assert_eq!(c.call::<SessionsCloseIdleShell>(close).unwrap(), CloseShellResult::Stopped);
+    let stopped = c.call::<SessionsGet>(ById { id }).unwrap();
+    assert!(stopped.session.hidden && stopped.live.unwrap().pid.is_none());
+}
+
+#[test]
+fn a_delayed_restart_stop_or_refresh_cannot_replace_another_windows_new_run() {
+    let h = host();
+    let mut a = Conn::open(&h.socket, "lifecycle-a");
+    let mut b = Conn::open(&h.socket, "lifecycle-b");
+    let dir = new_folder();
+    let original = start_shell(&mut a, dir.path(), 80, 24);
+    let id = original.session.id;
+    let first = original.live.unwrap().run.unwrap();
+    let stop = StopObserved { after: AfterStop::Keep, stop: Stop { id, force: false }, run: first };
+    a.call::<SessionsStopObserved>(stop.clone()).unwrap();
+    let restart = Restart { id, resume: false, cols: 80, rows: 24 };
+    let end = b.call::<SessionsGet>(ById { id }).unwrap();
+    let observed = RestartObserved { restart: restart.clone(), expected: ExpectedRun::ended(&end) };
+    let next = a.call::<SessionsRestartObserved>(observed.clone()).unwrap().live.unwrap();
+    // The second window acts only after the first received its success. Its open stop
+    // confirmation, scheduled refresh and restart button all refer to what it saw earlier.
+    assert_eq!(b.call::<SessionsStopObserved>(stop).unwrap_err().code, codes::BUSY);
+    let refresh = RestartObserved { restart, expected: ExpectedRun::Running(first) };
+    assert_eq!(b.call::<SessionsRestartObserved>(refresh).unwrap_err().code, codes::BUSY);
+    assert_eq!(b.call::<SessionsRestartObserved>(observed.clone()).unwrap_err().code, codes::BUSY);
+    assert_eq!(b.call::<SessionsGet>(ById { id }).unwrap().live.unwrap().run, next.run);
+    assert_eq!(unsafe { libc::kill(next.pid.unwrap() as i32, 0) }, 0);
+    a.call::<SessionsStopObserved>(StopObserved {
+        after: AfterStop::Keep,
+        stop: Stop { id, force: true },
+        run: next.run.unwrap(),
+    })
+    .unwrap();
+    assert_eq!(b.call::<SessionsRestartObserved>(observed).unwrap_err().code, codes::BUSY);
+}
+
+#[test]
+fn failed_exit_record_is_visible_and_retried_before_the_next_run() {
+    let h = host();
+    let mut c = Conn::open(&h.socket, "record-retry");
+    let dir = new_folder();
+    let session = start_shell(&mut c, dir.path(), 80, 24);
+    let id = session.session.id;
+    let db = rusqlite::Connection::open(h.home.join("runwick.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(4)).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER fail_end_{} BEFORE UPDATE OF ended_at ON sessions
+        WHEN NEW.id = X'{}' AND NEW.ended_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'test write failure'); END",
+        id.simple(),
+        id.simple()
+    ))
+    .unwrap();
+    let stop = StopObserved {
+        after: AfterStop::Keep,
+        stop: Stop { id, force: true },
+        run: session.live.unwrap().run.unwrap(),
+    };
+    let error = c.call::<SessionsStopObserved>(stop).unwrap_err();
+    assert!(error.message.contains("종료 기록"), "{error}");
+    let paused = c.call::<SessionsGet>(ById { id }).unwrap();
+    assert!(paused.session.ended_at.is_none() && !paused.session.interrupted);
+    let live = paused.live.unwrap();
+    assert!(live.run.is_none() && live.error.unwrap().contains("다시 시도"));
+    let restart = Restart { id, resume: false, cols: 80, rows: 24 };
+    assert_eq!(c.call::<SessionsRestart>(restart.clone()).unwrap_err().code, codes::BUSY);
+    db.execute_batch(&format!("DROP TRIGGER fail_end_{}", id.simple())).unwrap();
+    let deadline = Instant::now() + WAIT;
+    let saved = loop {
+        let s = c.call::<SessionsGet>(ById { id }).unwrap();
+        if s.session.ended_at.is_some() && s.live.as_ref().unwrap().error.is_none() {
+            break s;
+        }
+        assert!(Instant::now() < deadline, "end record never recovered");
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    assert!(!saved.session.interrupted);
+    let expected = ExpectedRun::ended(&saved);
+    let next = c.call::<SessionsRestartObserved>(RestartObserved { restart, expected }).unwrap();
+    assert!(next.session.ended_at.is_none() && next.live.unwrap().run.is_some());
+    c.call::<SessionsStop>(Stop { id, force: true }).unwrap();
+}
+
+#[test]
+fn overlapping_restarts_keep_one_shell_and_reject_stale_stop_and_archive() {
+    let h = host();
+    let mut c = Conn::open(&h.socket, "restart-overlap");
+    let dir = new_folder();
+    let original = start_shell(&mut c, dir.path(), 80, 24);
+    let id = original.session.id;
+    let live = original.live.unwrap();
+    let other_dir = new_folder();
+    let other = start_shell(&mut c, other_dir.path(), 80, 24).session.id;
+    c.call::<SessionsAttach>(Attach { id, cols: 80, rows: 24, interactive: true }).unwrap();
+    wait_prompt(&mut c, id);
+    // Let the old shell tell us exactly when a restart owns its stop. Release it after the
+    // competing requests have received their answers (normal stop has its own time bound).
+    c.input(
+        id,
+        "trap 'echo STOPPING_$((17)); while test ! -e proceed; do sleep 0.05; done; exit' HUP; echo READY_$((17))\r",
+    );
+    c.wait_output(id, "READY_17", 1);
+    let restart = Restart { id, resume: false, cols: 80, rows: 24 };
+    let mut first = Conn::open(&h.socket, "restart-first");
+    let mut competitors: Vec<_> = (0..3).map(|_| Conn::open(&h.socket, "restart-competing")).collect();
+    let new = std::thread::scope(|scope| {
+        let first = scope.spawn(|| first.call::<SessionsRestart>(restart.clone()));
+        c.wait_output(id, "STOPPING_17", 1);
+        let competing: Vec<_> = competitors
+            .iter_mut()
+            .map(|window| scope.spawn(|| window.call::<SessionsRestart>(restart.clone())))
+            .collect();
+        assert_eq!(c.call::<SessionsStop>(Stop { id, force: true }).unwrap_err().code, codes::BUSY);
+        let archive = SessionUpdate { id, archived: Some(true), ..Default::default() };
+        assert_eq!(c.call::<SessionsUpdate>(archive).unwrap_err().code, codes::BUSY);
+        for request in competing {
+            assert_eq!(request.join().unwrap().unwrap_err().code, codes::BUSY);
+        }
+        c.call::<SessionsStop>(Stop { id: other, force: true }).unwrap();
+        std::fs::write(dir.path().join("proceed"), b"").unwrap();
+        first.join().unwrap().unwrap()
+    });
+    let next = new.live.unwrap();
+    assert_eq!(next.run.unwrap().seq, live.run.unwrap().seq + 1);
+    assert_ne!(next.pid, live.pid);
+    assert_eq!(unsafe { libc::kill(live.pid.unwrap() as i32, 0) }, -1);
+    assert_eq!(unsafe { libc::kill(next.pid.unwrap() as i32, 0) }, 0);
+    let stored = c.call::<SessionsGet>(ById { id }).unwrap();
+    assert_eq!(stored.live.unwrap().run, next.run);
+    assert!(!stored.session.archived && !stored.session.interrupted);
+    assert!(stored.session.ended_at.is_none());
+    c.input_after_snapshot(id, 80, 24, "echo STILL_RUNNING_$((17))\r");
+    c.wait_output(id, "STILL_RUNNING_17", 1);
+    c.call::<SessionsStop>(Stop { id, force: true }).unwrap();
+    assert_eq!(unsafe { libc::kill(next.pid.unwrap() as i32, 0) }, -1);
+}
+
+#[test]
 fn restart_starts_a_new_run_below_the_previous_output() {
     let h = host();
     let mut c = Conn::open(&h.socket, "restart");
@@ -385,7 +693,7 @@ fn restart_starts_a_new_run_below_the_previous_output() {
     assert_ne!(live.pid, first_pid);
     assert!(!c.output[&id][before..].windows(2).any(|w| w == b"\x1bc"), "the previous output is not wiped");
     c.wait_output(id, "$ ", prompts + 1);
-    c.input(id, "echo AFTER_$((6))\r");
+    c.input_after_snapshot(id, 70, 20, "echo AFTER_$((6))\r");
     c.wait_output(id, "AFTER_6", 1);
     let screen = c.call::<SessionsScreenText>(ScreenQuery { id, scrollback: 1000 }).unwrap();
     // Earlier output stays, above a dim separator line.
@@ -424,10 +732,11 @@ fn missing_workspace_folder_is_a_visible_start_error() {
 
 #[test]
 fn a_host_restart_leaves_runs_as_records_offered_for_resume() {
-    let h = host();
-    let mut c = Conn::open(&h.socket, "before-restart");
     let dir = new_folder();
+    let home = dir.path().join("home");
+    let (_first, mut c) = fixture_host(&home, &dir.path().join("before.sock"));
     let id = start_shell(&mut c, dir.path(), 80, 24).session.id;
+    assert_eq!(c.call::<HostShutdown>(ShutdownParams { stop_runs: false }).unwrap_err().code, codes::BUSY);
     c.call::<SessionsAttach>(Attach { id, cols: 80, rows: 24, interactive: true }).unwrap();
     wait_prompt(&mut c, id);
     c.input(id, "echo ALIVE\r");
@@ -436,12 +745,16 @@ fn a_host_restart_leaves_runs_as_records_offered_for_resume() {
     std::thread::sleep(Duration::from_millis(1600));
 
     // A second host process on the same records (as after a reboot): nothing is started.
-    let socket2 = h.socket.with_file_name("h2.sock");
-    serve(&h.home, &socket2);
-    let mut c2 = Conn::open(&socket2, "after-restart");
+    let (mut second, mut c2) = fixture_host(&home, &dir.path().join("after.sock"));
     let got = c2.call::<SessionsGet>(ById { id }).unwrap();
     assert!(got.session.interrupted, "offered for resume");
     assert_eq!(got.live, None, "record only");
+    let survivor = got.surviving_run.unwrap();
+    assert_eq!(survivor.pid, c.call::<SessionsGet>(ById { id }).unwrap().live.unwrap().pid.unwrap());
+    let busy = c2.call::<HostShutdown>(ShutdownParams { stop_runs: false }).unwrap_err();
+    assert_eq!(busy.code, codes::BUSY);
+    assert!(busy.message.contains(&survivor.pid.to_string()));
+    assert_eq!(c.call::<SessionsGet>(ById { id }).unwrap().live.unwrap().pid, Some(survivor.pid));
     let live = c2.call::<SessionsAttach>(Attach { id, cols: 80, rows: 24, interactive: true }).unwrap();
     assert_eq!(live.phase, Phase::NotRunning);
     assert_eq!(live.pid, None);
@@ -454,7 +767,132 @@ fn a_host_restart_leaves_runs_as_records_offered_for_resume() {
     c.call::<SessionsStop>(Stop { id, force: false }).unwrap();
     c.wait_live(id, |l| l.phase == Phase::Exited);
     assert!(!c2.call::<SessionsGet>(ById { id }).unwrap().session.interrupted);
-    c2.call::<HostShutdown>(ShutdownParams { stop_runs: false }).unwrap();
+    let report = c2.call::<HostShutdown>(ShutdownParams { stop_runs: false }).unwrap();
+    assert!(report.stopped.is_empty() && report.killed.is_empty() && report.leftovers.is_empty());
+    let end = Instant::now() + WAIT;
+    while second.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < end, "the idle host did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A separately killable host with its own home, window token and socket.
+#[test]
+#[ignore = "subprocess used by the surviving run test"]
+fn survivor_host_fixture() {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    rt.block_on(runwick_host::serve_at(&runwick_core::paths::home(), &runwick_core::paths::socket_path())).unwrap();
+}
+
+struct FixtureHost(std::process::Child);
+
+impl Drop for FixtureHost {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn fixture_host(home: &Path, socket: &Path) -> (FixtureHost, Conn) {
+    std::fs::create_dir_all(home).unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "survivor_host_fixture", "--ignored"])
+        .env("RUNWICK_HOME", home)
+        .env("RUNWICK_SOCKET", socket)
+        .env("SHELL", "/bin/sh")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut host = FixtureHost(child);
+    let end = Instant::now() + WAIT;
+    while UnixStream::connect(socket).is_err() {
+        assert!(host.0.try_wait().unwrap().is_none() && Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let token = std::fs::read_to_string(home.join("gui.token")).unwrap().trim().to_owned();
+    (host, Conn::with_token(socket, "survivor test window", token))
+}
+
+#[test]
+fn committed_hup_ignoring_program_blocks_duplicate_runs_after_host_sigkill() {
+    let dir = new_folder();
+    let home = dir.path().join("first");
+    let (first, mut c) = fixture_host(&home, &dir.path().join("one.sock"));
+    let started = start_shell(&mut c, dir.path(), 80, 24);
+    let id = started.session.id;
+    let pid = started.live.unwrap().pid.unwrap();
+    c.call::<SessionsAttach>(Attach { id, cols: 80, rows: 24, interactive: true }).unwrap();
+    wait_prompt(&mut c, id);
+    // The real PTY leader execs sleep with SIGHUP ignored. Its PID + birth are preserved.
+    c.input(id, "trap '' HUP; echo ready > survivor-ready; exec /bin/sleep 60\r");
+    let end = Instant::now() + WAIT;
+    while !dir.path().join("survivor-ready").exists() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(first); // SIGKILL, so there is no host-side stop or exit-record update.
+    let (_second, mut recovered) = fixture_host(&home, &dir.path().join("two.sock"));
+    let info = recovered.call::<SessionsGet>(ById { id }).unwrap();
+    assert!(info.live.is_none() && info.session.interrupted);
+    let survivor = info.surviving_run.as_ref().unwrap();
+    assert_eq!(survivor.pid, pid);
+    assert!(survivor.name.contains("sleep"), "{survivor:?}");
+    let query = SessionQuery { include_hidden: true, ..Default::default() };
+    assert!(recovered.call::<SessionsList>(query).unwrap().iter().any(|s| s.surviving_run == info.surviving_run));
+    for resume in [true, false] {
+        let restart = Restart { id, resume, cols: 80, rows: 24 };
+        let err = recovered.call::<SessionsRestart>(restart.clone()).unwrap_err();
+        assert_eq!(err.code, codes::BUSY);
+        assert!(err.message.contains(&pid.to_string()) && err.message.contains("sleep"));
+        assert_eq!(
+            recovered
+                .call::<SessionsRestartObserved>(RestartObserved { restart, expected: ExpectedRun::ended(&info) })
+                .unwrap_err()
+                .code,
+            codes::BUSY
+        );
+    }
+    assert_eq!(recovered.call::<SessionsStop>(Stop { id, force: true }).unwrap_err().code, codes::BUSY);
+
+    // Even a byte-for-byte copy of the database on the same OS boot cannot claim this PID.
+    let other = dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    rusqlite::Connection::open(home.join("runwick.db"))
+        .unwrap()
+        .execute("VACUUM INTO ?1", [other.join("runwick.db").to_str().unwrap()])
+        .unwrap();
+    let (_third, mut independent) = fixture_host(&other, &dir.path().join("three.sock"));
+    assert!(independent.call::<SessionsGet>(ById { id }).unwrap().surviving_run.is_none());
+    let fresh = independent.call::<SessionsRestart>(Restart { id, resume: false, cols: 80, rows: 24 }).unwrap();
+    assert_ne!(fresh.live.unwrap().pid.unwrap(), pid);
+    independent.call::<SessionsStop>(Stop { id, force: true }).unwrap();
+    assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0);
+
+    // The person ends only the synthetic survivor. The subscribed window is notified and can retry.
+    recovered.settle(Duration::from_millis(100));
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+    let end = Instant::now() + WAIT;
+    loop {
+        let frame = recovered.rx.recv_timeout(end.saturating_duration_since(Instant::now())).expect("sessions changed");
+        if let Frame::Message(Message::Event { topic, data }) = frame
+            && topic == runwick_core::rpc::EVENT_CHANGED
+            && data["topics"].as_array().unwrap().iter().any(|v| v == runwick_core::rpc::topic::SESSIONS)
+        {
+            break;
+        }
+    }
+    let ready = recovered.call::<SessionsGet>(ById { id }).unwrap();
+    assert!(ready.surviving_run.is_none() && ready.session.interrupted);
+    let fresh = recovered
+        .call::<SessionsRestartObserved>(RestartObserved {
+            restart: Restart { id, resume: false, cols: 80, rows: 24 },
+            expected: ExpectedRun::ended(&ready),
+        })
+        .unwrap();
+    assert_ne!(fresh.live.unwrap().pid.unwrap(), pid);
+    recovered.call::<SessionsStop>(Stop { id, force: false }).unwrap();
+    let ended = recovered.call::<SessionsGet>(ById { id }).unwrap();
+    assert!(!ended.session.interrupted && ended.session.ended_at.is_some());
 }
 
 #[test]
@@ -738,6 +1176,13 @@ fn archive_requires_a_completed_stop_and_restore_preserves_the_session() {
     assert!(stopped.session.ended_at.is_some());
     let archived = c.call::<SessionsUpdate>(archive()).unwrap();
     assert!(archived.archived);
+    for resume in [false, true] {
+        let denied = c.call::<SessionsRestart>(Restart { id, resume, cols: 80, rows: 24 }).unwrap_err();
+        assert_eq!(denied.code, codes::BUSY);
+        let info = c.call::<SessionsGet>(ById { id }).unwrap();
+        assert_eq!(info.session, archived);
+        assert!(info.live.unwrap().run.is_none());
+    }
     let query =
         SessionQuery { workspace_id: Some(info.session.workspace_id), include_hidden: true, ..Default::default() };
     assert!(c.call::<SessionsList>(query.clone()).unwrap().is_empty());
@@ -751,4 +1196,13 @@ fn archive_requires_a_completed_stop_and_restore_preserves_the_session() {
     assert_eq!(restored.cwd, stopped.session.cwd);
     assert_eq!(c.call::<SessionsList>(query).unwrap().len(), 1);
     assert_eq!(c.call::<SessionsGet>(ById { id }).unwrap().live.unwrap().phase, Phase::Exited);
+    assert!(
+        c.call::<SessionsRestart>(Restart { id, resume: false, cols: 80, rows: 24 })
+            .unwrap()
+            .live
+            .unwrap()
+            .pid
+            .is_some()
+    );
+    c.call::<SessionsStop>(Stop { id, force: true }).unwrap();
 }

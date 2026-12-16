@@ -458,7 +458,13 @@ async fn resume(host: &Arc<Host>, project_id: ProjectId) -> Result<Resume, RpcEr
                 session.interrupted = was_running && !alive;
                 let ws = crate::projects::get_workspace(s, session.workspace_id).ok();
                 let last_at = session.last_active_at.unwrap_or(session.created_at);
+                let surviving_run = if session.interrupted {
+                    crate::sessions::session_info(&h, session.id)?.surviving_run
+                } else {
+                    None
+                };
                 Some(LastWork {
+                    surviving_run,
                     workspace_name: ws.as_ref().map(|w| w.name.clone()).unwrap_or_default(),
                     workspace_exists: ws.as_ref().is_some_and(|w| w.path_exists),
                     running: alive,

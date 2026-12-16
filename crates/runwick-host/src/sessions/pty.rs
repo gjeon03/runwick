@@ -29,6 +29,45 @@ pub struct Spawned {
     pub writer: File,
 }
 
+/// Owns the child between exec and the commit of its session record. Its launch token has
+/// not been registered yet. On an unsuccessful commit, reap it before allowing a retry.
+pub(super) struct Pending<'a> {
+    spawned: Option<Spawned>,
+    token: &'a str,
+}
+
+impl<'a> Pending<'a> {
+    pub(super) fn new(spawned: Spawned, token: &'a str) -> Self {
+        Self { spawned: Some(spawned), token }
+    }
+
+    pub(super) fn confirmed(mut self) -> Spawned {
+        self.spawned.take().expect("pending child")
+    }
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        let Some(spawned) = self.spawned.as_mut() else { return };
+        let pid = spawned.child.id();
+        // The unreaped leader keeps this PID/session ID from being reused.
+        signal_group(pid, libc::SIGSTOP);
+        let children = descendants(&[pid]);
+        kill_session(pid);
+        for child in &children {
+            signal(child, libc::SIGKILL);
+        }
+        // A child may already have detached from both the terminal and its parent.
+        for member in carrying_env(runwick_core::paths::ENV_SESSION_TOKEN, self.token, &[]) {
+            if let Some(child) = proc(member.pid) {
+                signal(&child, libc::SIGKILL);
+            }
+        }
+        let _ = spawned.child.kill();
+        let _ = spawned.child.wait();
+    }
+}
+
 /// Serializes PTY creation with spawning so a concurrently started run never inherits another
 /// run's PTY descriptors before they are marked close-on-exec.
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
@@ -81,12 +120,13 @@ pub fn spawn(spec: &Spec, cols: u16, rows: u16) -> io::Result<Spawned> {
             Ok(())
         });
     }
+    // Once the program exists, returning its handles must not fail and orphan the child.
+    let reader = File::from(master.try_clone()?);
+    let writer = File::from(master.try_clone()?);
     let child = cmd.spawn()?;
     // `cmd` still holds the slave descriptors; dropping it closes them in this process so the
     // reader sees end-of-file once the program and its children are gone.
     drop(cmd);
-    let reader = File::from(master.try_clone()?);
-    let writer = File::from(master.try_clone()?);
     Ok(Spawned { child, master, reader, writer })
 }
 
@@ -168,7 +208,7 @@ pub struct Member {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Proc {
     pub pid: u32,
-    start: u64,
+    pub(super) start: u64,
 }
 
 /// What the system says about a process.
@@ -279,7 +319,7 @@ pub fn carrying_env(var: &str, value: &str, skip: &[u32]) -> Vec<Member> {
 }
 
 #[cfg(target_os = "macos")]
-fn all_pids() -> Vec<u32> {
+pub(super) fn all_pids() -> Vec<u32> {
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     if count <= 0 {
         return Vec::new();
@@ -319,7 +359,7 @@ fn process_name(pid: u32) -> String {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn all_pids() -> Vec<u32> {
+pub(super) fn all_pids() -> Vec<u32> {
     std::fs::read_dir("/proc")
         .map(|d| d.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect())
         .unwrap_or_default()

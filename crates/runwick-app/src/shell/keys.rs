@@ -104,7 +104,11 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     super::center::prepare_panes(app, ctx);
     let overlay = overlay_owns_escape(app);
     app.shell.keys.begin_frame(ctx, overlay);
-    if app.shell.keys.composing {
+    if app.shell.keys.composing
+        || app.ui.modal.is_some()
+        || app.shell.modal.confirmation_open()
+        || app.shell.center.picker.is_some()
+    {
         return;
     }
     let cmd = Modifiers::COMMAND;
@@ -116,11 +120,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         crate::views::assistant::toggle(app);
     }
     // ⌘K toggles the palette from anywhere except over a modal dialog.
-    if take(ctx, cmd, Key::K)
-        && app.ui.modal.is_none()
-        && app.shell.modal.stop.is_none()
-        && app.shell.center.picker.is_none()
-    {
+    if take(ctx, cmd, Key::K) {
         if app.ui.palette_open {
             super::palette::close(app, ctx);
         } else {
@@ -128,12 +128,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
         }
         return;
     }
-    if app.ui.palette_open
-        || app.ui.modal.is_some()
-        || app.shell.modal.stop.is_some()
-        || app.shell.center.picker.is_some()
-    {
-        // The open overlay owns Esc and the remaining keys.
+    if app.ui.palette_open {
         return;
     }
     if let Some(command) = take_pane_command(ctx) {
@@ -157,7 +152,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
 fn overlay_owns_escape(app: &App) -> bool {
     app.ui.palette_open
         || app.ui.modal.is_some()
-        || app.shell.modal.stop.is_some()
+        || app.shell.modal.confirmation_open()
         || app.shell.center.picker.is_some()
         || crate::views::collab::peek_is_open(app)
 }
@@ -219,6 +214,33 @@ mod tests {
 
     fn key_event(key: Key, modifiers: Modifiers) -> Event {
         Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    #[test]
+    fn a_shell_close_dialog_keeps_command_w_off_the_active_agent_tab() {
+        use crate::client::HostKey;
+        use crate::state::{Page, TabKind, WsKey};
+        use uuid::Uuid;
+
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Mac);
+        let mut app = App::offline(&ctx);
+        let ws = WsKey { host: HostKey::Local, id: Uuid::new_v4() };
+        app.ui.page = Page::Work;
+        app.ui.selected_ws = Some(ws);
+        let shell = app.ui.open_tab(ws, TabKind::Terminal { host: ws.host, session: Uuid::new_v4() });
+        let agent = app.ui.open_tab(ws, TabKind::Terminal { host: ws.host, session: Uuid::new_v4() });
+        actions::close_tab_as(&mut app, ws, shell, Some(actions::CloseRun::Ask));
+        let command = Modifiers::MAC_CMD | Modifiers::COMMAND;
+        for events in [vec![], vec![key_event(Key::W, command)], vec![key_event(Key::K, command)]] {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |_| handle(&mut app, &ctx))
+                .textures_delta
+                .clear();
+            let set = app.ui.tabset(&ws).unwrap();
+            assert_eq!(set.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [shell, agent]);
+            assert_eq!(set.focused_tab(), Some(agent));
+            assert!(app.shell.modal.close_shell.is_some() && !app.ui.palette_open);
+        }
     }
 
     #[test]

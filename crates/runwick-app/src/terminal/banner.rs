@@ -30,6 +30,7 @@ pub enum State {
         secs: u64,
     },
     /// Bottom bars.
+    UpdateForInput,
     InputElsewhere {
         label: String,
     },
@@ -48,6 +49,12 @@ pub enum State {
         kind: Option<StartErrorKind>,
         message: String,
         handoff: bool,
+        retry_resume: bool,
+    },
+    SavingExit,
+    SurvivingRun {
+        name: String,
+        pid: u32,
     },
     /// A record synced from another computer: read-only here, never run or resumed.
     Synced {
@@ -131,6 +138,10 @@ pub fn decide(i: &Inputs<'_>) -> Vec<State> {
         out.push(State::Synced { device: device.clone() });
         return out;
     }
+    if let Some(run) = &record.surviving_run {
+        out.push(State::SurvivingRun { name: run.name.clone(), pid: run.pid });
+        return out;
+    }
     let tool = record.session.tool;
     let end = match (tool.is_agent(), record.session.provider_conv_id.is_some(), i.saved_conversation) {
         (false, _, _) => End::Rerun,
@@ -147,11 +158,14 @@ pub fn decide(i: &Inputs<'_>) -> Vec<State> {
         Phase::Starting => out.push(State::Starting { tool, secs: i.starting_secs }),
         Phase::Running => {}
         Phase::Exited => {
-            if let Some(message) = &live.error {
+            if live.exit_record_pending {
+                out.push(State::SavingExit);
+            } else if let Some(message) = &live.error {
                 out.push(State::StartFailed {
                     tool,
                     kind: live.error_kind,
                     message: message.clone(),
+                    retry_resume: live.retry_resume.unwrap_or(matches!(end, End::Resume | End::Checking)),
                     handoff: record.continuation(Some(live)) == Some(Continuation::Handoff),
                 });
             } else {
@@ -295,7 +309,7 @@ pub fn bar(ui: &mut egui::Ui, rect: Rect, state: &State) -> Option<Act> {
                         }
                         End::Checking => {}
                     },
-                    State::StartFailed { kind, handoff, .. } => {
+                    State::StartFailed { tool, kind, handoff, retry_resume, .. } => {
                         if matches!(kind, Some(StartErrorKind::NotInstalled))
                             && theme::secondary_button(ui, "도구 설정 보기").clicked()
                         {
@@ -309,14 +323,27 @@ pub fn bar(ui: &mut egui::Ui, rect: Rect, state: &State) -> Option<Act> {
                             if theme::secondary_button(ui, "새 대화로 시작").clicked() {
                                 *act = Some(Act::NewConversation);
                             }
-                        } else if theme::primary_button(ui, "다시 시도").clicked() {
-                            *act = Some(Act::Rerun);
+                        } else {
+                            let (label, action) = if !tool.is_agent() {
+                                ("다시 시도", Act::Rerun)
+                            } else if *retry_resume {
+                                ("같은 대화 재개", Act::Resume)
+                            } else {
+                                ("새 대화로 시작", Act::NewConversation)
+                            };
+                            if theme::primary_button(ui, label).clicked() {
+                                *act = Some(action);
+                            }
                         }
                     }
                     _ => {}
                 });
             };
             match state {
+                State::UpdateForInput => {
+                    ui.label(theme::icon(icons::KEYBOARD, 13.0, Tone::Direct.fg()));
+                    text(ui, "읽기 전용이에요. 터미널에 입력하려면 이 세션을 실행하는 기기의 Runwick을 업데이트하세요.");
+                }
                 State::InputElsewhere { label } => {
                     ui.label(theme::icon(icons::KEYBOARD, 13.0, Tone::Direct.fg()));
                     text(ui, &format!("{label}에서 입력 중이에요. 여기서는 보기만 할 수 있어요."));
@@ -334,7 +361,7 @@ pub fn bar(ui: &mut egui::Ui, rect: Rect, state: &State) -> Option<Act> {
                 State::RecordOnly { interrupted, end } => {
                     theme::chip(ui, Tone::Waiting, "기록만 남아 있어요");
                     let hint = if *interrupted {
-                        "다시 시작되며 실행이 끝났어요. 자동으로 다시 실행하지 않았어요."
+                        "호스트 재시작으로 세션 연결이 끊겼어요. 저장된 화면을 보고 있어요."
                     } else {
                         end_hint(*end, true)
                     };
@@ -353,6 +380,15 @@ pub fn bar(ui: &mut egui::Ui, rect: Rect, state: &State) -> Option<Act> {
                     };
                     theme::chip(ui, Tone::Recover, &title);
                     text(ui, message);
+                }
+                State::SurvivingRun { name, pid } => {
+                    theme::chip(ui, Tone::Recover, "이전 프로세스 실행 중");
+                    let hint = format!("{name} (PID {pid}) · 이 프로세스가 끝나면 다시 실행할 수 있어요.");
+                    theme::truncated(ui, &hint, font(ty::SMALL), c::TEXT_2).on_hover_text(&hint);
+                }
+                State::SavingExit => {
+                    theme::chip(ui, Tone::Recover, "종료 기록 저장 중");
+                    text(ui, "프로세스가 끝났어요. 종료 기록 저장을 다시 시도하고 있어요.");
                 }
                 _ => {}
             }
@@ -544,6 +580,66 @@ mod tests {
     }
 
     #[test]
+    fn a_surviving_process_is_shown_before_any_restart_action() {
+        let mut record = info(Tool::Claude, Some("original"), true);
+        record.surviving_run = Some(runwick_core::api::sessions::SurvivingRun { name: "claude".into(), pid: 42 });
+        assert_eq!(decide_for(&record, None, 1), vec![State::SurvivingRun { name: "claude".into(), pid: 42 }]);
+    }
+
+    #[test]
+    fn clicking_retry_keeps_the_failed_conversation_choice() {
+        for (tool, request, saved, label, expected) in [
+            (Tool::Claude, Some(true), Some(false), "같은 대화 재개", Act::Resume),
+            (Tool::Codex, Some(true), Some(true), "같은 대화 재개", Act::Resume),
+            (Tool::Claude, Some(false), Some(true), "새 대화로 시작", Act::NewConversation),
+            (Tool::Claude, None, Some(true), "같은 대화 재개", Act::Resume),
+            (Tool::Claude, None, None, "같은 대화 재개", Act::Resume),
+            (Tool::Shell, Some(false), Some(false), "다시 시도", Act::Rerun),
+        ] {
+            let record = info(tool, Some("original"), false);
+            let mut live = live(Phase::Exited, None, Some("test failure"));
+            live.retry_resume = request;
+            let states = decide(&Inputs { saved_conversation: saved, ..inputs(&record, Some(&live)) });
+            let ctx = egui::Context::default();
+            theme::install_fonts(&ctx);
+            theme::apply_style(&ctx);
+            let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, BAR_HEIGHT));
+            let mut action = None;
+            let mut frame = |events| {
+                let mut output =
+                    ctx.run_ui(egui::RawInput { screen_rect: Some(rect), events, ..Default::default() }, |ui| {
+                        action = bar(ui, rect, &states[0]);
+                    });
+                output.textures_delta.clear();
+                output
+            };
+            let first = frame(vec![]);
+            let pos = first
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+                    }
+                    _ => None,
+                })
+                .expect(label);
+            for pressed in [true, false] {
+                let _ = frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+            assert_eq!(action, Some(expected));
+        }
+    }
+
+    #[test]
     fn handoff_banner_keeps_the_action_inside_a_narrow_terminal() {
         for width in [480.0, 800.0] {
             let ctx = egui::Context::default();
@@ -554,6 +650,7 @@ mod tests {
                 tool: Tool::Claude,
                 kind: Some(StartErrorKind::NotResumable),
                 handoff: true,
+                retry_resume: true,
                 message: "원래 대화 파일을 찾을 수 없어 같은 대화를 재개할 수 없어요.".repeat(4),
             };
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {

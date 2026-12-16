@@ -19,7 +19,8 @@ use egui::{CornerRadius, Margin, RichText};
 use runwick_core::api::host::{HostShutdown, Leftover, ShutdownParams};
 use runwick_core::api::records::{CaptureStatus, RecordsStatus, StatusQuery};
 use runwick_core::api::sessions::{
-    Restart, SessionId, SessionInfo, SessionUpdate, SessionsRestart, SessionsUpdate, Tool,
+    ExpectedRun, Restart, RestartObserved, SessionId, SessionInfo, SessionUpdate,
+    SessionsRestartObserved, SessionsUpdate, Tool,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -44,7 +45,7 @@ pub struct State {
 pub fn offer_after_restart(app: &mut App, stopped: Vec<SessionId>) {
     app.feat.lifecycle.restarted = stopped.into_iter().collect();
     app.feat.lifecycle.resume_pick = None;
-    app.ui.modal = Some(Modal::Resume);
+    app.ui.modal = Some(Modal::Resume(None));
 }
 
 /// Sessions of this computer whose runs are alive; `None` until the host answered.
@@ -79,7 +80,7 @@ pub fn tick(app: &mut App, ctx: &egui::Context, composing: bool) {
 
 /// ⌘Q: ask when managed runs are alive or documents are unsaved; otherwise close the window.
 fn request_quit(app: &mut App, ctx: &egui::Context) {
-    if matches!(app.ui.modal, Some(Modal::Quit | Modal::Resume)) {
+    if matches!(app.ui.modal, Some(Modal::Quit | Modal::Resume(_))) {
         return;
     }
     let alive = match data::all_sessions(app, HostKey::Local).data {
@@ -138,7 +139,7 @@ fn offer_resume(app: &mut App) {
     let pending = interrupted_ids(&list);
     app.ui.resume_seen.retain(|id| pending.contains(id));
     if pending.iter().any(|id| !app.ui.resume_seen.contains(id)) {
-        app.ui.modal = Some(Modal::Resume);
+        app.ui.modal = Some(Modal::Resume(None));
     }
 }
 
@@ -193,12 +194,8 @@ fn ended_line(ended: Ended) -> &'static str {
         Ended::Reboot => {
             "컴퓨터가 다시 시작돼 실행은 끝났어요. 화면과 기록은 복원했고, 어떤 명령도 자동으로 실행하지 않았습니다."
         }
-        Ended::HostStopped => {
-            "Runwick 호스트가 예기치 않게 종료돼 실행이 끝났어요. 화면과 기록은 남아 있고, 어떤 명령도 자동으로 실행하지 않았습니다."
-        }
-        Ended::Unknown => {
-            "Runwick이 다시 시작되기 전에 실행 중이던 세션이에요. 실행은 끝났고, 어떤 명령도 자동으로 실행하지 않았습니다."
-        }
+        Ended::HostStopped => "Runwick 호스트가 예기치 않게 종료돼 세션 연결이 끊겼어요. 화면과 기록을 복원했습니다.",
+        Ended::Unknown => "Runwick이 다시 시작되기 전에 실행 중이던 세션이에요. 화면과 기록을 복원했습니다.",
     }
 }
 
@@ -259,8 +256,8 @@ pub(crate) fn after_stop(s: &SessionInfo, statuses: Option<&[CaptureStatus]>) ->
     }
 }
 
-pub(crate) fn ws_name(app: &mut App, s: &SessionInfo) -> String {
-    let p = crate::views::collab::place(app, HostKey::Local, &s.session);
+pub(crate) fn ws_name(app: &mut App, host: HostKey, s: &SessionInfo) -> String {
+    let p = crate::views::collab::place(app, host, &s.session);
     format!("{} / {}", p.project, p.workspace)
 }
 
@@ -312,7 +309,8 @@ pub fn show_quit_modal(app: &mut App, ctx: &egui::Context) -> bool {
                 .into_iter()
                 .map(|s| {
                     let st = data::status(&s.session, data::live_of(app, HostKey::Local, &s).as_ref());
-                    let meta = format!("{} · {} · {}", s.session.tool.label(), ws_name(app, &s), st.label);
+                    let meta =
+                        format!("{} · {} · {}", s.session.tool.label(), ws_name(app, HostKey::Local, &s), st.label);
                     (s, meta, st.tone, st.pulse)
                 })
                 .collect();
@@ -539,6 +537,9 @@ fn stop_and_quit(app: &mut App, ctx: &egui::Context) {
 /// How an interrupted session comes back.
 /// How an interrupted session comes back: words, color, and whether it can be picked.
 fn how(s: &SessionInfo, statuses: Option<&[CaptureStatus]>) -> (&'static str, egui::Color32, bool) {
+    if s.surviving_run.is_some() {
+        return ("프로세스 실행 중", c::TEXT, false);
+    }
     match (s.session.tool, comeback(s, statuses)) {
         (Tool::Shell, _) => ("새 셸로 시작", c::TEXT_2, true),
         (_, Comeback::SameConversation) => ("같은 대화 재개", c::MINT, true),
@@ -547,54 +548,92 @@ fn how(s: &SessionInfo, statuses: Option<&[CaptureStatus]>) -> (&'static str, eg
     }
 }
 
-pub fn show_resume_modal(app: &mut App, ctx: &egui::Context) -> bool {
-    let Some(list) = data::all_sessions(app, HostKey::Local).data else {
+pub fn show_resume_modal(app: &mut App, ctx: &egui::Context, target: Option<crate::state::PanelTarget>) -> bool {
+    let host = target.map_or(HostKey::Local, |t| t.host);
+    let records = data::all_sessions(app, host);
+    let Some(list) = records.data else {
+        if target.is_some() && (records.error.is_some() || !app.hub.state(host).is_connected()) {
+            app.feat.lifecycle.resume_pick = None;
+            app.toast_error("원격 세션을 불러올 수 없어요. 기기 연결을 확인한 뒤 다시 선택해 주세요.");
+            return false;
+        }
         return true;
     };
     let restarted = &app.feat.lifecycle.restarted;
     let items: Vec<SessionInfo> = list
         .iter()
-        .filter(|s| (s.session.interrupted || restarted.contains(&s.session.id)) && !s.session.archived)
+        .filter(|s| {
+            !s.session.archived
+                && match target {
+                    Some(t) => s.session.id == t.session && s.session.interrupted,
+                    None => s.session.interrupted || restarted.contains(&s.session.id),
+                }
+        })
         .cloned()
         .collect();
-    let after_update = !restarted.is_empty();
+    let after_update = target.is_none() && !restarted.is_empty();
     if items.is_empty() {
         app.feat.lifecycle.resume_pick = None;
-        app.feat.lifecycle.restarted.clear();
+        if target.is_none() {
+            app.feat.lifecycle.restarted.clear();
+        }
         return false;
     }
-    let statuses = capture_statuses(app);
-    let st = statuses.as_deref();
+    let statuses = app
+        .hub
+        .query::<RecordsStatus>(host, &StatusQuery { project_id: None, session_id: target.map(|t| t.session) })
+        .data;
+    let st = statuses.as_deref().map(Vec::as_slice);
     // Preselect top-level agents whose conversation can really be resumed, once that is known.
     if app.feat.lifecycle.resume_pick.is_none() && statuses.is_some() {
         let pre = items
             .iter()
-            .filter(|s| s.session.parent_id.is_none() && comeback(s, st) == Comeback::SameConversation)
+            .filter(|s| {
+                s.surviving_run.is_none()
+                    && s.session.parent_id.is_none()
+                    && comeback(s, st) == Comeback::SameConversation
+            })
             .map(|s| s.session.id)
             .collect();
         app.feat.lifecycle.resume_pick = Some(pre);
     }
     let mut pick = app.feat.lifecycle.resume_pick.clone().unwrap_or_default();
+    for s in &items {
+        if s.surviving_run.is_some() {
+            pick.remove(&s.session.id);
+        }
+    }
     let lines: Vec<(SessionInfo, String)> = items
         .iter()
         .map(|s| {
-            let mut w = ws_name(app, s);
+            let mut w = ws_name(app, host, s);
             let local = s.session.last_active_at.unwrap_or(s.session.created_at).with_timezone(&chrono::Local);
             w.push_str(&format!(" · {}", local.format("%-m월 %-d일 %H:%M")));
             if let Some(p) = s.session.parent_id.and_then(|p| list.iter().find(|x| x.session.id == p)) {
                 w.push_str(&format!(" · {}에서 위임", p.session.title));
             }
+            if let Some(run) = &s.surviving_run {
+                w = format!("{} (PID {}) · 이 프로세스가 끝나면 재개할 수 있어요.", run.name, run.pid);
+            }
             (s.clone(), w)
         })
         .collect();
     let last_alive = items.iter().map(|s| s.session.last_active_at.unwrap_or(s.session.created_at).timestamp()).max();
-    let ended = why_ended(boot_time(), last_alive);
+    let source_device = match host {
+        HostKey::Device(id) => Some(crate::remote::device_name(app, id)),
+        HostKey::Local => None,
+    };
     let mut act: Option<bool> = None;
     let ((), close) = dialog(ctx, "resume", 680.0, |ui| {
-        let line = if after_update {
+        let source_hint = source_device
+            .as_ref()
+            .map(|name| format!("{name}에서 중단된 세션이에요. 재개하면 같은 기기에서 실행합니다."));
+        let line = if let Some(hint) = &source_hint {
+            hint
+        } else if after_update {
             "실행 관리자를 새 버전으로 다시 시작하면서 멈춘 세션이에요. 화면과 기록은 그대로이고, 어떤 명령도 자동으로 실행하지 않았습니다."
         } else {
-            ended_line(ended)
+            ended_line(why_ended(boot_time(), last_alive))
         };
         dialog_title(ui, "이어갈 세션을 골라 주세요", Some(line));
         egui::Frame::new().fill(c::PANEL_2).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
@@ -622,7 +661,7 @@ pub fn show_resume_modal(app: &mut App, ctx: &egui::Context) -> bool {
                                 ui.set_width(width);
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 theme::truncated(ui, &s.session.title, medium(13.0), fg);
-                                theme::truncated(ui, w, font(12.0), c::TEXT_3);
+                                theme::truncated(ui, w, font(12.0), c::TEXT_3).on_hover_text(w);
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.label(RichText::new(h).font(font(12.0)).color(color));
@@ -675,39 +714,52 @@ pub fn show_resume_modal(app: &mut App, ctx: &egui::Context) -> bool {
     }
     match act {
         Some(resume) => {
-            app.ui.resume_seen.extend(items.iter().map(|s| s.session.id));
+            if target.is_none() {
+                app.ui.resume_seen.extend(items.iter().map(|s| s.session.id));
+            }
             let (cols, rows) = app.shell.center.terminal_grid();
             for (s, _) in &lines {
+                if s.surviving_run.is_some() {
+                    continue;
+                }
                 let id = s.session.id;
                 if resume && pick.contains(&id) {
                     let restart = Restart { id, resume: comeback(s, st) == Comeback::SameConversation, cols, rows };
                     let title = s.session.title.clone();
-                    app.hub.call::<SessionsRestart>(HostKey::Local, restart, move |app, res| {
-                        if let Err(e) = res {
-                            app.toast_error(&format!(
-                                "{} 재개하지 못했어요: {}",
-                                runwick_core::josa::eul_reul(&title),
-                                e.message
-                            ));
-                        }
-                    });
+                    let expected = ExpectedRun::ended(s);
+                    app.hub.call::<SessionsRestartObserved>(
+                        host,
+                        RestartObserved { restart, expected },
+                        move |app, res| {
+                            if let Some(error) = crate::shell::actions::restart_error(res) {
+                                app.toast_error(&format!(
+                                    "{} 재개하지 못했어요: {error}",
+                                    runwick_core::josa::eul_reul(&title),
+                                ));
+                            }
+                        },
+                    );
                 } else {
                     app.hub.send::<SessionsUpdate>(
-                        HostKey::Local,
+                        host,
                         SessionUpdate { id, clear_interrupted: true, ..Default::default() },
                     );
                 }
             }
             app.feat.lifecycle.resume_pick = None;
-            app.feat.lifecycle.restarted.clear();
+            if target.is_none() {
+                app.feat.lifecycle.restarted.clear();
+            }
             false
         }
         None if close => {
             // Closing without a choice changes nothing for the sessions, and the dialog does not
             // come back by itself for them: 전체 활동 keeps listing them with 재개 선택.
             app.feat.lifecycle.resume_pick = None;
-            app.feat.lifecycle.restarted.clear();
-            app.ui.resume_seen.extend(items.iter().map(|s| s.session.id));
+            if target.is_none() {
+                app.feat.lifecycle.restarted.clear();
+                app.ui.resume_seen.extend(items.iter().map(|s| s.session.id));
+            }
             false
         }
         None => true,
@@ -743,7 +795,7 @@ mod tests {
             interrupted: true,
             origin_device: None,
         };
-        SessionInfo { session, live: None, has_messages: false }
+        SessionInfo { session, live: None, has_messages: false, surviving_run: None }
     }
 
     fn status(s: &SessionInfo, messages: u64) -> CaptureStatus {
@@ -799,5 +851,8 @@ mod tests {
         assert_eq!(how(&never, Some(&st)).0, "저장된 대화가 없어 새로 시작해요");
         assert_eq!(after_stop(&talked, Some(&st)), "나중에 재개 가능");
         assert_eq!(after_stop(&never, Some(&st)), "새로 시작만 가능");
+        let mut surviving = talked;
+        surviving.surviving_run = Some(runwick_core::api::sessions::SurvivingRun { name: "cli".into(), pid: 42 });
+        assert!(!how(&surviving, Some(&st)).2);
     }
 }

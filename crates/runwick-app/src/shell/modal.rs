@@ -9,7 +9,7 @@ use crate::state::{RenameTarget, TabId, WsKey};
 use crate::theme::{self, Tone, c, font, medium, semibold, size, ty};
 use egui::{Align2, CornerRadius, Pos2, Rect, RichText, Sense, Vec2};
 use runwick_core::api::projects::{ProjectUpdate, ProjectsUpdate, WorkspaceUpdate, WorkspacesUpdate};
-use runwick_core::api::sessions::{SessionId, SessionUpdate, SessionsUpdate, Tool};
+use runwick_core::api::sessions::{AfterStop, RunIdentity, SessionId, SessionUpdate, SessionsUpdate, Tool};
 
 #[derive(Default)]
 pub struct State {
@@ -17,6 +17,7 @@ pub struct State {
     pub stop: Option<StopAsk>,
     /// A shell tab closed while a command runs in it: keep it running or stop it.
     pub close_shell: Option<CloseShellAsk>,
+    pub checking_shell: std::collections::HashSet<(WsKey, TabId)>,
     pub last_tool: Option<Tool>,
     new_title: String,
     new_tool: Option<Tool>,
@@ -29,21 +30,41 @@ pub struct StopAsk {
     pub host: HostKey,
     pub session: SessionId,
     /// Workers chosen to stop together with the target.
-    pub with_workers: Vec<(SessionId, bool)>,
+    pub with_workers: Vec<(SessionId, Option<RunIdentity>, bool)>,
+    run: Option<RunIdentity>,
     initialized: bool,
     archive_after: bool,
 }
 
+#[derive(Clone, Copy)]
 pub struct CloseShellAsk {
+    pub run: Option<RunIdentity>,
     pub ws: WsKey,
     pub tab: TabId,
     pub host: HostKey,
     pub session: SessionId,
 }
 
+impl CloseShellAsk {
+    fn stop_target(self, current: Option<RunIdentity>) -> Option<RunIdentity> {
+        self.run.filter(|run| Some(*run) == current)
+    }
+}
+
 impl State {
+    pub fn confirmation_open(&self) -> bool {
+        self.stop.is_some() || self.close_shell.is_some()
+    }
+
     pub fn ask_stop(&mut self, host: HostKey, session: SessionId) {
-        self.stop = Some(StopAsk { host, session, with_workers: Vec::new(), initialized: false, archive_after: false });
+        self.stop = Some(StopAsk {
+            host,
+            session,
+            run: None,
+            with_workers: Vec::new(),
+            initialized: false,
+            archive_after: false,
+        });
     }
 
     pub fn ask_stop_and_archive(&mut self, host: HostKey, session: SessionId) {
@@ -434,7 +455,7 @@ fn apply_rename(app: &mut App, target: &RenameTarget, name: String) {
 /// "실행 종료" confirmation: shows the target and its running workers before stopping.
 fn stop_confirm(app: &mut App, ctx: &egui::Context) {
     let Some(ask) = app.shell.modal.stop.as_ref() else { return };
-    let (host, session, archive_after) = (ask.host, ask.session, ask.archive_after);
+    let (host, session, archive_after, initialized) = (ask.host, ask.session, ask.archive_after, ask.initialized);
     let list = data::all_sessions(app, host).data;
     let Some(info) = list.as_ref().and_then(|l| l.iter().find(|s| s.session.id == session)).cloned() else {
         if list.is_some() {
@@ -459,11 +480,17 @@ fn stop_confirm(app: &mut App, ctx: &egui::Context) {
             _ => String::new(),
         }
     };
+    let target_run = data::live_of(app, host, &info).and_then(|l| l.run);
+    let worker_runs =
+        || workers.iter().map(|w| (w.session.id, data::live_of(app, host, w).and_then(|l| l.run), true)).collect();
+    let first_workers = (!initialized).then(worker_runs);
     let ask = app.shell.modal.stop.as_mut().expect("checked above");
     if !ask.initialized {
-        ask.with_workers = workers.iter().map(|w| (w.session.id, true)).collect();
+        ask.run = target_run;
+        ask.with_workers = first_workers.unwrap_or_default();
         ask.initialized = true;
     }
+    let run = ask.run;
     let mut choices = ask.with_workers.clone();
     let mut confirm = false;
     let mut cancel = false;
@@ -508,7 +535,7 @@ fn stop_confirm(app: &mut App, ctx: &egui::Context) {
                     .font(medium(12.5))
                     .color(c::TEXT),
             );
-            for (id, on) in choices.iter_mut() {
+            for (id, _, on) in choices.iter_mut() {
                 let Some(wk) = workers.iter().find(|w| w.session.id == *id) else { continue };
                 let name =
                     wk.session.role.clone().filter(|r| !r.is_empty()).unwrap_or_else(|| wk.session.title.clone());
@@ -537,13 +564,13 @@ fn stop_confirm(app: &mut App, ctx: &egui::Context) {
     }
     if confirm {
         if archive_after {
-            stop_and_archive(app, host, session);
+            stop_and_archive(app, host, session, run);
         } else {
-            actions::stop_session(app, host, session);
+            actions::stop_observed(app, host, session, run, AfterStop::Keep, actions::report_stop);
         }
-        for (id, on) in choices {
+        for (id, expected, on) in choices {
             if on {
-                actions::stop_session(app, host, id);
+                actions::stop_observed(app, host, id, expected, AfterStop::Keep, actions::report_stop);
             }
         }
         app.shell.modal.stop = None;
@@ -555,8 +582,9 @@ fn stop_confirm(app: &mut App, ctx: &egui::Context) {
 /// Closing the tab of a shell that runs a command: 탭만 닫기 keeps the command running (the
 /// sidebar reopens it), 실행 종료 stops the shell with it.
 fn close_shell_confirm(app: &mut App, ctx: &egui::Context) {
-    let Some(ask) = app.shell.modal.close_shell.as_ref() else { return };
+    let Some(ask) = app.shell.modal.close_shell else { return };
     let (ws, tab, host, session) = (ask.ws, ask.tab, ask.host, ask.session);
+    let expected = ask.stop_target(actions::observed_run(app, host, session));
     let title = data::all_sessions(app, host)
         .data
         .and_then(|l| l.iter().find(|s| s.session.id == session).map(|s| s.session.title.clone()));
@@ -564,18 +592,28 @@ fn close_shell_confirm(app: &mut App, ctx: &egui::Context) {
     let ((), close) = dialog(ctx, "close-shell", 440.0, |ui| {
         dialog_title(
             ui,
-            "셸에서 명령이 실행 중이에요",
-            Some("탭만 닫으면 명령은 계속 돌고, 사이드바에서 다시 열 수 있어요. 실행을 종료하면 셸과 실행 중인 명령을 함께 멈춰요."),
+            "셸 탭을 닫을까요?",
+            Some(
+                "탭만 닫으면 명령은 계속 돌고, 사이드바에서 다시 열 수 있어요. 실행을 종료하면 셸과 실행 중인 명령을 함께 멈춰요.",
+            ),
         );
         if let Some(t) = &title {
             ui.label(RichText::new(t).font(medium(ty::BODY)).color(c::TEXT_STRONG));
         }
+        if expected.is_none() && ask.run.is_some() {
+            ui.label("실행이 바뀌었어요. 종료하려면 취소하고 현재 실행을 다시 선택해 주세요.");
+        }
         ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let stop = theme::danger_button(ui, "실행 종료");
+            let stop = ui
+                .add_enabled_ui(expected.is_some(), |ui| theme::danger_button(ui, "실행 종료"))
+                .inner
+                .on_disabled_hover_text("실행을 식별하려면 실행 관리자를 업데이트해 주세요");
             crate::terminal::verify::target("close-shell:실행 종료", stop.rect);
-            if stop.clicked() {
-                choice = Some(actions::CloseRun::Stop);
+            if stop.clicked()
+                && let Some(run) = expected
+            {
+                choice = Some(actions::CloseRun::Stop(run));
             }
             let keep = theme::secondary_button(ui, "탭만 닫기");
             crate::terminal::verify::target("close-shell:탭만 닫기", keep.rect);
@@ -587,36 +625,49 @@ fn close_shell_confirm(app: &mut App, ctx: &egui::Context) {
             }
         });
     });
-    match choice {
-        Some(run @ (actions::CloseRun::Stop | actions::CloseRun::Keep)) => {
-            app.shell.modal.close_shell = None;
+    if choice.is_some() || close {
+        app.shell.modal.close_shell = None;
+        if let Some(run @ (actions::CloseRun::Stop(_) | actions::CloseRun::Keep)) = choice {
             actions::close_tab_as(app, ws, tab, Some(run));
         }
-        Some(actions::CloseRun::Ask) => app.shell.modal.close_shell = None,
-        None if close => app.shell.modal.close_shell = None,
-        None => {}
     }
 }
 
-fn stop_and_archive(app: &mut App, host: HostKey, session: SessionId) {
-    use runwick_core::api::sessions::{SessionsStop, Stop};
-    app.hub.call::<SessionsStop>(host, Stop { id: session, force: false }, move |app, result| {
-        match result {
-            Ok(()) => {
-                // The stop response follows process cleanup; update rejects survivors or a new run.
-                app.hub.send::<SessionsUpdate>(
-                    host,
-                    SessionUpdate { id: session, archived: Some(true), ..Default::default() },
-                );
-            }
-            Err(e) => app.toast_error(&format!("실행을 종료하지 못해 보관하지 않았어요: {}", e.message)),
-        }
-    });
+fn stop_and_archive(app: &mut App, host: HostKey, session: SessionId, expected: Option<RunIdentity>) {
+    actions::stop_observed(app, host, session, expected, AfterStop::Archive, actions::report_stop);
 }
 
 #[cfg(test)]
 mod tests {
     use super::chooser_requests;
+    use super::*;
+
+    #[test]
+    fn an_open_shell_close_dialog_cannot_confirm_a_replacement_run() {
+        use crate::state::TabKind;
+        use runwick_core::api::sessions::{SessionQuery, SessionsList};
+        let mut app = App::offline(&egui::Context::default());
+        let mut info = crate::views::assistant::tests::conversation(Tool::Shell, 0, None);
+        let host = HostKey::Local;
+        let ws = WsKey { host, id: info.session.workspace_id };
+        let id = info.session.id;
+        let tab = app.ui.open_tab(ws, TabKind::Terminal { host, session: id });
+        let before = RunIdentity { instance: uuid::Uuid::new_v4(), seq: 1 };
+        let after = RunIdentity { seq: 2, ..before };
+        let list = SessionQuery { include_hidden: true, ..Default::default() };
+        info.live = Some(serde_json::from_value(serde_json::json!({
+            "id": id, "run": before, "phase":"running", "pid":1, "foreground_job":true,
+            "busy":false, "attention":null, "last_output_at":null, "cols":80, "rows":24, "input_owner":null, "unread":false
+        })).unwrap());
+        app.hub.seed::<SessionsList>(host, &list, vec![info.clone()]);
+        actions::close_tab(&mut app, ws, tab);
+        let dialog = app.shell.modal.close_shell.unwrap();
+        assert_eq!(dialog.stop_target(actions::observed_run(&mut app, host, id)), Some(before));
+        info.live.as_mut().unwrap().run = Some(after);
+        app.hub.seed::<SessionsList>(host, &list, vec![info]);
+        assert_eq!(dialog.stop_target(actions::observed_run(&mut app, host, id)), None);
+        assert!(app.ui.find_tab(tab).is_some());
+    }
 
     #[test]
     fn session_chooser_keeps_composition_enter_and_escape_without_starting_or_closing() {

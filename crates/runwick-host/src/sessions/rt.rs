@@ -1,7 +1,8 @@
 //! In-memory runtime state of one session on this host.
 
 use super::run::Run;
-use super::term::{ContentScanner, HostTerm, Size};
+use super::screens::Screen;
+use super::term::{ContentScanner, Size};
 use crate::host::{Bus, Client, ClientId};
 use runwick_core::Ts;
 use runwick_core::api::sessions::{Attention, AttentionKind, Phase, SessionId, SessionLive, StartErrorKind, Tool};
@@ -19,13 +20,13 @@ pub struct Rt {
 
 impl Rt {
     pub fn new(id: SessionId, tool: Tool, size: Size) -> Self {
-        Self { id, tool, st: Mutex::new(RtState::new(size)) }
+        Self { id, tool, st: Mutex::new(RtState::new(id, size)) }
     }
 
     /// Whether a question for the person is on the screen right now. `RtState::attention` says the
     /// same a moment later.
     pub fn asks(&self, st: &RtState) -> bool {
-        super::attention::detect(self.tool, &st.term.screen_lines(), st.term.cursor_row()).is_some()
+        super::attention::detect(self.tool, &st.screen.model().screen_lines(), st.screen.model().cursor_row()).is_some()
     }
 
     /// The state lock. Held briefly; the PTY reader takes it for every chunk of output.
@@ -37,20 +38,30 @@ impl Rt {
 pub struct Attachment {
     pub client: Arc<Client>,
     pub interactive: bool,
+    /// The run this attachment can write to. A legacy connection stays bound to its first run.
+    pub input_run: Option<runwick_core::api::sessions::RunIdentity>,
+    pub observed: bool,
     /// The client shows this session to the person right now.
     pub viewing: bool,
 }
 
 pub struct RtState {
-    pub term: HostTerm,
+    pub(super) screen: Screen,
+    /// Last run whose PTY reader has reached EOF, including any trailing output after exit.
+    pub drained_run: u64,
     pub scanner: ContentScanner,
     pub run: Option<Run>,
     /// Increments per run; output and exit of an older run are ignored.
     pub run_seq: u64,
+    pub last_run: Option<runwick_core::api::sessions::RunIdentity>,
     pub phase: Phase,
     pub ever_ran: bool,
     pub exit_code: Option<i32>,
     pub error: Option<(StartErrorKind, String)>,
+    pub resume_requested: bool,
+    pub end_record_error: Option<String>,
+    /// Holds the restored screen and the launch until the durable start is settled.
+    pub launch_pending: bool,
     pub attached: Vec<Attachment>,
     pub owner: Option<ClientId>,
     pub unread: bool,
@@ -60,6 +71,7 @@ pub struct RtState {
     pub input_prompt: bool,
     /// Processes still alive after the run was stopped (see `stop`).
     pub leftovers: Vec<String>,
+    pub(super) leftover_processes: Vec<super::pty::Proc>,
     /// Bell rung while nobody was viewing.
     pub bell_at: Option<Ts>,
     /// Printable output (not just cursor or mode traffic).
@@ -81,29 +93,31 @@ pub struct RtState {
     pub last_touch: Option<Instant>,
     pub emitted: Option<SessionLive>,
     pub last_emit: Option<Instant>,
-    /// Counts output chunks; compared with `saved_seq` to know whether the screen file is old.
-    pub content_seq: u64,
-    pub saved_seq: u64,
-    pub last_save: Option<Instant>,
 }
 
 impl RtState {
-    fn new(size: Size) -> Self {
+    fn new(id: SessionId, size: Size) -> Self {
         Self {
-            term: HostTerm::new(size),
+            screen: Screen::new(id, size),
+            drained_run: 0,
             scanner: ContentScanner::default(),
             run: None,
             run_seq: 0,
+            last_run: None,
             phase: Phase::NotRunning,
             ever_ran: false,
             exit_code: None,
             error: None,
+            resume_requested: false,
+            end_record_error: None,
+            launch_pending: false,
             attached: Vec::new(),
             owner: None,
             unread: false,
             attention: None,
             input_prompt: false,
             leftovers: Vec::new(),
+            leftover_processes: Vec::new(),
             bell_at: None,
             last_output: None,
             last_output_at: None,
@@ -117,9 +131,12 @@ impl RtState {
             last_touch: None,
             emitted: None,
             last_emit: None,
-            content_seq: 0,
-            saved_seq: 0,
-            last_save: None,
+        }
+    }
+
+    pub(super) fn release_screen(&mut self) {
+        if !self.launch_pending && self.run.is_none() && self.attached.is_empty() && self.drained_run == self.run_seq {
+            self.screen.release_if_recoverable(self.run_seq == 0);
         }
     }
 
@@ -129,7 +146,9 @@ impl RtState {
 
     /// Keep startup output quiet until input has actually reached a running session.
     pub fn send_input(&mut self, data: Vec<u8>) -> bool {
-        if data.is_empty() || self.run.as_ref().is_none_or(|run| run.input.send(data).is_err()) {
+        if data.is_empty()
+            || self.run.as_ref().is_none_or(|run| run.input.send(super::draft::Input::Bytes(data)).is_err())
+        {
             return false;
         }
         self.has_input = true;
@@ -138,7 +157,7 @@ impl RtState {
 
     /// The program tells a paste from typed keys, so that all of it arrives as one input.
     pub fn brackets_pastes(&self) -> bool {
-        self.term.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE)
+        self.screen.model().mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE)
     }
 
     pub fn attachment(&self, client: ClientId) -> Option<&Attachment> {
@@ -167,14 +186,25 @@ impl RtState {
         self.ever_ran || self.error.is_some()
     }
 
+    /// Includes the waiter's final screen and record writes after it released the PTY.
+    pub fn run_active(&self) -> bool {
+        self.run.is_some()
+            || self.launch_pending
+            || self.end_record_error.is_some()
+            || matches!(self.phase, Phase::Starting | Phase::Running)
+    }
+
     pub fn live(&self, id: SessionId, bus: &Bus, now: Instant) -> SessionLive {
-        let size = self.term.size();
+        let size = self.screen.size();
         let attention = self.attention.clone().or_else(|| {
             self.bell_at
                 .map(|since| Attention { kind: AttentionKind::Notify, text: "알림이 울렸어요".into(), since })
         });
         SessionLive {
             id,
+            last_run: self.last_run,
+            exit_record_pending: self.end_record_error.is_some(),
+            run: self.run.as_ref().map(|r| r.identity),
             phase: self.phase,
             busy: self.busy(now),
             attention,
@@ -184,8 +214,9 @@ impl RtState {
             pid: self.run.as_ref().map(|r| r.pid),
             input_owner: self.owner.map(|o| bus.get(o).map(|c| c.label()).unwrap_or_else(|| format!("client-{o}"))),
             unread: self.unread,
-            error: self.error.as_ref().map(|e| e.1.clone()),
+            error: self.end_record_error.clone().or_else(|| self.error.as_ref().map(|e| e.1.clone())),
             error_kind: self.error.as_ref().map(|e| e.0),
+            retry_resume: self.error.as_ref().map(|_| self.resume_requested),
             input_owner_client: self.owner,
             // A job the shell started holds the terminal (it may print nothing for a long time).
             foreground_job: self

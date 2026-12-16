@@ -176,6 +176,8 @@ pub struct LastWork {
     pub workspace_exists: bool,
     /// The run is alive now ("살아 있는 실행 열기").
     pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surviving_run: Option<super::sessions::SurvivingRun>,
     pub last_at: Ts,
 }
 

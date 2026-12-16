@@ -367,7 +367,7 @@ fn session_menu(
             if widgets::menu_item_danger(ui, icons::ARCHIVE, "실행 종료 후 보관").clicked() {
                 acts.push(Act::StopAndArchive(ws.host, s.session.id));
             }
-        } else {
+        } else if s.surviving_run.is_none() {
             match s.continuation(live) {
                 Some(Continuation::Handoff) => {
                     if widgets::menu_item(ui, icons::ARROW_RIGHT, actions::HANDOFF_LABEL)

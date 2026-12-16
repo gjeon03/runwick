@@ -236,3 +236,141 @@ fn a_window_of_another_build_is_told_why_and_may_restart_the_host() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+// Keep title changes coming until the window shows its first complete list. Then let
+// the coalesced refresh catch up with the final rename. The socket carries real RPCs
+// and the host's actual changed notifications.
+fn browse_while_titles_change(hub: &mut runwick_app::client::Hub) {
+    use runwick_app::client::HostKey;
+    use runwick_core::api::sessions::{SessionQuery, SessionUpdate, SessionsUpdate};
+    let key = HostKey::Local;
+    let query = SessionQuery { include_hidden: true, ..Default::default() };
+    let id = uuid::Uuid::from_u128(1);
+    let start = Instant::now();
+    let mut rename_at = start;
+    let mut writes = 0;
+    let mut observed = 0;
+    let mut last_write = None;
+    loop {
+        let (events, _) = hub.pump();
+        observed += events
+            .iter()
+            .filter(|(_, topic, data)| {
+                topic == runwick_core::rpc::EVENT_CHANGED
+                    && data["topics"].as_array().is_some_and(|v| v.iter().any(|t| t == "sessions"))
+            })
+            .count();
+        let result = hub.session_list(key, &query);
+        assert!(result.error.is_none(), "{:?}", result.error);
+        if let Some(rows) = result.data {
+            assert_eq!(rows.len(), 32_000);
+            let row = &rows[0].session;
+            assert_eq!(row.id, id);
+            if last_write.is_none() {
+                assert!(observed > 0, "no title change reached the window during initial loading");
+                println!(
+                    "32k first visible in {:?} after {writes} title updates ({observed} notifications)",
+                    start.elapsed()
+                );
+                last_write = Some(10.max(writes + 1));
+            }
+            if last_write == Some(writes) && !result.loading && row.title == format!("새 제목 {writes}") {
+                println!("window caught up through {writes} renames at {:?}", start.elapsed());
+                break;
+            }
+        }
+        if (result.loading || last_write.is_some())
+            && Instant::now() >= rename_at
+            && last_write.is_none_or(|end| writes < end)
+        {
+            writes += 1;
+            hub.call::<SessionsUpdate>(
+                key,
+                SessionUpdate { id, title: Some(format!("새 제목 {writes}")), ..Default::default() },
+                |_, _| {},
+            );
+            rename_at = Instant::now() + Duration::from_millis(400);
+        }
+        assert!(start.elapsed() < Duration::from_secs(45), "the list never settled after {writes} title changes");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+// A separate process binds the window's LocalTransport and token to this synthetic home.
+#[test]
+#[ignore]
+fn helper_large_session_window() {
+    use runwick_app::client::{HostKey, Hub};
+    use runwick_core::api::sessions::SessionQuery;
+    let Ok(workspace) = std::env::var("RW_WINDOW_WORKSPACE") else { return };
+    let ws: uuid::Uuid = workspace.parse().unwrap();
+    let mut hub = Hub::new(Default::default(), EXE.into());
+    for (workspace_id, include_archived) in [(None, false), (Some(ws), false), (Some(ws), true)] {
+        let q = SessionQuery { workspace_id, include_hidden: true, include_archived, ..Default::default() };
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let began = Instant::now();
+        let rows = loop {
+            hub.pump();
+            let result = hub.session_list(HostKey::Local, &q);
+            assert!(result.error.is_none(), "{:?}", result.error);
+            if let Some(list) = result.data {
+                break list;
+            }
+            assert!(Instant::now() < deadline, "paged list did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let elapsed = began.elapsed();
+        assert_eq!(rows.len(), if include_archived { 32_001 } else { 32_000 });
+        if workspace_id.is_none() {
+            let legacy_bytes = serde_json::to_vec(rows.as_ref()).unwrap().len();
+            assert!(legacy_bytes > runwick_core::wire::MAX_FRAME);
+            println!("legacy result body {legacy_bytes} bytes exceeds the 16 MiB wire limit");
+        }
+        // All records have the same timestamp; ties at every page boundary must retain UUID order.
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row.session.id.as_u128(), (i + 1) as u128);
+            assert_eq!(row.session.archived, i == 32_000);
+            assert_eq!(row.session.workspace_id, ws);
+        }
+        println!(
+            "workspace={} archive={} rows={} elapsed={:?}",
+            workspace_id.is_some(),
+            include_archived,
+            rows.len(),
+            elapsed
+        );
+    }
+    hub.disconnect(HostKey::Local);
+    let mut fresh_window = Hub::new(Default::default(), EXE.into());
+    browse_while_titles_change(&mut fresh_window);
+    fresh_window.disconnect(HostKey::Local);
+}
+
+#[test]
+fn window_lists_all_32k_sessions_in_one_workspace_and_its_archive() {
+    use runwick_host::{projects, store::Store};
+    let home = PathBuf::from(format!("/tmp/rwb-{}-large-list/home", std::process::id()));
+    let store = Store::open(&home.join("runwick.db")).unwrap();
+    let ws = projects::open_folder(&store, home.to_str().unwrap()).unwrap().workspace;
+    store
+        .with(|c| {
+            c.execute(
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<32001)
+             INSERT INTO sessions(id,project_id,workspace_id,title,tool,cwd,created_at,hidden,archived)
+             SELECT unhex(printf('%032x',i)),?1,?2,'창 목록 시험','shell','/synthetic/workspace',
+                    '2026-12-01T00:00:00Z',i%2,i=32001 FROM n",
+                (ws.project_id, ws.id),
+            )
+        })
+        .unwrap();
+    drop(store);
+    let (_host, home) = start_host("large-list", &[("RUNWICK_TEST_WINDOW_CLIENTS", "1")]);
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "helper_large_session_window", "--nocapture"])
+        .env("RUNWICK_HOME", &home)
+        .env("RUNWICK_SOCKET", home.parent().unwrap().join("h.sock"))
+        .env("RW_WINDOW_WORKSPACE", ws.id.to_string())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}

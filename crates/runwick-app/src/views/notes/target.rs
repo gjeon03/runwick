@@ -1,7 +1,7 @@
 use crate::App;
 use crate::client::HostKey;
 use crate::state::{TabId, TabKind, WsKey};
-use runwick_core::api::sessions::{Phase, SessionId};
+use runwick_core::api::sessions::{Phase, RunIdentity, SessionId};
 use std::time::{Duration, Instant};
 
 #[derive(Clone)]
@@ -10,6 +10,7 @@ pub(super) struct Target {
     tab: TabId,
     host: HostKey,
     session: SessionId,
+    run: RunIdentity,
     pub label: String,
 }
 
@@ -65,7 +66,7 @@ pub(super) fn resolve(app: &mut App, text: &str) -> Option<Target> {
         let sessions = crate::shell::data::all_sessions(app, *host).data;
         let info = sessions.as_ref().and_then(|ss| ss.iter().find(|s| s.session.id == *session));
         let live = crate::terminal::live(app, *host, *session).or_else(|| info.and_then(|s| s.live.clone()));
-        tools.insert(*tab, info.map(|s| s.session.tool.label()).unwrap_or("CLI"));
+        tools.insert(*tab, (info.map(|s| s.session.tool.label()).unwrap_or("CLI"), live.as_ref().and_then(|l| l.run)));
         candidates.push(Candidate {
             tab: *tab,
             running: live.as_ref().is_some_and(|l| l.phase == Phase::Running),
@@ -81,7 +82,8 @@ pub(super) fn resolve(app: &mut App, text: &str) -> Option<Target> {
         .position(|(_, id)| *id == tab)
         .map(|i| format!("{}번 칸", i + 1))
         .unwrap_or_else(|| "최근 CLI 탭".into());
-    Some(Target { ws, tab, host, session, label: format!("{} · {location}에 붙여 넣기", tools[&tab]) })
+    let (tool, run) = tools[&tab];
+    Some(Target { ws, tab, host, session, run: run?, label: format!("{tool} · {location}에 붙여 넣기") })
 }
 
 fn focus(app: &mut App, ctx: &egui::Context, target: &Target) {
@@ -96,8 +98,8 @@ fn focus(app: &mut App, ctx: &egui::Context, target: &Target) {
 }
 
 pub(super) fn send(app: &mut App, ctx: &egui::Context, target: Target, text: &str) {
-    if crate::terminal::can_paste_note(app, target.host, target.session, text) {
-        if crate::terminal::paste_note(app, target.host, target.session, text) {
+    if crate::terminal::can_paste_note(app, target.host, target.session, target.run, text) {
+        if crate::terminal::paste_note(app, target.host, target.session, target.run, text) {
             focus(app, ctx, &target);
         } else {
             app.toast_error("CLI에 붙여 넣지 못했어요. 노트 내용은 그대로 있어요");
@@ -113,8 +115,10 @@ pub(super) fn finish_pending(app: &mut App, ctx: &egui::Context) {
     let t = &pending.target;
     if app.ui.selected_ws != Some(t.ws) || app.ui.focused_tab().is_none_or(|tab| tab.id != t.tab) {
         app.toast_info("CLI 붙여넣기를 취소했어요. 노트 내용은 그대로 있어요");
-    } else if crate::terminal::can_paste_note(app, t.host, t.session, &pending.text) {
-        if crate::terminal::paste_note(app, t.host, t.session, &pending.text) {
+    } else if crate::terminal::live(app, t.host, t.session).is_some_and(|l| l.run != Some(t.run)) {
+        app.toast_info("CLI 실행이 바뀌어 붙여넣기를 취소했어요. 노트 내용은 그대로 있어요");
+    } else if crate::terminal::can_paste_note(app, t.host, t.session, t.run, &pending.text) {
+        if crate::terminal::paste_note(app, t.host, t.session, t.run, &pending.text) {
             focus(app, ctx, t);
         } else {
             app.toast_error("CLI에 붙여 넣지 못했어요. 노트 내용은 그대로 있어요");

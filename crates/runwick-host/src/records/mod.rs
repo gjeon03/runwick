@@ -143,6 +143,28 @@ pub(crate) fn run_ended(host: &Host, id: SessionId) {
     host.records.get_or_init(|| Arc::new(Collector::new(locate::Roots::from_login_env()))).ended(id);
 }
 
+pub(crate) async fn finish_pending(host: &Arc<Host>) -> Result<(), RpcError> {
+    if let Some(collector) = host.records.get() {
+        for id in collector.pending_ends() {
+            finish_conversation(host, id).await?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn finish_conversation(host: &Arc<Host>, id: SessionId) -> Result<(), RpcError> {
+    let collector = collector(host).await;
+    let host = host.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut out = capture::Outcome::default();
+        let result = collector.finish_conversation(&host.store, id, &mut out);
+        capture::announce(&host, out);
+        result.map_err(|e| RpcError::internal(format!("이전 대화 기록을 저장하지 못했어요. 다시 시도해 주세요. {e:#}")))
+    })
+    .await
+    .map_err(RpcError::internal)?
+}
+
 /// Start background collection (called once after the host starts).
 pub fn boot(host: &Arc<Host>) {
     repair::schedule(host);

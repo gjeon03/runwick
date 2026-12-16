@@ -9,7 +9,10 @@ use runwick_core::api::env::{EnvList, EnvRemove, EnvSet, SetVar, VarKey};
 use runwick_core::api::files::{FilesWrite, WriteFile};
 use runwick_core::api::host::{Hello, HostHello, KvGet, KvKey, KvPut, KvSet};
 use runwick_core::api::prefs::{PrefsSetEditor, SetEditor};
-use runwick_core::api::sessions::{SessionQuery, SessionsList, SessionsStart, StartSession, Tool};
+use runwick_core::api::sessions::{
+    CloseIdleShell, RunIdentity, SendDraft, SessionQuery, SessionsCloseIdleShell, SessionsList, SessionsListPage,
+    SessionsSendDraft, SessionsStart, StartSession, Tool,
+};
 use runwick_core::api::sync::{PreviewId, SyncConnect, SyncDisconnect};
 use runwick_core::rpc::{Message, Method, ResBody, RpcError, codes};
 use runwick_core::wire::{Decoder, Frame};
@@ -131,7 +134,16 @@ fn assert_refused(c: &mut Client) {
     assert!(denied(c.call::<KvGet>(KvKey { key: "files.editor".into() })));
     assert!(denied(c.call::<KvPut>(KvSet { key: "files.editor".into(), value: "x".into() })));
     assert!(denied(c.call::<SessionsList>(SessionQuery::default())));
+    assert!(denied(c.call::<SessionsListPage>(Default::default())));
     assert!(denied(c.call::<SessionsStart>(start_params())));
+    let id = uuid::Uuid::nil();
+    assert!(denied(c.call::<SessionsCloseIdleShell>(CloseIdleShell { id, run: RunIdentity { instance: id, seq: 1 } })));
+    assert!(denied(c.call::<SessionsSendDraft>(SendDraft {
+        id,
+        run: RunIdentity { instance: id, seq: 1 },
+        attempt: id,
+        text: "hello".into(),
+    })));
     assert!(denied(c.call::<FilesWrite>(write_params())));
     // The agent CLI's collaboration methods still answer.
     c.call::<CollabList>(RequestQuery::default()).unwrap();

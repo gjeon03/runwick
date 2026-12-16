@@ -7,8 +7,14 @@
 //!   to a closure that runs on the UI thread with `&mut App`.
 //! - Terminal output for a session goes straight to a registered sink on the reader thread.
 
+mod session_list;
+
 use crate::App;
+use runwick_core::api::devices::DeviceId;
 use runwick_core::api::host::{Hello, HostHello, HostInfo};
+use runwick_core::api::sessions::{
+    DraftDelivery, SendDraft, SessionInfo, SessionQuery, SessionsList, SessionsSendDraft,
+};
 use runwick_core::rpc::{EVENT_CHANGED, Message, Method, ResBody, RpcError, codes};
 use runwick_core::wire::{Decoder, Frame};
 use serde::{Deserialize, Serialize};
@@ -17,7 +23,7 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -33,6 +39,7 @@ pub enum HostKey {
 pub type UiTask = Box<dyn FnOnce(&mut App) + Send>;
 pub type OutputSink = Box<dyn FnMut(&[u8]) + Send>;
 type AnyArc = Arc<dyn Any + Send + Sync>;
+type QueryDone = Box<dyn FnOnce(Result<AnyArc, RpcError>) + Send>;
 type Pending = Box<dyn FnOnce(Result<Value, RpcError>) + Send>;
 
 #[derive(Debug, Clone)]
@@ -54,9 +61,21 @@ impl ConnState {
     }
 }
 
+/// One encoded frame on this connection. Remote transports queue it in order for their
+/// blocking pipe writer. A draft that is still queued when its deadline passes is discarded.
+pub trait FrameWriter: Send {
+    fn frame(&mut self, bytes: Vec<u8>, deadline: Option<Instant>) -> std::io::Result<()>;
+}
+
+impl FrameWriter for std::os::unix::net::UnixStream {
+    fn frame(&mut self, bytes: Vec<u8>, _: Option<Instant>) -> std::io::Result<()> {
+        self.write_all(&bytes)
+    }
+}
+
 /// How to reach a host. Returns a reader and a writer for the framed protocol.
 pub trait Transport: Send + Sync + 'static {
-    fn open(&self) -> std::io::Result<(Box<dyn Read + Send>, Box<dyn Write + Send>)>;
+    fn open(&self) -> std::io::Result<(Box<dyn Read + Send>, Box<dyn FrameWriter>)>;
     /// Delay before reconnecting after a failure.
     fn retry_delay(&self, attempt: u32) -> Duration {
         Duration::from_millis((300 * 2u64.saturating_pow(attempt.min(4))).min(5000))
@@ -71,7 +90,7 @@ pub struct LocalTransport {
 }
 
 impl Transport for LocalTransport {
-    fn open(&self) -> std::io::Result<(Box<dyn Read + Send>, Box<dyn Write + Send>)> {
+    fn open(&self) -> std::io::Result<(Box<dyn Read + Send>, Box<dyn FrameWriter>)> {
         let s = runwick_core::launch::connect_or_spawn(&self.exe)?;
         let w = s.try_clone()?;
         Ok((Box::new(s), Box::new(w)))
@@ -82,7 +101,7 @@ impl Transport for LocalTransport {
 }
 
 struct Inbox {
-    results: Vec<(QKey, Result<AnyArc, RpcError>)>,
+    results: Vec<(QKey, Arc<AtomicBool>, Result<AnyArc, RpcError>)>,
     events: Vec<(HostKey, String, Value)>,
     tasks: Vec<UiTask>,
 }
@@ -90,7 +109,7 @@ struct Inbox {
 /// One host connection with its own reader thread and reconnect loop.
 pub struct HostConn {
     pub key: HostKey,
-    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
+    writer: Arc<Mutex<Option<Box<dyn FrameWriter>>>>,
     pending: Arc<Mutex<HashMap<u64, Pending>>>,
     sinks: Arc<Mutex<HashMap<Uuid, OutputSink>>>,
     state: Arc<Mutex<ConnState>>,
@@ -101,8 +120,8 @@ pub struct HostConn {
 }
 
 impl HostConn {
-    fn start(key: HostKey, transport: Arc<dyn Transport>, inbox: Arc<Mutex<Inbox>>, ctx: egui::Context) -> Self {
-        let conn = HostConn {
+    fn new(key: HostKey) -> Self {
+        Self {
             key,
             writer: Arc::new(Mutex::new(None)),
             pending: Arc::new(Mutex::new(HashMap::new())),
@@ -111,7 +130,11 @@ impl HostConn {
             next_id: Arc::new(AtomicU64::new(1)),
             generation: Arc::new(AtomicU64::new(0)),
             stop: Arc::new(Default::default()),
-        };
+        }
+    }
+
+    fn start(key: HostKey, transport: Arc<dyn Transport>, inbox: Arc<Mutex<Inbox>>, ctx: egui::Context) -> Self {
+        let conn = Self::new(key);
         let c = conn.clone_handles();
         std::thread::Builder::new()
             .name(format!("runwick-conn-{key:?}"))
@@ -189,8 +212,8 @@ impl HostConn {
             Box::new(move |res| {
                 match res.and_then(|v| serde_json::from_value::<HostInfo>(v).map_err(RpcError::internal)) {
                     Ok(info) => {
-                        *state.lock().unwrap() = ConnState::Connected(info);
                         generation.fetch_add(1, Ordering::Relaxed);
+                        *state.lock().unwrap() = ConnState::Connected(info);
                         inbox2.lock().unwrap().events.push((key, EVENT_CONN_READY.into(), Value::Null));
                     }
                     Err(e) => {
@@ -268,7 +291,7 @@ impl HostConn {
         let Ok(bytes) = frame.encode() else { return false };
         let mut w = self.writer.lock().unwrap();
         match w.as_mut() {
-            Some(w) => w.write_all(&bytes).and_then(|_| w.flush()).is_ok(),
+            Some(w) => w.frame(bytes, None).is_ok(),
             None => false,
         }
     }
@@ -282,8 +305,20 @@ impl HostConn {
     }
 
     /// Send terminal input bytes. Returns false when not connected.
-    pub fn send_input(&self, session: Uuid, data: &[u8]) -> bool {
-        Frame::input_chunks(session, data).all(|f| self.write(&f))
+    pub fn send_input(
+        &self,
+        generation: u64,
+        session: Uuid,
+        run: runwick_core::api::sessions::RunIdentity,
+        data: &[u8],
+    ) -> bool {
+        let mut writer = self.writer.lock().unwrap();
+        let Some(writer) = writer.as_mut() else { return false };
+        if self.generation() != generation || !self.state().is_connected() {
+            return false;
+        }
+        Frame::run_input_chunks(session, run, data)
+            .all(|f| f.encode().is_ok_and(|bytes| writer.frame(bytes, None).is_ok()))
     }
 
     pub fn set_output_sink(&self, session: Uuid, sink: OutputSink) {
@@ -314,9 +349,24 @@ struct QKey {
 struct Entry {
     data: Option<AnyArc>,
     error: Option<RpcError>,
-    in_flight: bool,
+    request: Option<Arc<AtomicBool>>,
+    retry_at: Option<Instant>,
     stale: bool,
     topics: &'static [&'static str],
+}
+
+impl Entry {
+    fn cancel(&mut self) {
+        if let Some(request) = self.request.take() {
+            request.store(false, Ordering::Release);
+        }
+    }
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        self.cancel();
+    }
 }
 
 /// Snapshot of a cached query for one frame.
@@ -356,15 +406,18 @@ impl Hub {
     pub(crate) fn seed<M: Method>(&mut self, host: HostKey, params: &M::Params, data: M::Output) {
         let key = QKey { host, method: M::NAME, params: serde_json::to_string(params).unwrap_or_default() };
         let data = Some(Arc::new(data) as AnyArc);
-        self.entries.insert(key, Entry { data, error: None, in_flight: false, stale: false, topics: M::TOPICS });
+        self.entries
+            .insert(key, Entry { data, error: None, request: None, retry_at: None, stale: false, topics: M::TOPICS });
     }
 
     /// Tests: answer a query with an error, as if the host had refused it.
     #[cfg(test)]
     pub(crate) fn seed_error<M: Method>(&mut self, host: HostKey, params: &M::Params, error: RpcError) {
         let key = QKey { host, method: M::NAME, params: serde_json::to_string(params).unwrap_or_default() };
-        self.entries
-            .insert(key, Entry { data: None, error: Some(error), in_flight: false, stale: false, topics: M::TOPICS });
+        self.entries.insert(
+            key,
+            Entry { data: None, error: Some(error), request: None, retry_at: None, stale: false, topics: M::TOPICS },
+        );
     }
 
     /// Tests: whether a cached query will be read again from the host.
@@ -417,37 +470,61 @@ impl Hub {
 
     /// Cached read. Fetches when missing or stale; returns the last good data meanwhile.
     pub fn query<M: Method>(&mut self, host: HostKey, params: &M::Params) -> Query<M::Output> {
+        self.query_with::<M>(host, params, |conn, params, _, done| {
+            conn.request_raw(
+                M::NAME,
+                serde_json::to_value(params).unwrap_or(Value::Null),
+                Box::new(move |res| {
+                    done(res.and_then(|v| {
+                        serde_json::from_value::<M::Output>(v)
+                            .map(|rows| Arc::new(rows) as AnyArc)
+                            .map_err(|e| RpcError::internal(format!("{}: 응답 형식 오류 ({e})", M::NAME)))
+                    }));
+                }),
+            );
+        })
+    }
+
+    /// Use the same logical cache entry as sessions.list; publish only complete snapshots.
+    pub fn session_list(&mut self, host: HostKey, params: &SessionQuery) -> Query<Vec<SessionInfo>> {
+        self.query_with::<SessionsList>(host, params, session_list::start)
+    }
+
+    fn query_with<M: Method>(
+        &mut self,
+        host: HostKey,
+        params: &M::Params,
+        fetch: impl FnOnce(&HostConn, &M::Params, Arc<AtomicBool>, QueryDone),
+    ) -> Query<M::Output> {
         let key = QKey { host, method: M::NAME, params: serde_json::to_string(params).unwrap_or_default() };
         let needs_fetch = match self.entries.get(&key) {
             None => true,
-            Some(e) => e.stale && !e.in_flight,
+            Some(e) => e.stale && e.request.is_none() && e.retry_at.is_none_or(|at| Instant::now() >= at),
         };
         if needs_fetch {
             let connected = self.conns.get(&host).is_some_and(|c| c.state().is_connected());
             let entry = self.entries.entry(key.clone()).or_insert(Entry {
                 data: None,
                 error: None,
-                in_flight: false,
+                request: None,
+                retry_at: None,
                 stale: true,
                 topics: M::TOPICS,
             });
             if connected {
-                entry.in_flight = true;
+                let request = Arc::new(AtomicBool::new(true));
+                entry.request = Some(request.clone());
+                entry.retry_at = None;
                 entry.stale = false;
                 let inbox = self.inbox.clone();
                 let k2 = key.clone();
-                let params_v = serde_json::to_value(params).unwrap_or(Value::Null);
                 if let Some(conn) = self.conns.get(&host) {
-                    conn.request_raw(
-                        M::NAME,
-                        params_v,
+                    fetch(
+                        conn,
+                        params,
+                        request.clone(),
                         Box::new(move |res| {
-                            let typed = res.and_then(|v| {
-                                serde_json::from_value::<M::Output>(v)
-                                    .map(|o| Arc::new(o) as AnyArc)
-                                    .map_err(|e| RpcError::internal(format!("{}: 응답 형식 오류 ({e})", M::NAME)))
-                            });
-                            inbox.lock().unwrap().results.push((k2, typed));
+                            inbox.lock().unwrap().results.push((k2, request, res));
                         }),
                     );
                 }
@@ -457,7 +534,7 @@ impl Hub {
         Query {
             data: e.data.clone().and_then(|d| d.downcast::<M::Output>().ok()),
             error: e.error.clone(),
-            loading: e.in_flight,
+            loading: e.request.is_some(),
         }
     }
 
@@ -468,19 +545,73 @@ impl Hub {
         params: M::Params,
         done: impl FnOnce(&mut App, Result<M::Output, RpcError>) + Send + 'static,
     ) {
+        let cb = self.callback::<M>(done);
+        match self.conns.get(&host) {
+            Some(conn) => conn.request_raw(M::NAME, serde_json::to_value(params).unwrap_or(Value::Null), cb),
+            None => cb(Err(RpcError::new(codes::DISCONNECTED, "등록되지 않은 기기예요"))),
+        }
+    }
+
+    fn callback<M: Method>(
+        &self,
+        done: impl FnOnce(&mut App, Result<M::Output, RpcError>) + Send + 'static,
+    ) -> Pending {
         let inbox = self.inbox.clone();
         let ctx = self.ctx.clone();
-        let cb: Pending = Box::new(move |res| {
+        Box::new(move |res| {
             let typed = res.and_then(|v| {
                 serde_json::from_value::<M::Output>(v)
                     .map_err(|e| RpcError::internal(format!("{}: 응답 형식 오류 ({e})", M::NAME)))
             });
             inbox.lock().unwrap().tasks.push(Box::new(move |app: &mut App| done(app, typed)));
             ctx.request_repaint();
+        })
+    }
+
+    /// A held draft gets one write on this connection. Keep a stalled SSH pipe off the UI
+    /// thread and settle the callback even when neither an answer nor an EOF comes back.
+    pub fn send_draft(
+        &self,
+        device: DeviceId,
+        request: SendDraft,
+        done: impl FnOnce(&mut App, Result<DraftDelivery, RpcError>) + Send + 'static,
+    ) {
+        let cb = self.callback::<SessionsSendDraft>(done);
+        let Some(conn) = self.conn(HostKey::Device(device)).filter(|c| c.state().is_connected()) else {
+            cb(Err(RpcError::invalid("연결이 끊겨 전송을 시작하지 못했어요.")));
+            return;
+        };
+        let generation = conn.generation();
+        let request_id = conn.next_id.fetch_add(1, Ordering::Relaxed);
+        conn.pending.lock().unwrap().insert(request_id, cb);
+        let pending = conn.pending.clone();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        std::thread::spawn(move || {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            let cb = pending.lock().unwrap().remove(&request_id);
+            if let Some(cb) = cb {
+                cb(Err(RpcError::new(codes::DISCONNECTED, "초안 전송 응답을 기다리는 시간이 지났어요.")));
+            }
         });
-        match self.conns.get(&host) {
-            Some(conn) => conn.request_raw(M::NAME, serde_json::to_value(params).unwrap_or(Value::Null), cb),
-            None => cb(Err(RpcError::new(codes::DISCONNECTED, "등록되지 않은 기기예요"))),
+        let frame = Frame::Message(Message::Req {
+            id: request_id,
+            method: SessionsSendDraft::NAME.into(),
+            params: serde_json::to_value(request).expect("draft serializes"),
+        });
+        let write = || {
+            let bytes = frame.encode().map_err(|_| RpcError::invalid("초안이 한 번에 보내기에는 너무 커요."))?;
+            let mut writer = conn.writer.lock().unwrap();
+            let stream = writer
+                .as_mut()
+                .filter(|_| conn.generation() == generation && conn.state().is_connected())
+                .ok_or_else(|| RpcError::invalid("연결이 바뀌어 전송을 시작하지 못했어요."))?;
+            stream.frame(bytes, Some(deadline)).map_err(|e| RpcError::invalid(format!("초안을 보내지 못했어요. {e}")))
+        };
+        if let Err(error) = write() {
+            let cb = conn.pending.lock().unwrap().remove(&request_id);
+            if let Some(cb) = cb {
+                cb(Err(error));
+            }
         }
     }
 
@@ -502,6 +633,9 @@ impl Hub {
     pub fn invalidate(&mut self, host: HostKey, topics: &[&str]) {
         for (k, e) in self.entries.iter_mut() {
             if k.host == host && e.topics.iter().any(|t| topics.contains(t)) {
+                // Titles and membership share this event. The host rejects a page when its
+                // membership revision changed. Finish valid pages and coalesce notifications
+                // into one refresh so frequent renames cannot starve the first paint.
                 e.stale = true;
             }
         }
@@ -511,7 +645,8 @@ impl Hub {
         for (k, e) in self.entries.iter_mut() {
             if k.host == host {
                 e.stale = true;
-                e.in_flight = false;
+                e.cancel();
+                e.retry_at = None;
             }
         }
     }
@@ -522,26 +657,41 @@ impl Hub {
             let mut ib = self.inbox.lock().unwrap();
             (std::mem::take(&mut ib.results), std::mem::take(&mut ib.events), std::mem::take(&mut ib.tasks))
         };
-        for (k, res) in results {
-            if let Some(e) = self.entries.get_mut(&k) {
-                e.in_flight = false;
-                match res {
-                    Ok(d) => {
-                        e.data = Some(d);
-                        e.error = None;
-                    }
-                    Err(err) => e.error = Some(err),
-                }
-            }
-        }
         for (host, topic, data) in &events {
             if topic == EVENT_CHANGED {
                 let topics: Vec<String> =
                     data.get("topics").and_then(|t| serde_json::from_value(t.clone()).ok()).unwrap_or_default();
                 let refs: Vec<&str> = topics.iter().map(|s| s.as_str()).collect();
                 self.invalidate(*host, &refs);
-            } else if topic == EVENT_CONN_READY {
+            } else if topic == EVENT_CONN_READY || topic == EVENT_CONN_LOST {
                 self.invalidate_host(*host);
+            }
+        }
+        for (k, ticket, res) in results {
+            if !ticket.load(Ordering::Acquire) {
+                continue;
+            }
+            if let Some(e) = self.entries.get_mut(&k) {
+                e.request = None;
+                match res {
+                    Ok(d) => {
+                        e.data = Some(d);
+                        e.error = None;
+                    }
+                    Err(err) => {
+                        if k.method == SessionsList::NAME
+                            && matches!(err.code.as_str(), codes::BUSY | codes::CONFLICT | codes::DISCONNECTED)
+                        {
+                            let delay = Duration::from_millis(400);
+                            e.retry_at = Some(Instant::now() + delay);
+                            e.stale = true;
+                            self.ctx.request_repaint_after(delay);
+                        }
+                        if err.code != codes::CONFLICT || k.method != SessionsList::NAME {
+                            e.error = Some(err);
+                        }
+                    }
+                }
             }
         }
         (events, tasks)

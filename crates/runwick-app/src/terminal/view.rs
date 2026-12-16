@@ -18,7 +18,8 @@ use egui::{Event, EventFilter, Key, Modifiers, PointerButton, Rect, Sense};
 use runwick_core::api::projects::ById;
 use runwick_core::api::records::{RecordsStatus, StatusQuery};
 use runwick_core::api::sessions::{
-    Attach, Phase, Resize, SessionId, SessionLive, SessionsAttach, SessionsGet, SessionsResize, SessionsTakeInput,
+    Attach, Phase, Resize, RunIdentity, SessionId, SessionLive, SessionsAttach, SessionsAttachObserved, SessionsGet,
+    SessionsResize, SessionsTakeInput,
 };
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,9 @@ pub struct View {
     /// Connection generation the current attach belongs to.
     pub attached: Option<u64>,
     pub attached_interactive: bool,
+    pub(super) snapshot_run: Option<RunIdentity>,
+    pub(super) legacy_host: bool,
+    painted_run: Option<RunIdentity>,
     attaching: Option<(u64, Instant)>,
     retry_at: Option<Instant>,
     pub last_frame: u64,
@@ -53,7 +57,6 @@ pub struct View {
     pub want_focus: bool,
     pub has_focus: bool,
     preedit: String,
-    deferred: Vec<u8>,
     suppress_text: bool,
     wheel: f32,
     drag: Option<Button>,
@@ -79,6 +82,9 @@ impl View {
             area: None,
             attached: None,
             attached_interactive: false,
+            snapshot_run: None,
+            legacy_host: false,
+            painted_run: None,
             attaching: None,
             retry_at: None,
             last_frame: 0,
@@ -89,7 +95,6 @@ impl View {
             want_focus: true,
             has_focus: false,
             preedit: String::new(),
-            deferred: Vec::new(),
             suppress_text: false,
             wheel: 0.0,
             drag: None,
@@ -105,9 +110,37 @@ impl View {
         }
     }
 
+    pub(super) fn composing(&self) -> bool {
+        !self.preedit.is_empty()
+    }
+
+    pub(super) fn input_target(&self, generation: u64, live_run: Option<RunIdentity>) -> Option<(u64, RunIdentity)> {
+        self.shows_snapshot(generation, live_run).then_some((generation, self.snapshot_run?))
+    }
+
+    pub(super) fn shows_snapshot(&self, generation: u64, live_run: Option<RunIdentity>) -> bool {
+        self.attached == Some(generation)
+            && self.attaching.is_none()
+            && self.attached_interactive
+            && !self.legacy_host
+            && live_run == self.snapshot_run
+            && self.painted_run == self.snapshot_run
+    }
+
     /// Forget the attachment (connection lost): keep showing the last screen.
     pub fn lost(&mut self) {
         self.attached = None;
+        self.attached_interactive = false;
+        self.snapshot_run = None;
+        self.painted_run = None;
+        self.legacy_host = false;
+        self.preedit.clear();
+        self.suppress_text = false;
+        self.drag = None;
+        self.sent_size = None;
+        self.focus_sent = None;
+        self.ask = None;
+        self.retry_at = None;
         self.attaching = None;
         self.viewing_sent = None;
         self.pending_resize = None;
@@ -117,9 +150,16 @@ impl View {
 
 /// Draw a session in `ui.max_rect()` and handle its input. `conn_chip`: say connection
 /// problems in a chip over the screen (off when a banner above already says them).
-pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId, mode: Mode, conn_chip: bool) {
+pub fn show(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    host: HostKey,
+    session: SessionId,
+    mode: Mode,
+    conn_chip: bool,
+    area: Rect,
+) {
     let ctx = ui.ctx().clone();
-    let area = ui.max_rect();
     ui.painter().rect_filled(area, 0.0, crate::theme::c::TERMINAL);
     let m = Metrics::new(&ctx);
     let key = (host, session);
@@ -130,13 +170,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId,
     let me = conn_state.info().map(|i| i.client_id);
     let generation = app.hub.conn(host).map(|c| c.generation());
     let record = app.hub.query::<SessionsGet>(host, &ById { id: session }).data;
-    // Resume is offered only for a conversation the records hold (as the quit dialog decides).
-    let saved_conversation = app
-        .hub
-        .query::<RecordsStatus>(host, &StatusQuery::default())
-        .data
-        .map(|list| list.iter().any(|c| c.session_id == session && c.message_count > 0));
     let live = app.terms.live.get(&key).cloned().or_else(|| record.as_ref().and_then(|r| r.live.clone()));
+    let saved_conversation = record.as_ref().and_then(|info| {
+        if info.has_messages {
+            return Some(true);
+        }
+        // A just-ended agent may still be collecting its last message. Query only that run.
+        if connected
+            && info.session.tool.is_agent()
+            && info.session.provider_conv_id.is_some()
+            && live.as_ref().is_none_or(|l| l.phase == Phase::Exited)
+        {
+            return app
+                .hub
+                .query::<RecordsStatus>(host, &StatusQuery { session_id: Some(session), project_id: None })
+                .data
+                .map(|rows| rows.iter().any(|r| r.message_count > 0));
+        }
+        Some(false)
+    });
 
     // Which states to show, and how much room the bottom bar takes.
     let starting_secs = {
@@ -167,14 +219,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId,
         starting_secs,
         saved_conversation,
     });
-    let bar_state = states.iter().find(|s| s.is_bar()).cloned();
+    let running = live.as_ref().is_some_and(|l| matches!(l.phase, Phase::Starting | Phase::Running));
+    let legacy = app.terms.views[&key].legacy_host;
+    let bar_state = if connected && running && mode == Mode::Interactive && legacy {
+        Some(banner::State::UpdateForInput)
+    } else {
+        states.iter().find(|s| s.is_bar()).cloned()
+    };
     let chip_state = states.iter().find(|s| !s.is_bar() && (conn_chip || !s.is_connection())).cloned();
     let term_area = match bar_state {
         Some(_) => Rect::from_min_max(area.min, egui::pos2(area.right(), area.bottom() - banner::BAR_HEIGHT)),
         None => area,
     };
 
-    let running = live.as_ref().is_some_and(|l| matches!(l.phase, Phase::Starting | Phase::Running));
     let owner = live.as_ref().and_then(|l| l.input_owner_client);
     let may_control = super::input_permitted(connected, mode == Mode::Interactive, me, owner);
     let desired = {
@@ -185,25 +242,32 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId,
     // Attach (again) when the connection is new or the mode needs an interactive attach.
     if connected && let (Some(generation), Some(conn)) = (generation, app.hub.conn(host)) {
         let view = app.terms.views.get_mut(&key).expect("view exists");
-        let wants_interactive = mode == Mode::Interactive;
+        let wants_interactive = mode == Mode::Interactive && !view.legacy_host;
         let up_to_date = view.attached == Some(generation) && (view.attached_interactive || !wants_interactive);
         let in_flight = view.attaching.is_some_and(|(g, at)| g == generation && at.elapsed() < Duration::from_secs(15));
         let waiting = view.retry_at.is_some_and(|t| Instant::now() < t);
         if !up_to_date && !in_flight && !waiting {
             view.shared.lock().hold();
             conn.set_output_sink(session, view.shared.sink());
-            view.attaching = Some((generation, Instant::now()));
-            let interactive = wants_interactive || view.attached_interactive;
+            let request = (generation, Instant::now());
+            view.attaching = Some(request);
+            let interactive = wants_interactive;
             let size = if interactive { desired } else { view.shared.lock().size() };
-            app.hub.call::<SessionsAttach>(
-                host,
-                Attach { id: session, cols: size.cols, rows: size.rows, interactive },
-                move |app, res| attached(app, host, session, generation, interactive, res),
-            );
+            let p = Attach { id: session, cols: size.cols, rows: size.rows, interactive };
+            if view.legacy_host {
+                app.hub
+                    .call::<SessionsAttach>(host, p, move |app, res| attached(app, host, session, request, false, res));
+            } else {
+                app.hub.call::<SessionsAttachObserved>(host, p, move |app, res| {
+                    attached(app, host, session, request, interactive, res)
+                });
+            }
         }
     }
 
     let view = app.terms.views.get_mut(&key).expect("view exists");
+    let target = generation.and_then(|g| view.input_target(g, live.as_ref().and_then(|l| l.run)));
+    let may_control = may_control && target.is_some();
     let pass = ctx.cumulative_pass_nr();
     if view.last_frame + 1 < pass {
         view.visible_since = Instant::now(); // shown again after being hidden
@@ -249,7 +313,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId,
     let overlay_open = app.ui.modal.is_some()
         || app.ui.palette_open
         || app.shell.center.picker_open()
-        || app.shell.modal.stop.is_some();
+        || app.shell.modal.confirmation_open();
     if mode == Mode::Interactive {
         let nothing_focused = ctx.memory(|mem| mem.focused().is_none());
         if resp.clicked() || resp.drag_started() || (view.want_focus && !overlay_open && nothing_focused) {
@@ -283,8 +347,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId,
     handle_pointer(ui, &resp, &lay, view, may_control && running, &mut sent);
     if !sent.is_empty() {
         super::verify::record("sent", &String::from_utf8_lossy(&sent));
-        if let Some(conn) = app.hub.conn(host) {
-            conn.send_input(session, &sent);
+        if let (Some(conn), Some((generation, run))) = (app.hub.conn(host), target) {
+            conn.send_input(generation, session, run, &sent);
         }
         let mut ct = view.shared.lock();
         ct.term.scroll_display(Scroll::Bottom);
@@ -340,6 +404,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId,
                 })
             });
         }
+    }
+    if mode == Mode::Interactive && view.painted_run != view.snapshot_run {
+        // Keys received while the old screen was still on display belong to that screen.
+        view.painted_run = view.snapshot_run;
+        ctx.request_repaint();
     }
     if let Some(t) = next_repaint {
         ctx.request_repaint_after(t.saturating_duration_since(Instant::now()));
@@ -436,8 +505,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId,
     }
     if let Some(bytes) = paste {
         super::verify::record("sent", &String::from_utf8_lossy(&bytes));
-        if let Some(conn) = app.hub.conn(host) {
-            conn.send_input(session, &bytes);
+        if let (Some(conn), Some((generation, run))) = (app.hub.conn(host), target) {
+            conn.send_input(generation, session, run, &bytes);
         }
     }
     if let Some(text) = clip_write {
@@ -499,26 +568,32 @@ fn attached(
     app: &mut App,
     host: HostKey,
     session: SessionId,
-    generation: u64,
+    request: (u64, Instant),
     interactive: bool,
     res: Result<SessionLive, runwick_core::RpcError>,
 ) {
     let current = app.hub.conn(host).map(|c| c.generation());
     let Some(view) = app.terms.views.get_mut(&(host, session)) else { return };
-    if view.attaching.is_some_and(|(g, _)| g == generation) {
-        view.attaching = None;
+    let (generation, _) = request;
+    if view.attaching != Some(request) || current != Some(generation) {
+        return;
     }
-    if current != Some(generation) {
-        return; // the connection changed meanwhile; the next frame attaches again
-    }
+    view.attaching = None;
     match res {
         Ok(live) => {
             view.shared.lock().replace(GridSize { cols: live.cols, rows: live.rows });
+            view.snapshot_run = live.run;
             view.attached = Some(generation);
             view.attached_interactive = interactive;
             view.retry_at = None;
             view.viewing_sent = None;
             app.terms.live.insert((host, session), live);
+        }
+        Err(e) if !view.legacy_host && e.code == runwick_core::rpc::codes::UNKNOWN_METHOD => {
+            view.shared.lock().release();
+            view.legacy_host = true;
+            view.attached = None;
+            view.retry_at = None;
         }
         Err(e) => {
             tracing::debug!(%session, "attach failed: {}", e.message);
@@ -590,7 +665,7 @@ fn handle_keys(ctx: &egui::Context, view: &mut View, can_type: bool, sent: &mut 
     if ctx.input_mut(|i| i.consume_key(cmd, Key::A)) {
         select_all(view);
     }
-    let events = ctx.input(|i| i.events.clone());
+    let events = input::order_ime_keys(ctx.input(|i| i.events.clone()), view.composing());
     // Keep Escape in the focused CLI, even when input is temporarily unavailable.
     ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
     let mode = *view.shared.lock().term.mode();
@@ -619,9 +694,6 @@ fn handle_keys(ctx: &egui::Context, view: &mut View, can_type: bool, sent: &mut 
                 if can_type && !text.is_empty() && text != "\n" && text != "\r" {
                     sent.extend_from_slice(text.as_bytes());
                 }
-                // Keys that came with the commit (Korean: Enter/Space/arrows finish a syllable)
-                // go after the committed text.
-                sent.append(&mut view.deferred);
             }
             Event::Key { key, pressed: true, modifiers, .. } => {
                 if modifiers.shift && !alt_screen && matches!(key, Key::PageUp | Key::PageDown) && !modifiers.ctrl {
@@ -637,22 +709,12 @@ fn handle_keys(ctx: &egui::Context, view: &mut View, can_type: bool, sent: &mut 
                 if modifiers.alt && !modifiers.ctrl && bytes.first() == Some(&0x1b) && bytes.len() <= 5 {
                     view.suppress_text = true;
                 }
-                if view.preedit.is_empty() {
-                    sent.extend(bytes);
-                } else {
-                    view.deferred.extend(bytes);
-                }
+                sent.extend(bytes);
             }
             _ => {}
         }
     }
     view.suppress_text = false;
-    if view.preedit.is_empty() {
-        sent.append(&mut view.deferred);
-    } else {
-        // Still composing: those keys belonged to the composition (candidate selection).
-        view.deferred.clear();
-    }
 }
 
 /// Selection, wheel and mouse reporting.
@@ -801,6 +863,64 @@ fn handle_pointer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disconnect_or_idle_detach_drops_interactive_state_and_old_pending_input() {
+        let size = GridSize { cols: 80, rows: 24 };
+        let mut view = View::new(size);
+        view.attached = Some(1);
+        view.attached_interactive = true;
+        view.sent_size = Some((size, Instant::now()));
+        view.ask = Some(Ask::Paste("first\nsecond".into()));
+        view.lost();
+        assert!(view.attached.is_none() && !view.attached_interactive);
+        assert!(view.sent_size.is_none() && view.ask.is_none());
+    }
+
+    #[test]
+    fn input_needs_the_current_connection_and_an_already_painted_snapshot() {
+        let mut view = View::new(GridSize { cols: 80, rows: 24 });
+        let first = RunIdentity { instance: uuid::Uuid::new_v4(), seq: 1 };
+        let second = RunIdentity { seq: 2, ..first };
+        view.attached = Some(3);
+        view.attached_interactive = true;
+        view.snapshot_run = Some(first);
+        assert_eq!(view.input_target(3, Some(first)), None, "answer received, screen not painted");
+        view.painted_run = Some(first);
+        assert_eq!(view.input_target(3, Some(first)), Some((3, first)));
+        assert_eq!(view.input_target(3, Some(second)), None, "live event alone cannot authorize the new run");
+        view.snapshot_run = Some(second);
+        assert_eq!(view.input_target(3, Some(second)), None, "the first frame for run two cannot forward old keys");
+        view.painted_run = Some(second);
+        assert_eq!(view.input_target(3, Some(second)), Some((3, second)));
+        assert_eq!(view.input_target(4, Some(second)), None);
+        view.lost();
+        assert_eq!(view.input_target(3, Some(second)), None);
+    }
+
+    #[test]
+    fn online_enter_after_korean_composition_matches_the_offline_draft() {
+        let ctx = egui::Context::default();
+        let mut view = View::new(GridSize { cols: 80, rows: 24 });
+        view.preedit = "끝".into();
+        view.has_focus = true;
+        let input = egui::RawInput {
+            events: vec![
+                Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    physical_key: None,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::Ime(egui::ImeEvent::Commit("끝".into())),
+            ],
+            ..Default::default()
+        };
+        let mut bytes = "작업".as_bytes().to_vec();
+        ctx.run_ui(input, |_| handle_keys(&ctx, &mut view, true, &mut bytes)).textures_delta.clear();
+        assert_eq!(bytes, "작업끝\r".as_bytes());
+    }
 
     #[test]
     fn focused_terminal_owns_escape_before_panel_shortcuts() {

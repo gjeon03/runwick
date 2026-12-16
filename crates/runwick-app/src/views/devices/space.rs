@@ -13,13 +13,13 @@ use egui::{CornerRadius, RichText};
 use runwick_core::api::devices::DeviceId;
 use runwick_core::api::env::EnvList;
 use runwick_core::api::mcp::{McpList, McpQuery};
-use runwick_core::api::sessions::{SessionId, SessionInfo, SessionsStop, Stop};
+use runwick_core::api::sessions::{AfterStop, SessionId, SessionInfo};
 use runwick_core::api::tools::AuthState;
 use std::collections::HashMap;
 
 #[derive(Default)]
 pub struct State {
-    ask_stop: Option<DeviceId>,
+    ask_stop: Option<(DeviceId, Vec<SessionInfo>)>,
     stopping: HashMap<DeviceId, Stopping>,
 }
 
@@ -62,13 +62,18 @@ pub fn dismiss_stop(app: &mut App, id: DeviceId) {
 
 fn running_sessions(app: &mut App, host: HostKey) -> Option<Vec<SessionInfo>> {
     let list = data::all_sessions(app, host).data?;
-    Some(list.iter().filter(|s| remote::is_running(app, host, s)).cloned().collect())
+    Some(
+        list.iter()
+            .filter(|s| remote::is_running(app, host, s))
+            .map(|s| SessionInfo { live: data::live_of(app, host, s), ..s.clone() })
+            .collect(),
+    )
 }
 
 enum Act {
     Disconnect,
     Reconnect,
-    AskStop,
+    AskStop(Vec<SessionInfo>),
     CancelStop,
     Stop(Vec<SessionInfo>),
     EnvSettings,
@@ -169,9 +174,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
             }
             ui.add_space(10.0);
             let running = if live { running_sessions(app, ws.host) } else { None };
-            let asking = app.feat.devices.space.ask_stop == Some(id);
-            match (&running, asking) {
-                (Some(list), true) if !list.is_empty() => stop_confirm(ui, &name, list, &mut acts),
+            let asking = app.feat.devices.space.ask_stop.as_ref().filter(|(device, _)| *device == id);
+            match asking {
+                Some((_, list)) if live => stop_confirm(ui, &name, list, &mut acts),
                 _ => {
                     let n = running.as_ref().map(|l| l.len()).unwrap_or(0);
                     let can = live && n > 0;
@@ -186,7 +191,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                         .corner_radius(CornerRadius::same(7))
                         .min_size(wide);
                     if super::mark("원격 작업 종료…", ui.add_enabled(can, b)).clicked() {
-                        acts.push(Act::AskStop);
+                        acts.push(Act::AskStop(running.unwrap_or_default()));
                     }
                     let text = if !live {
                         "연결돼야 종료를 요청하고 실제로 멈췄는지 확인할 수 있어요.".to_string()
@@ -205,7 +210,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
         match a {
             Act::Disconnect => remote::disconnect(app, id),
             Act::Reconnect => remote::reconnect(app, id),
-            Act::AskStop => app.feat.devices.space.ask_stop = Some(id),
+            Act::AskStop(list) => app.feat.devices.space.ask_stop = Some((id, list)),
             Act::CancelStop => app.feat.devices.space.ask_stop = None,
             Act::Stop(list) => stop_all(app, id, list),
             Act::EnvSettings => {
@@ -225,14 +230,21 @@ fn stop_all(app: &mut App, id: DeviceId, list: Vec<SessionInfo>) {
     );
     for s in list {
         let title = s.session.title.clone();
-        app.hub.call::<SessionsStop>(host, Stop { id: s.session.id, force: false }, move |app, res| {
-            if let Some(st) = app.feat.devices.space.stopping.get_mut(&id) {
-                st.pending = st.pending.saturating_sub(1);
-                if let Err(e) = res {
-                    st.failed.push(format!("{title}: {}", e.message));
+        crate::shell::actions::stop_observed(
+            app,
+            host,
+            s.session.id,
+            s.live.and_then(|l| l.run),
+            AfterStop::Keep,
+            move |app, res| {
+                if let Some(st) = app.feat.devices.space.stopping.get_mut(&id) {
+                    st.pending = st.pending.saturating_sub(1);
+                    if let Err(e) = res {
+                        st.failed.push(format!("{title}: {}", e.message));
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 }
 

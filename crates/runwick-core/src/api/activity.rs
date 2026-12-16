@@ -226,6 +226,9 @@ mod tests {
 
     fn live(phase: Phase, busy: bool) -> SessionLive {
         SessionLive {
+            last_run: None,
+            exit_record_pending: false,
+            run: None,
             id: uuid::Uuid::nil(),
             phase,
             busy,
@@ -238,6 +241,7 @@ mod tests {
             unread: false,
             error: None,
             error_kind: None,
+            retry_resume: None,
             input_owner_client: None,
             foreground_job: false,
             input_prompt: false,

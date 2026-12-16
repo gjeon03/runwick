@@ -31,7 +31,7 @@ pub struct Stored {
     pub has_messages: bool,
 }
 
-fn from_row(r: &Row) -> rusqlite::Result<Stored> {
+pub(super) fn from_row(r: &Row) -> rusqlite::Result<Stored> {
     Ok(Stored {
         session: Session {
             id: r.get("id")?,
@@ -111,43 +111,128 @@ pub fn get(store: &Store, id: SessionId) -> Result<Stored, RpcError> {
         .ok_or_else(|| RpcError::not_found("세션을 찾을 수 없어요"))
 }
 
-pub fn list(store: &Store, q: &SessionQuery) -> Result<Vec<Stored>, RpcError> {
+pub fn list(
+    store: &Store,
+    q: &SessionQuery,
+    candidates: Option<&std::collections::HashSet<SessionId>>,
+) -> Result<Vec<Stored>, RpcError> {
+    let (sql, ids) = list_sql(q, candidates, None);
     store
         .with(|c| {
-            let mut st = c.prepare(
-                "SELECT *, EXISTS(SELECT 1 FROM messages WHERE session_id = sessions.id) AS has_messages FROM sessions
-                 WHERE (?1 IS NULL OR project_id = ?1) AND (?2 IS NULL OR workspace_id = ?2)
-                   AND (?3 OR hidden = 0) AND (?4 OR archived = 0)
-                 ORDER BY created_at, id",
-            )?;
-            let rows =
-                st.query_map(params![q.project_id, q.workspace_id, q.include_hidden, q.include_archived], from_row)?;
-            rows.collect()
+            let mut st = c.prepare_cached(&sql)?;
+            st.query_map(rusqlite::params_from_iter(ids), from_row)?.collect()
         })
         .map_err(db_err)
 }
 
-/// A new run started: clear the previous end, remember the run is alive.
-pub fn mark_started(store: &Store, id: SessionId, now: &Ts, env_version: u64) -> Result<(), RpcError> {
-    store
-        .with(|c| {
-            c.execute(
-                "UPDATE sessions SET was_running = 1, ended_at = NULL, exit_code = NULL, last_active_at = ?2,
-                    env_version = ?3 WHERE id = ?1",
-                params![id, ts_to_sql(now), env_version as i64],
-            )
-        })
-        .map_err(db_err)?;
-    Ok(())
+pub(super) fn list_sql(
+    q: &SessionQuery,
+    candidates: Option<&std::collections::HashSet<SessionId>>,
+    after: Option<SessionId>,
+) -> (String, Vec<rusqlite::types::Value>) {
+    use rusqlite::types::Value;
+    let mut filters = Vec::new();
+    let mut ids = Vec::new();
+    if let Some(id) = q.project_id {
+        filters.push("project_id = ?");
+        ids.push(Value::Blob(id.as_bytes().into()));
+    }
+    if let Some(id) = q.workspace_id {
+        filters.push("workspace_id = ?");
+        ids.push(Value::Blob(id.as_bytes().into()));
+    }
+    if !q.include_hidden {
+        filters.push("hidden = 0");
+    }
+    if !q.include_archived {
+        filters.push("archived = 0");
+    }
+    if let Some(candidates) = candidates {
+        // Probe the primary key and the small persisted set of interrupted runs.
+        // One JSON array keeps the prepared statement reusable at every candidate count.
+        filters.push("id IN (SELECT unhex(value) FROM json_each(?) UNION SELECT id FROM sessions WHERE was_running=1)");
+        let packed: Vec<_> = candidates.iter().map(|id| id.simple().to_string()).collect();
+        ids.push(Value::Text(serde_json::to_string(&packed).expect("UUID strings serialize")));
+    }
+    if let Some(id) = after {
+        // Keep SQLite's original timestamp spelling, including timestamps from older databases.
+        filters.push("(created_at, id) > (SELECT created_at, id FROM sessions WHERE id = ?)");
+        ids.push(Value::Blob(id.as_bytes().into()));
+    }
+    let mut sql = String::from(
+        "SELECT *, EXISTS(SELECT 1 FROM messages WHERE session_id = sessions.id) AS has_messages FROM sessions",
+    );
+    if !filters.is_empty() {
+        sql.push_str(" WHERE ");
+        sql.push_str(&filters.join(" AND "));
+    }
+    sql.push_str(" ORDER BY created_at, id");
+    (sql, ids)
 }
 
-pub fn mark_ended(store: &Store, id: SessionId, now: &Ts, exit_code: Option<i32>) -> Result<(), RpcError> {
+/// An uncommitted start is private to this SQLite connection. On exec failure or host crash
+/// rollback preserves the previous record, including the provider ID and exit data.
+pub fn record_start<T, E>(
+    store: &Store,
+    id: SessionId,
+    now: &Ts,
+    env_version: u64,
+    conversation: Option<&str>,
+    instance: Uuid,
+    spawn: impl FnOnce() -> Result<(T, u32), E>,
+) -> Result<Result<T, E>, RpcError> {
+    enum Attempt<T, E> {
+        Spawn(Result<T, E>),
+        Conflict(RpcError),
+    }
+    let mut child = None;
+    let result = store.with(|connection| {
+        let tx = rusqlite::Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(error) = super::survivors::reject_recorded(&tx, id)? {
+            return Ok(Attempt::Conflict(error));
+        }
+        let changed = tx.execute(
+            "UPDATE sessions SET was_running = 1, ended_at = NULL, exit_code = NULL, last_active_at = ?2,
+             env_version = ?3, provider_conv_id = ?4 WHERE id = ?1 AND archived = 0",
+            params![id, ts_to_sql(now), env_version as i64, conversation],
+        )?;
+        if changed != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        match spawn() {
+            Ok((pending, pid)) => {
+                child = Some(pending);
+                super::survivors::record(&tx, id, instance, pid)?;
+            }
+            Err(error) => return Ok(Attempt::Spawn(Err(error))),
+        }
+        tx.commit()?;
+        Ok(Attempt::Spawn(Ok(child.take().expect("spawn succeeded"))))
+    });
+    // If COMMIT failed, release the store before the pending child's Drop kills and reaps it.
+    drop(child);
+    match result.map_err(db_err)? {
+        Attempt::Spawn(outcome) => Ok(outcome),
+        Attempt::Conflict(error) => Err(error),
+    }
+}
+
+pub fn mark_ended(
+    store: &Store,
+    id: SessionId,
+    instance: Uuid,
+    now: &Ts,
+    exit_code: Option<i32>,
+) -> Result<(), RpcError> {
     store
-        .with(|c| {
+        .tx(|c| {
             c.execute(
-                "UPDATE sessions SET was_running = 0, ended_at = ?2, exit_code = ?3, last_active_at = ?2 WHERE id = ?1",
-                params![id, ts_to_sql(now), exit_code],
-            )
+                "UPDATE sessions SET was_running=0, ended_at=?2, exit_code=?3, last_active_at=?2
+                 WHERE id=?1 AND was_running=1 AND NOT EXISTS
+                 (SELECT 1 FROM session_processes WHERE session_id=?1 AND instance<>?4)",
+                params![id, ts_to_sql(now), exit_code, instance],
+            )?;
+            c.execute("DELETE FROM session_processes WHERE session_id=?1 AND instance=?2", params![id, instance])
         })
         .map_err(db_err)?;
     Ok(())
@@ -160,6 +245,7 @@ pub fn touch(store: &Store, id: SessionId, at: &Ts) -> Result<(), RpcError> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn set_conv_id(store: &Store, id: SessionId, conv: Option<&str>) -> Result<(), RpcError> {
     store
         .with(|c| c.execute("UPDATE sessions SET provider_conv_id = ?2 WHERE id = ?1", params![id, conv]))
@@ -168,27 +254,13 @@ pub fn set_conv_id(store: &Store, id: SessionId, conv: Option<&str>) -> Result<(
 }
 
 /// Claim a provider conversation id unless another session already holds it.
-pub fn claim_conv_id(store: &Store, id: SessionId, conv: &str) -> Result<bool, RpcError> {
-    let n = store
-        .with(|c| {
-            c.execute(
-                "UPDATE sessions SET provider_conv_id = ?2
-                 WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM sessions WHERE provider_conv_id = ?2 AND id <> ?1)",
-                params![id, conv],
-            )
-        })
-        .map_err(db_err)?;
-    Ok(n == 1)
-}
-
-pub fn conv_id_taken(store: &Store, conv: &str) -> Result<bool, RpcError> {
-    store
-        .with(|c| {
-            c.query_row("SELECT 1 FROM sessions WHERE provider_conv_id = ?1 LIMIT 1", [conv], |_| Ok(()))
-                .optional()
-                .map(|r| r.is_some())
-        })
-        .map_err(db_err)
+pub fn claim_conv_id(c: &rusqlite::Connection, id: SessionId, conv: Uuid) -> rusqlite::Result<bool> {
+    let changed = c.execute(
+        "UPDATE sessions SET provider_conv_id = ?2 WHERE id = ?1 AND provider_conv_id IS NULL
+         AND NOT EXISTS (SELECT 1 FROM sessions WHERE provider_conv_id = ?2 AND id <> ?1)",
+        params![id, conv.to_string()],
+    )?;
+    Ok(changed == 1)
 }
 
 /// Automatic title from the program (ignored once the person renamed the session).

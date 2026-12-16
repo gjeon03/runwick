@@ -150,10 +150,10 @@ pub fn list(app: &mut App, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
     }
     let attention_counts = crate::views::activity::workspace_counts(app);
     // Live state for local workspaces; remote workspaces use their connected host.
-    let mut lives: HashMap<uuid::Uuid, Vec<SessionInfo>> = HashMap::new();
+    let mut lives: HashMap<uuid::Uuid, Vec<&SessionInfo>> = HashMap::new();
     if let Some(list) = &sessions {
         for s in list.iter() {
-            lives.entry(s.session.workspace_id).or_default().push(s.clone());
+            lives.entry(s.session.workspace_id).or_default().push(s);
         }
     }
     let mut organization_acts = Vec::new();
@@ -187,11 +187,8 @@ pub fn list(app: &mut App, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                 let state = if let Some(r) = &w.remote {
                     remote_ws_state(app, r.device_id, r.remote_workspace_id)
                 } else {
-                    let ls: Vec<_> = lives
-                        .get(&w.id)
-                        .map(|v| v.iter().map(|s| data::live_of(app, HostKey::Local, s)).collect())
-                        .unwrap_or_default();
-                    data::ws_state(ls.iter().map(|l| l.as_ref()))
+                    let sessions = lives.get(&w.id).into_iter().flatten();
+                    data::ws_state(sessions.map(|s| app.terms.live_for(HostKey::Local, s)))
                 };
                 let selected = app.ui.selected_ws == Some(key);
                 workspace_row(ui, p, w, key, state, selected, device.as_deref(), acts);
@@ -209,9 +206,8 @@ fn remote_ws_state(app: &mut App, device: uuid::Uuid, ws: uuid::Uuid) -> data::W
         return data::WsState::Unknown;
     }
     let Some(list) = data::all_sessions(app, host).data else { return data::WsState::Unknown };
-    let lives: Vec<_> =
-        list.iter().filter(|s| s.session.workspace_id == ws).map(|s| data::live_of(app, host, s)).collect();
-    data::ws_state(lives.iter().map(|l| l.as_ref()))
+    let sessions = list.iter().filter(|s| s.session.workspace_id == ws);
+    data::ws_state(sessions.map(|s| app.terms.live_for(host, s)))
 }
 
 fn project_row(

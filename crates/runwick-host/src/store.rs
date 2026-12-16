@@ -31,8 +31,32 @@ pub fn all_migrations() -> Vec<Migration> {
         "ALTER TABLE sessions ADD COLUMN source_session_id BLOB;
          CREATE INDEX sessions_source ON sessions(source_session_id);",
     ));
+    v.push(("sessions_running_index", "CREATE INDEX sessions_was_running ON sessions(id) WHERE was_running=1"));
     v.extend_from_slice(crate::notes::MIGRATIONS);
     v.extend_from_slice(crate::assistant::MIGRATIONS);
+    v.push((
+        "sessions_list_paging",
+        "CREATE INDEX sessions_created_id ON sessions(created_at, id);
+         CREATE INDEX sessions_workspace_created_id ON sessions(workspace_id, created_at, id);
+         CREATE INDEX sessions_project_created_id ON sessions(project_id, created_at, id);
+         CREATE TABLE session_list_state (revision BLOB NOT NULL);
+         INSERT INTO session_list_state VALUES (randomblob(16));
+         CREATE TRIGGER sessions_list_insert AFTER INSERT ON sessions BEGIN
+             UPDATE session_list_state SET revision = randomblob(16); END;
+         CREATE TRIGGER sessions_list_delete AFTER DELETE ON sessions BEGIN
+             UPDATE session_list_state SET revision = randomblob(16); END;
+         CREATE TRIGGER sessions_list_move AFTER UPDATE OF id, created_at, project_id, workspace_id, hidden, archived
+             ON sessions WHEN (OLD.id, OLD.created_at, OLD.project_id, OLD.workspace_id, OLD.hidden, OLD.archived)
+                         IS NOT (NEW.id, NEW.created_at, NEW.project_id, NEW.workspace_id, NEW.hidden, NEW.archived) BEGIN
+             UPDATE session_list_state SET revision = randomblob(16); END;",
+    ));
+    v.push((
+        "session_process_receipts",
+        "CREATE TABLE session_processes (
+            session_id BLOB PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+            instance BLOB NOT NULL, scope TEXT NOT NULL, pid INTEGER NOT NULL, birth INTEGER NOT NULL
+         );",
+    ));
     v
 }
 

@@ -306,3 +306,281 @@ fn escape_and_release_outside_panes_cancel_drag_without_mutation() {
         assert_eq!(app.ui.tabset(&ws).unwrap(), &before);
     }
 }
+
+type SessionInput = (uuid::Uuid, Vec<u8>);
+
+/// A local pair of sockets stands in for the device. Its peer captures the same framed
+/// session IDs and bytes as the host receives, without starting a shell or an agent.
+#[derive(Clone, Default)]
+struct FourWorkerHost {
+    sessions: Vec<runwick_core::api::sessions::SessionInfo>,
+    legacy: bool,
+    inputs: std::sync::Arc<std::sync::Mutex<Vec<SessionInput>>>,
+    attachments: std::sync::Arc<std::sync::Mutex<Vec<(uuid::Uuid, bool)>>>,
+}
+
+struct FourWorkerWriter {
+    host: FourWorkerHost,
+    reply: std::os::unix::net::UnixStream,
+}
+
+impl crate::client::Transport for FourWorkerHost {
+    fn open(&self) -> std::io::Result<(Box<dyn std::io::Read + Send>, Box<dyn crate::client::FrameWriter>)> {
+        let (reader, reply) = std::os::unix::net::UnixStream::pair()?;
+        Ok((Box::new(reader), Box::new(FourWorkerWriter { host: self.clone(), reply })))
+    }
+
+    fn describe(&self) -> String {
+        "시험 기기".into()
+    }
+}
+
+impl crate::client::FrameWriter for FourWorkerWriter {
+    fn frame(&mut self, bytes: Vec<u8>, _: Option<std::time::Instant>) -> std::io::Result<()> {
+        use runwick_core::rpc::{Message, ResBody};
+        use runwick_core::wire::{Decoder, Frame as WireFrame, write_frame};
+        let mut decoder = Decoder::new();
+        decoder.push(&bytes);
+        match decoder.next_frame().unwrap().unwrap() {
+            WireFrame::RunInput { session, run, data } => {
+                assert_eq!(
+                    self.host.sessions.iter().find(|s| s.session.id == session).unwrap().live.as_ref().unwrap().run,
+                    Some(run)
+                );
+                self.host.inputs.lock().unwrap().push((session, data));
+            }
+            WireFrame::Message(Message::Req { id, method, params }) => {
+                let value = match method.as_str() {
+                    "host.hello" => serde_json::json!({
+                        "host_id": uuid::Uuid::from_u128(99), "device_name": "시험 기기", "version": "test",
+                        "os": "test", "arch": "test", "home": "", "started_at": "2026-12-01T00:00:00Z",
+                        "pid": 1, "client_id": 77
+                    }),
+                    "sessions.attach_observed" if self.host.legacy => {
+                        let error = runwick_core::RpcError::new(runwick_core::rpc::codes::UNKNOWN_METHOD, "old host");
+                        write_frame(
+                            &mut self.reply,
+                            &WireFrame::Message(Message::Res { id, body: ResBody::Err(error) }),
+                        )
+                        .unwrap();
+                        return Ok(());
+                    }
+                    "sessions.attach" | "sessions.attach_observed" => {
+                        let session: uuid::Uuid = serde_json::from_value(params["id"].clone()).unwrap();
+                        self.host.attachments.lock().unwrap().push((session, params["interactive"].as_bool().unwrap()));
+                        let live =
+                            self.host.sessions.iter().find(|s| s.session.id == session).unwrap().live.as_ref().unwrap();
+                        if let Some(prompt) = &live.attention {
+                            write_frame(
+                                &mut self.reply,
+                                &WireFrame::Output { session, data: prompt.text.as_bytes().to_vec() },
+                            )
+                            .unwrap();
+                        }
+                        serde_json::to_value(live).unwrap()
+                    }
+                    _ => return Ok(()),
+                };
+                write_frame(&mut self.reply, &WireFrame::Message(Message::Res { id, body: ResBody::Ok(value) }))
+                    .unwrap();
+            }
+            WireFrame::Input { .. } => panic!("a window must never send untagged input"),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn one_reply_reaches_only_the_selected_worker_of_two_waiting_in_four_panes() {
+    use crate::client::HostKey;
+    use runwick_core::api::projects::ById;
+    use runwick_core::api::sessions::{SessionInfo, SessionQuery, SessionsGet, SessionsList};
+    use std::time::{Duration, Instant};
+    use uuid::Uuid;
+    let ctx = egui::Context::default();
+    let mut app = App::offline(&ctx);
+    app.ui = serde_json::from_str(include_str!("fixtures/four-pane-ui.json")).unwrap();
+    let local = app.ui.selected_ws.unwrap();
+    let host = HostKey::Device(Uuid::from_u128(99));
+    let ws = WsKey { host, id: local.id };
+    let mut set = app.ui.tabset(&local).unwrap().clone();
+    let mut device = FourWorkerHost::default();
+    let at = "2026-12-01T00:00:00Z";
+    for tab in &mut set.tabs {
+        let id = Uuid::from_u128(tab.id as u128);
+        tab.kind = TabKind::Terminal { host, session: id };
+        let question = match tab.id {
+            2 => Some(("approval", "테스트 실행을 승인할까요?")),
+            4 => Some(("choice", "어느 브랜치를 사용할까요?")),
+            _ => None,
+        };
+        let info: SessionInfo = serde_json::from_value(serde_json::json!({
+            "session": {"id":id, "project_id":Uuid::nil(), "workspace_id":ws.id, "title":format!("작업자 {}",tab.id),
+                "title_user_set":true,"tool":"claude","cwd":"/test","created_at":at,"hidden":false,"archived":false,"env_version":0},
+            "live":{"id":id,"phase":"running","busy":question.is_none(),"attention":question.map(|(kind,text)|serde_json::json!({"kind":kind,"text":text,"since":at})),
+                "cols":80,"rows":24,"run":{"instance":Uuid::from_u128(99),"seq":1},"input_owner_client":77,"unread":false}
+        })).unwrap();
+        app.hub.seed::<SessionsGet>(host, &ById { id }, info.clone());
+        device.sessions.push(info);
+    }
+    set.focused_pane = Some(1);
+    *app.ui.tabset_mut(&ws) = set;
+    app.ui.selected_ws = Some(ws);
+    app.ui.sidebar_collapsed = true;
+    for workspace_id in [None, Some(ws.id)] {
+        app.hub.seed::<SessionsList>(
+            host,
+            &SessionQuery { workspace_id, include_hidden: true, ..Default::default() },
+            device.sessions.clone(),
+        );
+    }
+    // A separate assistant confirmation is pending while both worker prompts are on screen.
+    use runwick_core::api::assistant::{AssistantCards, AssistantGet, AssistantState, Card, CardKind, CardStatus};
+    let assistant_id = Uuid::from_u128(5);
+    let mut assistant = device.sessions[0].clone();
+    assistant.session.id = assistant_id;
+    assistant.live.as_mut().unwrap().id = assistant_id;
+    app.hub.seed::<AssistantGet>(
+        HostKey::Local,
+        &(),
+        AssistantState {
+            project_id: Some(assistant.session.project_id),
+            workspace_id: Some(ws.id),
+            conversations: vec![assistant],
+        },
+    );
+    app.hub.seed::<AssistantCards>(
+        HostKey::Local,
+        &ById { id: assistant_id },
+        vec![Card {
+            id: Uuid::from_u128(6),
+            assistant_id,
+            kind: CardKind::NoteAdd,
+            status: CardStatus::Waiting,
+            summary: "검토 메모 추가".into(),
+            detail: None,
+            error: None,
+            target: Default::default(),
+            created_at: at.parse().unwrap(),
+            decided_at: None,
+            can_undo: false,
+            items: Vec::new(),
+        }],
+    );
+    let inputs = device.inputs.clone();
+    let device = std::sync::Arc::new(device);
+    app.hub.connect(host, device.clone());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app.hub.state(host).is_connected() {
+        assert!(Instant::now() < deadline, "mock handshake timed out");
+        std::thread::yield_now();
+    }
+    let size = Vec2::new(1600.0, 1000.0);
+    frame(&ctx, &mut app, ws, size, vec![]);
+    loop {
+        let (_, tasks) = app.hub.pump();
+        for task in tasks {
+            task(&mut app);
+        }
+        frame(&ctx, &mut app, ws, size, vec![]);
+        if (1..=4).all(|n| crate::terminal::attached_live(&app, host, Uuid::from_u128(n)).is_some()) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "four terminals did not attach");
+        std::thread::yield_now();
+    }
+    frame(&ctx, &mut app, ws, size, vec![]);
+    assert_eq!(crate::views::assistant::cards::asking(&mut app), vec![assistant_id]);
+    let (body, min) = dimensions(&app);
+    let geometry = app.ui.tabset(&ws).unwrap().geometry(body, min);
+    let groups = crate::views::activity::session_groups(&mut app);
+    assert_eq!(attention::Attention::decide(app.ui.tabset(&ws).unwrap(), &groups, false).rings, vec![2, 4]);
+    // Independent prompts, each answered with one click followed by text and Enter.
+    for (pane, answer) in [(4, "기능 브랜치"), (2, "테스트 승인")] {
+        let pos = geometry.pane(pane).unwrap().center();
+        frame(&ctx, &mut app, ws, size, vec![Event::PointerMoved(pos), pointer_button(pos, true)]);
+        frame(&ctx, &mut app, ws, size, vec![pointer_button(pos, false)]);
+        let submit = Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, ws, size, vec![Event::Text(answer.into()), submit]);
+        let session = Uuid::from_u128(pane as u128);
+        assert_eq!(app.ui.tabset(&ws).unwrap().focused_pane, Some(pane));
+        assert_eq!(crate::terminal::focused_session(&app), Some((host, session)));
+        assert_eq!(std::mem::take(&mut *inputs.lock().unwrap()), vec![(session, format!("{answer}\r").into_bytes())]);
+    }
+    assert_eq!(crate::views::assistant::cards::asking(&mut app), vec![assistant_id]);
+    // Keyboard events stay out of every terminal while the shell-close dialog is open.
+    crate::shell::actions::close_tab_as(&mut app, ws, 2, Some(crate::shell::actions::CloseRun::Ask));
+    assert!(app.shell.modal.close_shell.is_some());
+    frame(
+        &ctx,
+        &mut app,
+        ws,
+        size,
+        vec![
+            Event::Text("확인 창".into()),
+            Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(inputs.lock().unwrap().is_empty());
+    app.shell.modal.close_shell = None;
+    // After a connection loss the same worker appears in the read-only collaboration preview.
+    // Inspect the actual attach request, as a host can grant input on an interactive attach.
+    let id = Uuid::from_u128(2);
+    crate::terminal::on_event(&mut app, host, crate::client::EVENT_CONN_LOST, &serde_json::Value::Null);
+    app.hub.disconnect(host);
+    device.attachments.lock().unwrap().clear();
+    app.hub.connect(host, device.clone());
+    let until = Instant::now() + Duration::from_secs(5);
+    while !app.hub.state(host).is_connected() {
+        assert!(Instant::now() < until, "second handshake timed out");
+        std::thread::yield_now();
+    }
+    ctx.run_ui(egui::RawInput::default(), |ui| crate::terminal::show_readonly(&mut app, ui, host, id))
+        .textures_delta
+        .clear();
+    while device.attachments.lock().unwrap().is_empty() {
+        assert!(Instant::now() < until, "preview did not attach");
+        std::thread::yield_now();
+    }
+    assert_eq!(*device.attachments.lock().unwrap(), [(id, false)]);
+    assert!(crate::terminal::attached_live(&app, host, id).is_none());
+    app.hub.disconnect(host);
+
+    let legacy =
+        std::sync::Arc::new(FourWorkerHost { legacy: true, sessions: device.sessions.clone(), ..Default::default() });
+    app.terms = Default::default();
+    app.hub.connect(host, legacy.clone());
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (_, tasks) = app.hub.pump();
+        for task in tasks {
+            task(&mut app);
+        }
+        frame(&ctx, &mut app, ws, size, vec![]);
+        if legacy.attachments.lock().unwrap().len() == 4
+            && (1..=4).all(|n| crate::terminal::live(&app, host, Uuid::from_u128(n)).is_some())
+        {
+            break;
+        }
+        assert!(Instant::now() < until, "legacy snapshots did not arrive");
+        std::thread::yield_now();
+    }
+    assert!(legacy.attachments.lock().unwrap().iter().all(|(_, interactive)| !interactive));
+    frame(&ctx, &mut app, ws, size, vec![Event::Text("legacy".into())]);
+    assert!(legacy.inputs.lock().unwrap().is_empty());
+    assert!(crate::terminal::attached_live(&app, host, id).is_none());
+    app.hub.disconnect(host);
+}

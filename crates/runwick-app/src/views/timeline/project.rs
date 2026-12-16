@@ -114,6 +114,7 @@ fn resume_card(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
                     let running = r.last.as_ref().is_some_and(|l| l.running);
                     let resumable = r.last.as_ref().is_some_and(|l| {
                         !l.running
+                            && l.surviving_run.is_none()
                             && l.session.tool.is_agent()
                             && l.session.provider_conv_id.is_some()
                             && l.workspace_exists
@@ -125,6 +126,8 @@ fn resume_card(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
                     }
                     let why_resume = if running {
                         "실행 중이에요. '살아 있는 실행 열기'를 쓰세요"
+                    } else if r.last.as_ref().is_some_and(|l| l.surviving_run.is_some()) {
+                        "이전 프로세스가 끝나면 재개할 수 있어요"
                     } else if r.last.as_ref().is_some_and(|l| !l.workspace_exists) {
                         "작업 폴더를 찾을 수 없어 재개할 수 없어요"
                     } else {

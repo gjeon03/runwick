@@ -35,19 +35,25 @@ pub fn register(r: &mut Router) {
 
 /// Stop the runs (when asked; refused while runs are alive otherwise) and exit the host.
 pub async fn shutdown(host: &std::sync::Arc<crate::host::Host>, stop_runs: bool) -> Result<ShutdownReport, RpcError> {
-    let running = host.sessions.running_ids();
-    if !running.is_empty() && !stop_runs {
-        return Err(RpcError::new(codes::BUSY, format!("실행 중인 작업 {}개가 있어 종료하지 않았어요", running.len())));
-    }
-    // Stop runs first: "작업까지 종료" must not wait on the network.
-    let report = crate::sessions::stop_all(host).await;
+    let guard = host.sessions.begin_shutdown(stop_runs)?;
+    let report = if stop_runs {
+        // Stop runs first: "작업까지 종료" must not wait on the network.
+        crate::sessions::stop_all(host).await
+    } else {
+        let h = host.clone();
+        tokio::task::spawn_blocking(move || h.sessions.finish_idle_terminals()).await.map_err(RpcError::internal)??;
+        crate::records::finish_pending(host).await?;
+        ShutdownReport::default()
+    };
+    host.sessions.check_shutdown_records()?;
+    guard.confirm();
     let host = host.clone();
     tokio::spawn(async move {
         // Let the response reach the client before the listener closes.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         // Pending automatic sync, bounded; an unfinished one resumes at the next start.
         crate::sync::on_shutdown(&host).await;
-        host.shutdown.notify_waiters();
+        host.shutdown.notify_one();
     });
     Ok(report)
 }

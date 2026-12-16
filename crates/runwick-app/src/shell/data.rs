@@ -6,10 +6,10 @@ use crate::client::{HostKey, Query};
 use crate::state::WsKey;
 use crate::theme::Tone;
 use runwick_core::Ts;
-use runwick_core::api::projects::{Project, ProjectId, ProjectKind, ProjectsList, Workspace, WorkspaceQuery, WorkspacesList};
-use runwick_core::api::sessions::{
-    AttentionKind, Phase, Session, SessionInfo, SessionLive, SessionQuery, SessionsList, Tool,
+use runwick_core::api::projects::{
+    Project, ProjectId, ProjectKind, ProjectsList, Workspace, WorkspaceQuery, WorkspacesList,
 };
+use runwick_core::api::sessions::{AttentionKind, Phase, Session, SessionInfo, SessionLive, SessionQuery, Tool};
 use runwick_core::api::tools::{ToolInfo, ToolsList, ToolsQuery};
 
 pub fn projects(app: &mut App) -> Query<Vec<Project>> {
@@ -24,12 +24,12 @@ pub fn workspaces(app: &mut App) -> Query<Vec<Workspace>> {
 /// Every session a host knows (tabs closed included, archived excluded).
 pub fn all_sessions(app: &mut App, host: HostKey) -> Query<Vec<SessionInfo>> {
     let q = SessionQuery { include_hidden: true, ..Default::default() };
-    app.hub.query::<SessionsList>(host, &q)
+    app.hub.session_list(host, &q)
 }
 
 pub fn sessions_in(app: &mut App, ws: WsKey) -> Query<Vec<SessionInfo>> {
     let q = SessionQuery { workspace_id: Some(ws.id), include_hidden: true, ..Default::default() };
-    app.hub.query::<SessionsList>(ws.host, &q)
+    app.hub.session_list(ws.host, &q)
 }
 
 pub fn tools(app: &mut App, host: HostKey) -> Query<Vec<ToolInfo>> {
@@ -59,15 +59,7 @@ pub fn project_of(list: &[Project], id: ProjectId) -> Option<&Project> {
 
 /// Runtime state with the newest `session.live` the terminal views have seen applied.
 pub fn live_of(app: &App, host: HostKey, info: &SessionInfo) -> Option<SessionLive> {
-    crate::terminal::live(app, host, info.session.id).or_else(|| info.live.clone())
-}
-
-pub fn tool_mark(tool: Tool) -> &'static str {
-    match tool {
-        Tool::Claude => "Cl",
-        Tool::Codex => "Cx",
-        Tool::Shell => "$",
-    }
+    app.terms.live_for(host, info).cloned()
 }
 
 /// How a session is doing, in words and tone.
@@ -144,6 +136,7 @@ fn status_at(s: &Session, live: Option<&SessionLive>, now: Ts) -> Status {
             _ if !l.leftovers.is_empty() => {
                 Status::new(Tone::Recover, format!("남은 프로세스 {}개", l.leftovers.len()), false, false)
             }
+            _ if l.exit_record_pending => Status::new(Tone::Recover, "종료 기록 저장 중", false, false),
             (Some(_), _) => Status::new(Tone::Recover, "시작 실패", false, false),
             (None, Some(code)) if code != 0 => {
                 Status::new(Tone::Waiting, format!("실행 종료 · 코드 {code}"), false, false)

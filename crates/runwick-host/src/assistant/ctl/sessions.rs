@@ -619,15 +619,18 @@ fn leftovers(live: Option<&SessionLive>) -> Result<(), RpcError> {
 /// Stop a run, always with the person's permission and never by force.
 async fn stop(host: &Arc<Host>, me: SessionId, target: &str) -> Result<(), RpcError> {
     let s = refs::find_session(&host.store, target)?;
-    let state = state_of(host.sessions.live(host, s.id).as_ref());
+    let live = host.sessions.live(host, s.id);
+    let state = state_of(live.as_ref());
     if state == SessionState::Stopped {
         return Err(RpcError::invalid("실행 중이 아니에요 / it is not running"));
     }
+    let expected = live.and_then(|l| l.run).ok_or_else(|| busy("실행이 끝났어요"))?;
     let (summary, detail) = (format!("세션 멈추기 · {}", s.title), about(host, &s, state)?);
     let run = {
         let (host, id) = (host.clone(), s.id);
         async move {
-            sessions::stop_session(&host, id, false).await?;
+            sessions::stop_expected(&host, id, false, Some(expected), runwick_core::api::sessions::AfterStop::Keep)
+                .await?;
             let live = host.sessions.live(&host, id);
             if state_of(live.as_ref()) != SessionState::Stopped {
                 return Err(busy("멈추지 않았어요. 창에서 확인해 주세요 / it still runs; look at it in the window"));
@@ -668,6 +671,9 @@ mod tests {
     #[test]
     fn a_state_is_one_word_about_the_run() {
         let live = |phase| SessionLive {
+            last_run: None,
+            exit_record_pending: false,
+            run: None,
             id: uuid::Uuid::nil(),
             phase,
             busy: false,
@@ -680,6 +686,7 @@ mod tests {
             unread: false,
             error: None,
             error_kind: None,
+            retry_resume: None,
             input_owner_client: None,
             foreground_job: false,
             input_prompt: false,

@@ -83,7 +83,7 @@ pub fn show_modal(app: &mut App, ctx: &egui::Context, modal: &Modal) -> bool {
         Modal::SplitWork { ws } => split::show_modal(app, ctx, *ws),
         Modal::Refresh { host, session } => refresh::show_modal(app, ctx, *host, *session),
         Modal::Quit => lifecycle::show_quit_modal(app, ctx),
-        Modal::Resume => lifecycle::show_resume_modal(app, ctx),
+        Modal::Resume(target) => lifecycle::show_resume_modal(app, ctx, *target),
         Modal::Update => update::show_modal(app, ctx),
         Modal::AddDevice => devices::show_add_modal(app, ctx),
         Modal::Rename { target } => crate::shell::show_rename_modal(app, ctx, target),

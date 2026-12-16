@@ -110,10 +110,107 @@ pub struct Attention {
     pub since: Ts,
 }
 
+/// Identifies one launch even when a host restarts and session sequence numbers start over.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunIdentity {
+    pub instance: Uuid,
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendDraft {
+    pub id: SessionId,
+    pub run: RunIdentity,
+    pub attempt: Uuid,
+    pub text: DraftInput,
+}
+
+/// A string from an older window represents explicit keys. Pasted spans carry their own
+/// wire type so a host that only accepts strings cannot accidentally execute them as keys.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum DraftInput {
+    Keys(String),
+    Mixed { parts: Vec<DraftPart>, confirm_lines: bool },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftPart {
+    Keys(String),
+    Paste(String),
+}
+
+impl From<&str> for DraftInput {
+    fn from(text: &str) -> Self {
+        Self::Keys(text.to_owned())
+    }
+}
+
+impl DraftInput {
+    /// Prepare the entire write before any key reaches the PTY.
+    pub fn encode(&self, bracketed: bool) -> Result<Vec<u8>, DraftDelivery> {
+        let mut bytes = Vec::new();
+        match self {
+            Self::Keys(t) => bytes = t.replace('\n', "\r").into_bytes(),
+            Self::Mixed { parts, confirm_lines } => {
+                for part in parts {
+                    match part {
+                        DraftPart::Keys(t) => bytes.extend(t.replace('\n', "\r").bytes()),
+                        DraftPart::Paste(t) => {
+                            if !confirm_lines && paste_needs_confirm(t, bracketed) {
+                                return Err(DraftDelivery::ConfirmPaste);
+                            }
+                            bytes.extend(paste_bytes(t, bracketed));
+                        }
+                    }
+                }
+            }
+        }
+        if bytes.is_empty() {
+            return Err(DraftDelivery::Rejected("초안이 비어 있어요.".into()));
+        }
+        Ok(bytes)
+    }
+}
+
+pub fn paste_needs_confirm(text: &str, bracketed: bool) -> bool {
+    !bracketed && text.contains(['\n', '\r'])
+}
+
+pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    // A pasted ESC or 8-bit CSI must not end the bracketed input early.
+    let clean: String = text.chars().filter(|c| *c != '\x1b' && *c != '\u{9b}').collect();
+    if bracketed {
+        format!("\x1b[200~{clean}\x1b[201~").into_bytes()
+    } else {
+        clean.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftDelivery {
+    Written,
+    /// The current terminal would execute pasted line breaks. Nothing has been written.
+    ConfirmPaste,
+    /// No bytes from this attempt reached the PTY.
+    Rejected(String),
+    /// Some bytes may already be in the terminal.
+    Uncertain,
+}
+
 /// Runtime state that changes often. Sent in `session.live` events.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionLive {
     pub id: SessionId,
+    /// Last launch witnessed on this host, retained when its PTY is gone.
+    #[serde(default)]
+    pub last_run: Option<RunIdentity>,
+    #[serde(default)]
+    pub exit_record_pending: bool,
+    #[serde(default)]
+    pub run: Option<RunIdentity>,
     pub phase: Phase,
     /// Output observed within the last few seconds.
     pub busy: bool,
@@ -132,6 +229,9 @@ pub struct SessionLive {
     /// Why the run could not start, so clients can tell "CLI not installed" from app errors.
     #[serde(default)]
     pub error_kind: Option<StartErrorKind>,
+    /// Whether the failed attempt requested the original provider conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_resume: Option<bool>,
     /// Host connection id of the client holding keyboard input (compare with
     /// `HostInfo::client_id` to know whether this client owns it).
     #[serde(default)]
@@ -163,10 +263,19 @@ pub enum StartErrorKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SurvivingRun {
+    pub pid: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionInfo {
     pub session: Session,
     /// None when the host has no runtime state (record only).
     pub live: Option<SessionLive>,
+    /// A verified process from another host instance still runs on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surviving_run: Option<SurvivingRun>,
     /// Stored messages exist, including history imported without a provider conversation id.
     #[serde(default)]
     pub has_messages: bool,
@@ -182,7 +291,10 @@ impl SessionInfo {
     /// Shared by session menus, the failure banner and the host's handoff preflight.
     /// `live` may be newer than the queried record (from a live event).
     pub fn continuation(&self, live: Option<&SessionLive>) -> Option<Continuation> {
-        if !self.session.tool.is_agent() || live.is_some_and(|l| matches!(l.phase, Phase::Starting | Phase::Running)) {
+        if self.surviving_run.is_some()
+            || !self.session.tool.is_agent()
+            || live.is_some_and(|l| matches!(l.phase, Phase::Starting | Phase::Running))
+        {
             return None;
         }
         let cannot_resume = self.session.provider_conv_id.as_deref().is_none_or(str::is_empty)
@@ -204,6 +316,10 @@ pub struct HandoffSession {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SessionQuery {
+    /// Limit to running, interrupted or attention-worthy sessions, plus the listed
+    /// collaboration participants. Omit to browse every session in scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_for: Option<Vec<SessionId>>,
     #[serde(default)]
     pub project_id: Option<ProjectId>,
     #[serde(default)]
@@ -212,6 +328,26 @@ pub struct SessionQuery {
     pub include_hidden: bool,
     #[serde(default)]
     pub include_archived: bool,
+}
+
+/// Continue in the database's original (creation time, UUID) order.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionListCursor {
+    pub after: SessionId,
+    pub revision: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SessionListRequest {
+    pub query: SessionQuery,
+    #[serde(default)]
+    pub cursor: Option<SessionListCursor>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionListPage {
+    pub rows: Vec<SessionInfo>,
+    pub next: Option<SessionListCursor>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -256,6 +392,19 @@ pub struct Stop {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloseIdleShell {
+    pub id: SessionId,
+    pub run: RunIdentity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseShellResult {
+    Stopped,
+    Confirm,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Restart {
     pub id: SessionId,
     /// Resume the same provider conversation (`claude --resume`, `codex resume`).
@@ -263,6 +412,44 @@ pub struct Restart {
     pub resume: bool,
     pub cols: u16,
     pub rows: u16,
+}
+
+/// What the requester saw before authorizing a replacement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpectedRun {
+    Running(RunIdentity),
+    Ended { ended_at: Option<Ts>, last_run: Option<RunIdentity> },
+}
+
+impl ExpectedRun {
+    pub fn ended(info: &SessionInfo) -> Self {
+        Self::Ended { ended_at: info.session.ended_at, last_run: info.live.as_ref().and_then(|l| l.last_run) }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestartObserved {
+    pub restart: Restart,
+    pub expected: ExpectedRun,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StopObserved {
+    pub stop: Stop,
+    pub run: RunIdentity,
+    #[serde(default)]
+    pub after: AfterStop,
+}
+
+/// Follow-up to a confirmed stop, while the same session change is still held.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterStop {
+    #[default]
+    Keep,
+    Hide,
+    Archive,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -298,14 +485,20 @@ pub struct ScreenQuery {
 }
 
 method!(SessionsList, "sessions.list", SessionQuery => Vec<SessionInfo>, [topic::SESSIONS]);
+method!(SessionsListPage, "sessions.list_page", SessionListRequest => SessionListPage, [topic::SESSIONS]);
 method!(SessionsGet, "sessions.get", crate::api::projects::ById => SessionInfo, [topic::SESSIONS]);
 method!(SessionsStart, "sessions.start", StartSession => SessionInfo);
 method!(SessionsHandoff, "sessions.handoff", HandoffSession => SessionInfo);
 method!(SessionsAttach, "sessions.attach", Attach => SessionLive);
+method!(SessionsAttachObserved, "sessions.attach_observed", Attach => SessionLive);
+method!(SessionsSendDraft, "sessions.send_draft", SendDraft => DraftDelivery);
 method!(SessionsDetach, "sessions.detach", crate::api::projects::ById => ());
 method!(SessionsResize, "sessions.resize", Resize => ());
 method!(SessionsStop, "sessions.stop", Stop => ());
+method!(SessionsCloseIdleShell, "sessions.close_idle_shell", CloseIdleShell => CloseShellResult);
 method!(SessionsRestart, "sessions.restart", Restart => SessionInfo);
+method!(SessionsRestartObserved, "sessions.restart_observed", RestartObserved => SessionInfo);
+method!(SessionsStopObserved, "sessions.stop_observed", StopObserved => ());
 method!(SessionsUpdate, "sessions.update", SessionUpdate => Session);
 method!(SessionsTakeInput, "sessions.take_input", crate::api::projects::ById => ());
 method!(SessionsView, "sessions.view", View => ());

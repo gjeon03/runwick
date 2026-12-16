@@ -100,7 +100,11 @@ pub async fn handle_client_from<R, W>(
         decoder.push(&buf[..n]);
         loop {
             match decoder.next_frame() {
-                Ok(Some(frame)) => on_frame(&host, &router, &client, frame),
+                Ok(Some(frame)) => {
+                    if on_frame(&host, &router, &client, frame) {
+                        break 'read;
+                    }
+                }
                 Ok(None) => break,
                 Err(e) => {
                     tracing::warn!(client = client.id, "bad frame, closing: {e}");
@@ -125,7 +129,7 @@ fn too_large_answer(frame: &Frame) -> Option<Vec<u8>> {
     Frame::Message(Message::Res { id: *id, body: ResBody::Err(err) }).encode().ok()
 }
 
-fn on_frame(host: &Arc<Host>, router: &Arc<Router>, client: &Arc<Client>, frame: Frame) {
+fn on_frame(host: &Arc<Host>, router: &Arc<Router>, client: &Arc<Client>, frame: Frame) -> bool {
     match frame {
         Frame::Message(Message::Req { id, method, params }) => {
             // Requests run concurrently; settle a window claim before any later request of
@@ -149,11 +153,13 @@ fn on_frame(host: &Arc<Host>, router: &Arc<Router>, client: &Arc<Client>, frame:
                 client.send(Frame::Message(Message::Res { id, body }));
             });
         }
-        Frame::Input { session, data } => crate::sessions::on_input(host, client, session, data),
+        Frame::Input { session, data } => return crate::sessions::on_input(host, client, session, data),
+        Frame::RunInput { session, run, data } => crate::sessions::on_run_input(host, client, session, run, data),
         Frame::Message(_) | Frame::Output { .. } => {
             tracing::debug!(client = client.id, "ignored unexpected frame from client");
         }
     }
+    false
 }
 
 #[cfg(test)]

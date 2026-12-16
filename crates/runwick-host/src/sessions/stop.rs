@@ -20,7 +20,7 @@
 use super::pty::{self, Member, Proc};
 use super::rt::Rt;
 use super::run;
-use runwick_core::api::sessions::Phase;
+use runwick_core::api::sessions::{Phase, RunIdentity, Tool};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -62,7 +62,7 @@ impl Target {
     }
 
     /// Everything of the run that is still alive, once each ("name (pid N)").
-    fn survivors(&self) -> Vec<String> {
+    fn survivors(&self) -> (Vec<String>, Vec<Proc>) {
         let mut out: Vec<Member> = pty::session_members(self.sid);
         for p in self.living_family() {
             if !out.iter().any(|m| m.pid == p.pid) {
@@ -70,19 +70,26 @@ impl Target {
             }
         }
         let mut lines: Vec<String> = out.iter().map(describe).collect();
+        let mut identities: Vec<Proc> = out.iter().filter_map(|m| pty::proc(m.pid)).collect();
         let known: Vec<u32> = out.iter().map(|m| m.pid).chain(self.family.iter().map(|p| p.pid)).collect();
         let marker = runwick_core::paths::ENV_SESSION_ID;
         for m in pty::carrying_env(marker, &self.session.to_string(), &known) {
             lines.push(format!("{} · 세션에서 떨어져 계속 실행 중", describe(&m)));
+            identities.extend(pty::proc(m.pid));
         }
-        lines
+        (lines, identities)
     }
 }
 
 /// Stop the run: hang up, wait up to `grace` (zero kills right away), then kill what is left
 /// of it. `None` when nothing was running.
 pub async fn stop(rt: &Arc<Rt>, grace: Duration) -> Option<Outcome> {
-    let mut target = hang_up(rt)?;
+    stop_if(rt, grace, None).await
+}
+
+/// A tab's implicit stop carries the run the window saw at its prompt.
+pub async fn stop_if(rt: &Arc<Rt>, grace: Duration, idle_shell: Option<RunIdentity>) -> Option<Outcome> {
+    let mut target = hang_up(rt, idle_shell)?;
     let deadline = Instant::now() + grace;
     while !ended(rt, &mut target) && Instant::now() < deadline {
         tokio::time::sleep(POLL).await;
@@ -99,16 +106,28 @@ pub async fn stop(rt: &Arc<Rt>, grace: Duration) -> Option<Outcome> {
             tokio::time::sleep(POLL).await;
         }
     }
-    out.leftovers = target.survivors();
+    let (lines, identities) = target.survivors();
+    out.leftovers = lines;
+    rt.lock().leftover_processes = identities;
     Some(out)
 }
 
 /// Note the run's family, then SIGHUP the run, its foreground job and the family.
-fn hang_up(rt: &Rt) -> Option<Target> {
+fn hang_up(rt: &Rt, idle_shell: Option<RunIdentity>) -> Option<Target> {
     let st = rt.lock();
     let run = st.run.as_ref()?;
+    if idle_shell.is_some_and(|id| id != run.identity || rt.tool != Tool::Shell) {
+        return None;
+    }
     let mut target = Target { session: rt.id, sid: run.pid, run: pty::proc(run.pid), family: Vec::new() };
     target.follow();
+    // Recheck the terminal itself just before signalling, while new host input and a
+    // replacement run cannot enter. An unavailable foreground group also needs confirmation.
+    if idle_shell.is_some()
+        && (target.run.as_ref().is_none_or(|p| !pty::alive(p)) || pty::foreground_group(&run.master) != Some(run.pid))
+    {
+        return None;
+    }
     pty::signal_group(run.pid, libc::SIGHUP);
     if let Some(job) = pty::foreground_group(&run.master).filter(|g| *g != run.pid) {
         pty::signal_group(job, libc::SIGHUP);

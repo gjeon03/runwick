@@ -6,7 +6,6 @@
 //! while the title is still the default) > the program's title (shells only) > the default.
 
 use super::rt::{BUSY_WINDOW, Rt};
-use super::term::Size;
 use super::{attention, record, screens};
 use crate::host::Host;
 use runwick_core::api::sessions::{Attention, EVENT_LIVE, SessionLive, Tool};
@@ -19,8 +18,6 @@ const MIN_EMIT_GAP: Duration = Duration::from_millis(100);
 const SCAN_GAP: Duration = Duration::from_millis(250);
 const TITLE_SETTLE: Duration = Duration::from_millis(800);
 const TOUCH_GAP: Duration = Duration::from_secs(30);
-/// Save the screen this long after output stops.
-const SAVE_QUIET: Duration = Duration::from_secs(1);
 
 pub async fn run(host: Arc<Host>) {
     loop {
@@ -39,9 +36,8 @@ pub async fn run(host: Arc<Host>) {
 
 /// Process every session; returns when the next timed step is due.
 fn tick(host: &Arc<Host>, now: Instant) -> Option<Instant> {
-    let mut next: Option<Instant> = None;
+    let (mut records_changed, mut next) = host.sessions.survivors.lock().unwrap().poll(now);
     let mut due = |at: Instant| next = Some(next.map_or(at, |n| n.min(at)));
-    let mut records_changed = false;
     for rt in host.sessions.all() {
         let work = step(host, &rt, now, &mut due);
         if let Some(title) = work.title {
@@ -50,10 +46,10 @@ fn tick(host: &Arc<Host>, now: Instant) -> Option<Instant> {
         if let Some(at) = work.touch {
             let _ = record::touch(&host.store, rt.id, &at);
         }
-        if let Some((version, size, bytes)) = work.screen
-            && let Err(e) = screens::save(rt.id, version, size, &bytes)
-        {
-            tracing::warn!(session = %rt.id, "cannot save the screen: {e}");
+        if let Some(screen) = work.screen {
+            screen.persist(&rt);
+            // The I/O may have failed or raced new output. Recheck the resulting deadline.
+            host.sessions.wake();
         }
         if let Some(live) = work.emit {
             host.bus.event(EVENT_LIVE, runwick_core::rpc::to_value(&live));
@@ -67,7 +63,7 @@ fn tick(host: &Arc<Host>, now: Instant) -> Option<Instant> {
 
 #[derive(Default)]
 struct Work {
-    screen: Option<(u64, Size, Vec<u8>)>,
+    screen: Option<screens::Snapshot>,
     title: Option<String>,
     touch: Option<runwick_core::Ts>,
     emit: Option<SessionLive>,
@@ -92,7 +88,7 @@ fn step(host: &Host, rt: &Rt, now: Instant, due: &mut impl FnMut(Instant)) -> Wo
             st.screen_dirty = false;
             st.last_scan = Some(now);
             let (found, prompt) = if st.run.is_some() {
-                let (lines, cursor) = (st.term.screen_lines(), st.term.cursor_row());
+                let (lines, cursor) = (st.screen.model().screen_lines(), st.screen.model().cursor_row());
                 // The same check delivery uses, so the label and delivery never disagree.
                 (attention::detect(rt.tool, &lines, cursor), attention::ready_for_input(rt.tool, &lines, cursor))
             } else {
@@ -128,15 +124,11 @@ fn step(host: &Host, rt: &Rt, now: Instant, due: &mut impl FnMut(Instant)) -> Wo
     }
 
     // Keep the screen file current: once output pauses, or every so often while it streams.
-    if st.run.is_some() && st.content_seq != st.saved_seq {
-        let quiet_at = st.last_output.map_or(now, |t| t + SAVE_QUIET);
-        let gap_at = st.last_save.map_or(now, |t| t + screens::SAVE_GAP);
-        if now >= quiet_at || now >= gap_at {
-            st.saved_seq = st.content_seq;
-            st.last_save = Some(now);
-            work.screen = Some((st.content_seq, st.term.size(), st.term.snapshot_with_history(screens::HISTORY)));
+    if let Some(at) = st.screen.deadline() {
+        if now >= at {
+            work.screen = st.screen.snapshot_if_changed();
         } else {
-            due(quiet_at.min(gap_at));
+            due(at);
         }
     }
 

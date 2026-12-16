@@ -623,7 +623,12 @@ fn messages_are_a_union_and_never_duplicated() {
     b.sync();
 
     a.message(s, 1, "둘째 답");
-    a.message(s, 2, "셋째 답");
+    let last_answer = a.message(s, 2, "셋째 답");
+    let pin = a.pin(p, "마지막 답변");
+    a.exec(
+        "UPDATE pins SET kind = 'message', message_id = ?1, session_id = ?2, text = '셋째 답' WHERE id = ?3",
+        params![last_answer, s, pin],
+    );
     // B works in the same project with its own session.
     let bws = b.store.with(|c| super::kinds::sessions::default_workspace(c, p)).unwrap();
     let bs = b.session(p, bws, "B의 세션");
@@ -648,6 +653,13 @@ fn messages_are_a_union_and_never_duplicated() {
     // Messages are found by search on the other computer.
     let hits = b.count(r#"SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH '"셋째 답"'"#);
     assert_eq!(hits, 1);
+    let (messages, pins) = crate::records::handoff_records(&b.store, s).unwrap();
+    let last = messages.last().unwrap();
+    assert_eq!((last.id, last.text.as_str()), (last_answer, "셋째 답"));
+    assert_eq!((pins[0].id, pins[0].message_id, pins[0].source_available), (pin, Some(last.id), true));
+    let original: Uuid =
+        b.store.with(|c| c.query_row("SELECT origin_host FROM sessions WHERE id = ?1", [s], |r| r.get(0))).unwrap();
+    assert_eq!(original, a.device.host_id);
     // B never writes A's session files.
     let file = super::kinds::sessions::path_of(p, s);
     let log = b.git.text(&b.wc(), &["log", "--format=%an", "--", &file]).unwrap();

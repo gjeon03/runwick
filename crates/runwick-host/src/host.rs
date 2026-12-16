@@ -2,6 +2,7 @@
 
 use crate::store::Store;
 use runwick_core::api::host::HostInfo;
+use runwick_core::api::sessions::RunIdentity;
 use runwick_core::rpc::Message;
 use runwick_core::wire::Frame;
 use std::collections::{HashMap, HashSet};
@@ -36,6 +37,8 @@ pub struct Client {
     queued_output: AtomicUsize,
     /// Sessions whose output was dropped because the queue was full.
     lagging: Mutex<HashSet<Uuid>>,
+    /// Untagged input from older clients cannot distinguish two runs on one connection.
+    legacy_input_runs: Mutex<HashMap<Uuid, RunIdentity>>,
 }
 
 impl Client {
@@ -50,7 +53,12 @@ impl Client {
             tx,
             queued_output: AtomicUsize::new(0),
             lagging: Mutex::new(HashSet::new()),
+            legacy_input_runs: Mutex::default(),
         }
+    }
+
+    pub fn bind_legacy_input(&self, session: Uuid, run: RunIdentity) -> RunIdentity {
+        *self.legacy_input_runs.lock().unwrap_or_else(|e| e.into_inner()).entry(session).or_insert(run)
     }
 
     pub fn set_window_refusal(&self, refusal: Option<(runwick_core::api::host::WindowRefusal, bool)>) {
@@ -185,6 +193,7 @@ impl Bus {
 
 pub struct Host {
     pub info: HostInfo,
+    pub(crate) instance_id: Uuid,
     pub store: Store,
     pub bus: Bus,
     pub sessions: crate::sessions::Manager,
@@ -200,6 +209,7 @@ impl Host {
     pub fn new(info: HostInfo, store: Store) -> Arc<Self> {
         Arc::new(Self {
             info,
+            instance_id: Uuid::new_v4(),
             store,
             bus: Bus::default(),
             sessions: crate::sessions::Manager::default(),

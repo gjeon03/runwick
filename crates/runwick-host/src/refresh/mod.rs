@@ -111,7 +111,8 @@ pub fn register(r: &mut Router) {
         let host = ctx.host.clone();
         tokio::task::spawn_blocking(move || plan(&host, t.session)).await.map_err(RpcError::internal)?
     });
-    r.add::<RefreshStart, _, _>(start);
+    r.add::<RefreshStart, _, _>(|ctx: Ctx, p: StartParams| start(ctx, p, None));
+    r.add::<RefreshStartObserved, _, _>(|ctx: Ctx, p: RefreshObserved| start(ctx, p.start, Some(p.run)));
     r.add::<RefreshCancel, _, _>(|ctx: Ctx, t: Target| async move {
         if job::cancel(t.session)? {
             ctx.host.bus.changed(&[TOPIC]);
@@ -130,10 +131,17 @@ pub fn register(r: &mut Router) {
     });
 }
 
-async fn start(ctx: Ctx, p: StartParams) -> Result<Job, RpcError> {
+async fn start(
+    ctx: Ctx,
+    p: StartParams,
+    expected: Option<runwick_core::api::sessions::RunIdentity>,
+) -> Result<Job, RpcError> {
     let host = ctx.host.clone();
     let session = p.session;
     let plan = tokio::task::spawn_blocking(move || plan(&host, session)).await.map_err(RpcError::internal)??;
+    if expected.is_some() && plan.run != expected {
+        return Err(RpcError::invalid("실행이 바뀌었어요. 현재 세션에서 새로고침을 다시 선택해 주세요"));
+    }
     if p.verify_only {
         if plan.state == RunState::Ended {
             return Err(RpcError::invalid("실행 중이 아니라 다시 확인할 수 없어요"));
@@ -159,10 +167,12 @@ async fn start(ctx: Ctx, p: StartParams) -> Result<Job, RpcError> {
         finished_at: None,
         message: None,
     };
+    let run = plan.run.ok_or_else(|| RpcError::invalid("새로고침할 실행이 끝났어요"))?;
     job::insert(job.clone())?;
     tracing::info!(%session, when = ?p.when, verify_only = p.verify_only, "session refresh requested");
     ctx.host.bus.changed(&[TOPIC]);
     let exec = job::Exec {
+        run,
         session,
         job: job.id,
         when: p.when,
@@ -295,6 +305,7 @@ pub fn plan(host: &Host, id: SessionId) -> Result<Plan, RpcError> {
     let mcp_changes = run.map(|r| config::diff(&r.mcp, &config::snapshot(&files, s.tool, &s.cwd)));
     let (project_name, workspace_name) = names(host, &s);
     Ok(Plan {
+        run: live.as_ref().and_then(|l| l.run),
         session: id,
         project_id: s.project_id,
         workspace_id: s.workspace_id,
@@ -413,6 +424,9 @@ mod tests {
     #[test]
     fn run_state_reads_live_state() {
         let live = |phase, busy, attention: Option<AttentionKind>| SessionLive {
+            last_run: None,
+            exit_record_pending: false,
+            run: None,
             id: Uuid::nil(),
             phase,
             busy,
@@ -429,6 +443,7 @@ mod tests {
             unread: false,
             error: None,
             error_kind: None,
+            retry_resume: None,
             input_owner_client: None,
             foreground_job: false,
             input_prompt: false,

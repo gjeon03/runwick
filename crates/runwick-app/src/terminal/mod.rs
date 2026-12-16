@@ -18,6 +18,7 @@ mod banner;
 mod boxdraw;
 mod find;
 mod input;
+pub(crate) use input::order_ime_keys;
 mod model;
 mod render;
 mod resize;
@@ -41,7 +42,7 @@ use crate::App;
 use crate::client::{EVENT_CONN_LOST, EVENT_CONN_READY, HostKey};
 use runwick_core::api::projects::ById;
 use runwick_core::api::sessions::{
-    EVENT_LIVE, SessionId, SessionLive, SessionsDetach, SessionsView, View as ViewParams,
+    EVENT_LIVE, RunIdentity, SessionId, SessionInfo, SessionLive, SessionsDetach, SessionsView, View as ViewParams,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -69,6 +70,13 @@ pub fn on_event(app: &mut App, host: HostKey, topic: &str, data: &Value) {
         if let Ok(live) = serde_json::from_value::<SessionLive>(data.clone()) {
             let key = (host, live.id);
             let me = app.hub.state(host).info().map(|i| i.client_id);
+            if let Some(view) = app.terms.views.get_mut(&key)
+                && view.attached.is_some()
+                && view.snapshot_run != live.run
+            {
+                // Output belongs to a different process. Only another applied snapshot can enable typing.
+                view.lost();
+            }
             if let Some(view) = app.terms.views.get(&key)
                 && view.attached.is_some()
                 && live.input_owner_client != me
@@ -84,6 +92,11 @@ pub fn on_event(app: &mut App, host: HostKey, topic: &str, data: &Value) {
 }
 
 impl Terminals {
+    /// Prefer the latest host event over the runtime state in the session list.
+    pub fn live_for<'a>(&'a self, host: HostKey, info: &'a SessionInfo) -> Option<&'a SessionLive> {
+        self.live.get(&(host, info.session.id)).or(info.live.as_ref())
+    }
+
     /// The connection to `host` dropped or was made again: runtime state seen before may be
     /// stale (a restarted host has no runs), so forget it until fresh events or attach answers
     /// arrive. Views keep their last screen and attach again.
@@ -97,20 +110,24 @@ impl Terminals {
     }
 }
 
+pub(crate) fn composing(app: &App, host: HostKey, id: SessionId) -> bool {
+    app.terms.views.get(&(host, id)).is_some_and(View::composing)
+}
+
 /// Body of a terminal tab.
 pub fn show_tab(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId, _tab: crate::state::TabId) {
-    view::show(app, ui, host, session, Mode::Interactive, true);
+    view::show(app, ui, host, session, Mode::Interactive, true, ui.max_rect());
 }
 
 /// Body of a device's terminal tab under a banner that already says how the connection is:
 /// the terminal leaves out its own connection chip so the cue is not shown twice.
 pub fn show_tab_below_banner(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId) {
-    view::show(app, ui, host, session, Mode::Interactive, false);
+    view::show(app, ui, host, session, Mode::Interactive, false, ui.max_rect());
 }
 
 /// Read-only preview (S05 worker peek): no input or resizing; the caller labels it.
 pub fn show_readonly(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId) {
-    view::show(app, ui, host, session, Mode::ReadOnly, true);
+    view::show(app, ui, host, session, Mode::ReadOnly, true, ui.max_rect());
 }
 
 /// Newest runtime state of a session seen by the terminal views.
@@ -121,6 +138,18 @@ pub fn any_busy(app: &App) -> bool {
 
 pub fn live(app: &App, host: HostKey, session: SessionId) -> Option<SessionLive> {
     app.terms.live.get(&(host, session)).cloned()
+}
+
+/// Live state for the snapshot this interactive terminal received on the current connection.
+pub fn attached_live(app: &App, host: HostKey, session: SessionId) -> Option<&SessionLive> {
+    let view = app.terms.views.get(&(host, session))?;
+    let conn = app.hub.conn(host)?;
+    let live = app.terms.live.get(&(host, session))?;
+    (conn.state().is_connected() && view.shows_snapshot(conn.generation(), live.run)).then_some(live)
+}
+
+pub(crate) fn input_update_needed(app: &App, host: HostKey, session: SessionId) -> bool {
+    app.terms.views.get(&(host, session)).is_some_and(|v| v.legacy_host)
 }
 
 /// Give keyboard focus to a session's terminal the next time it is drawn.
@@ -173,8 +202,7 @@ pub fn end_frame(app: &mut App) {
             view.has_focus = false;
             let hidden = view.last_shown.elapsed();
             if view.attached.is_some() && hidden > DETACH_AFTER {
-                view.attached = None;
-                view.viewing_sent = None;
+                view.lost();
                 detach.push(*key);
             } else if view.attached.is_none() && hidden > FORGET_AFTER {
                 forget.push(*key);
@@ -242,12 +270,19 @@ pub(crate) fn note_target_allowed(app: &App, host: HostKey, live: &SessionLive, 
         })
 }
 
-fn note_paste_bytes(app: &App, host: HostKey, session: SessionId, text: &str) -> Option<Vec<u8>> {
+fn note_paste_bytes(
+    app: &App,
+    host: HostKey,
+    session: SessionId,
+    expected: RunIdentity,
+    text: &str,
+) -> Option<(u64, RunIdentity, Vec<u8>)> {
     let view = app.terms.views.get(&(host, session))?;
     let live = app.terms.live.get(&(host, session))?;
+    let (generation, run) = view.input_target(app.hub.conn(host)?.generation(), live.run)?;
     let state = app.hub.state(host);
-    if live.phase != runwick_core::api::sessions::Phase::Running
-        || !view.attached.is_some_and(|g| app.hub.conn(host).is_some_and(|c| c.generation() == g))
+    if run != expected
+        || live.phase != runwick_core::api::sessions::Phase::Running
         || !input_permitted(
             state.is_connected(),
             view.attached_interactive,
@@ -262,18 +297,18 @@ fn note_paste_bytes(app: &App, host: HostKey, session: SessionId, text: &str) ->
     if input::paste_needs_confirm(text, mode) {
         return None;
     }
-    Some(input::paste_bytes(text, mode))
+    Some((generation, run, input::paste_bytes(text, mode)))
 }
 
-pub(crate) fn can_paste_note(app: &App, host: HostKey, session: SessionId, text: &str) -> bool {
-    note_paste_bytes(app, host, session, text).is_some()
+pub(crate) fn can_paste_note(app: &App, host: HostKey, session: SessionId, expected: RunIdentity, text: &str) -> bool {
+    note_paste_bytes(app, host, session, expected, text).is_some()
 }
 
 /// Check and encode under one mode snapshot, without adding a submit key.
-pub(crate) fn paste_note(app: &mut App, host: HostKey, session: SessionId, text: &str) -> bool {
-    let Some(bytes) = note_paste_bytes(app, host, session, text) else { return false };
+pub(crate) fn paste_note(app: &mut App, host: HostKey, session: SessionId, expected: RunIdentity, text: &str) -> bool {
+    let Some((generation, run, bytes)) = note_paste_bytes(app, host, session, expected, text) else { return false };
     let Some(conn) = app.hub.conn(host) else { return false };
-    if !conn.send_input(session, &bytes) {
+    if !conn.send_input(generation, session, run, &bytes) {
         return false;
     }
     verify::record("sent", &String::from_utf8_lossy(&bytes));

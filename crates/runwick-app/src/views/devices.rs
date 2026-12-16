@@ -124,13 +124,15 @@ pub fn show_terminal_tab(
     let live = banner::show(app, &mut head, host, session);
     let rest = egui::Rect::from_min_max(egui::pos2(area.left(), area.top() + head.min_rect().height()), area.max);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rest).id_salt(("remote-term", session)));
+    let was_composing = crate::terminal::composing(app, host, session);
+    child.set_clip_rect(rest.intersect(ui.clip_rect()));
     if head.min_rect().height() > 0.5 {
         crate::terminal::show_tab_below_banner(app, &mut child, host, session);
     } else {
         crate::terminal::show_tab(app, &mut child, host, session, tab);
     }
     // After the terminal took its focus for this frame (so the first key after a click counts).
-    banner::capture_unsent(app, ui.ctx(), host, session);
+    banner::capture_unsent(app, ui.ctx(), host, session, was_composing);
     if !live {
         // The last screen stays readable but is clearly not current.
         ui.painter().rect_filled(rest, 0.0, egui::Color32::from_black_alpha(110));

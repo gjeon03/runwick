@@ -7,7 +7,7 @@ use crate::App;
 use crate::client::HostKey;
 use crate::icons;
 use crate::shell::{actions, data, widgets};
-use crate::state::{Modal, SettingsSection, WsKey};
+use crate::state::{Modal, PanelTarget, SettingsSection, WsKey};
 use crate::theme::{self, Tone, c, font, icon, medium};
 use crate::views::collab::{self, look, place};
 use egui::{CornerRadius, Margin, RichText, Sense};
@@ -48,7 +48,7 @@ enum Go {
     Collab(HostKey, SessionId),
     Open(HostKey, SessionId),
     Resources,
-    Resume,
+    Resume(Option<PanelTarget>),
     Devices,
 }
 
@@ -372,7 +372,8 @@ fn collect(app: &mut App, host: HostKey, device: &str, out: &mut Vec<Item>) -> b
             let state =
                 if own_wins { own.unwrap().1.to_string() } else { data::status(&s.session, live.as_ref()).label };
             let (act, go) = if s.session.interrupted && !alive {
-                ("재개 선택", Go::Resume)
+                let target = (host != HostKey::Local).then_some(PanelTarget { host, session: s.session.id });
+                ("재개 선택", Go::Resume(target))
             } else if worker_results > 0 && group == Group::Recent {
                 ("결과 보기", Go::Collab(host, s.session.id))
             } else {
@@ -630,9 +631,7 @@ fn filter_row(app: &mut App, ui: &mut egui::Ui, multi: bool, ch: &mut FilterChan
             if widgets::menu_item(ui, icons::LAYERS, "종류 전체").clicked() {
                 ch.kind = Some(None);
             }
-            for (k, g) in
-                [(Kind::Session, icons::TERMINAL), (Kind::Collab, icons::USERS)]
-            {
+            for (k, g) in [(Kind::Session, icons::TERMINAL), (Kind::Collab, icons::USERS)] {
                 if widgets::menu_item(ui, g, k.label()).clicked() {
                     ch.kind = Some(Some(k));
                 }
@@ -715,7 +714,7 @@ fn follow(app: &mut App, g: Go) {
             }
         }
         Go::Resources => actions::open_settings(app, Some(SettingsSection::Collab)),
-        Go::Resume => app.ui.modal = Some(Modal::Resume),
+        Go::Resume(target) => app.ui.modal = Some(Modal::Resume(target)),
         Go::Devices => actions::open_settings(app, Some(SettingsSection::Devices)),
     }
 }
@@ -795,6 +794,80 @@ mod tests {
         assert_eq!(sessions, [(HostKey::Local, uuid::Uuid::from_u128(1)), (remote, uuid::Uuid::from_u128(2))]);
         assert_eq!(requests, [(HostKey::Local, uuid::Uuid::from_u128(101)), (remote, uuid::Uuid::from_u128(102))]);
         assert_eq!(read_targets(&items, None).sessions.len(), 3);
+    }
+
+    #[test]
+    fn selecting_an_interrupted_remote_session_opens_only_that_hosts_record() {
+        use crate::views::assistant::tests::conversation;
+        use runwick_core::api::sessions::{SessionQuery, SessionsList, SurvivingRun, Tool};
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mut app = App::offline(&ctx);
+        let host = HostKey::Device(uuid::Uuid::new_v4());
+        let mut chosen = conversation(Tool::Shell, 0, None);
+        chosen.session.title = "remote-choice".into();
+        chosen.session.interrupted = true;
+        chosen.live = None;
+        let mut peer = chosen.clone();
+        peer.session.id = uuid::Uuid::new_v4();
+        peer.session.title = "remote-other".into();
+        let q = SessionQuery { include_hidden: true, ..Default::default() };
+        app.hub.seed::<SessionsList>(HostKey::Local, &q, Vec::new());
+        for running in [true, false] {
+            chosen.surviving_run = running.then(|| SurvivingRun { pid: 42, name: "synthetic".into() });
+            app.hub.seed::<SessionsList>(host, &q, vec![chosen.clone(), peer.clone()]);
+            let mut items = Vec::new();
+            collect(&mut app, host, "remote", &mut items);
+            let item = items.into_iter().find(|i| i.key == (host, chosen.session.id)).unwrap();
+            follow(&mut app, item.go);
+            let modal = app.ui.modal.clone().unwrap();
+            assert_eq!(modal, Modal::Resume(Some(PanelTarget { host, session: chosen.session.id })));
+            let mut labels = Vec::new();
+            let mut dismiss = None;
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
+                    assert!(crate::views::show_modal(&mut app, &ctx, &modal));
+                });
+                dismiss = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "기록만 보기" => {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+                    }
+                    _ => None,
+                });
+                labels = output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                        _ => None,
+                    })
+                    .collect();
+                output.textures_delta.clear();
+            }
+            assert!(labels.iter().any(|s| s == "remote-choice"));
+            assert!(!labels.iter().any(|s| s == "remote-other"));
+            assert_eq!(labels.iter().any(|s| s.contains("PID 42")), running);
+            assert_eq!(labels.iter().any(|s| s == "새 셸로 시작"), !running);
+            let pos = dismiss.expect("record-only button");
+            let mut open = true;
+            for pressed in [true, false] {
+                let events = vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ];
+                let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |_| {
+                    open = crate::views::show_modal(&mut app, &ctx, &modal);
+                });
+                output.textures_delta.clear();
+            }
+            assert!(!open, "record-only closes the selected remote recovery window");
+            assert!(!app.ui.resume_seen.contains(&chosen.session.id));
+        }
     }
 
     #[test]

@@ -1,86 +1,241 @@
-//! Finding the thread id of a Codex run, so it can be resumed with `codex resume <id>`.
-//!
-//! Codex writes `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` (local date) whose first line
-//! is `{"type":"session_meta","payload":{"id":…,"cwd":…,"timestamp":…,"source":…}}`. The file
-//! may only appear once the first message is sent, so the run is watched while it is alive:
-//! often at first, then rarely. Only the first line of new files is read.
+//! Resolve a new standalone Codex conversation from the rollout its own writer has open.
+//! The cwd and the age of a file cannot identify a run when several CLIs share a folder.
 
-use chrono::{Datelike, Local};
+use super::pty::{self, Proc};
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+use uuid::Uuid;
 
-pub fn sessions_dir(codex_home: Option<&str>) -> PathBuf {
-    match codex_home.filter(|s| !s.is_empty()) {
-        Some(h) => PathBuf::from(h).join("sessions"),
-        None => runwick_core::paths::user_home().join(".codex").join("sessions"),
+pub fn sessions_dir(env: &[(String, String)], cwd: &Path) -> PathBuf {
+    let get = |key| env.iter().find(|(k, v)| k == key && !v.is_empty()).map(|(_, v)| PathBuf::from(v));
+    let home =
+        get("CODEX_HOME").unwrap_or_else(|| get("HOME").unwrap_or_else(runwick_core::paths::user_home).join(".codex"));
+    cwd.join(home).join("sessions")
+}
+
+pub struct Writer {
+    pub leader: Proc,
+    npm_args: Option<Vec<OsString>>,
+    child: Option<Proc>,
+}
+
+impl Writer {
+    pub fn new(leader: Proc, executable: &Path, args: &[OsString]) -> Self {
+        // The official npm launcher runs Node and spawns one native executable with the
+        // same argv. Other launchers can still own the file themselves.
+        let npm = executable.canonicalize().is_ok_and(|p| p.ends_with("@openai/codex/bin/codex.js"));
+        Self { leader, npm_args: npm.then(|| args.to_vec()), child: None }
     }
-}
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Candidate {
-    pub id: String,
-    pub modified: SystemTime,
-}
+    fn process(&mut self) -> Option<Proc> {
+        let Some(args) = &self.npm_args else { return Some(self.leader) };
+        // A shebang may still be in /usr/bin/env when spawned. Recent Node launchers
+        // can exec the native binary in place; older versions spawn it as a child.
+        match crate::gui_token::proc::name(self.leader.pid).as_deref() {
+            Some("codex") => return Some(self.leader),
+            Some("node") => (),
+            _ => return None,
+        }
+        if let Some(child) = self.child {
+            return (pty::alive(&child) && crate::collab::parent_pid(child.pid) == Some(self.leader.pid))
+                .then_some(child);
+        }
+        let mut children = launcher_children(self.leader.pid)?.into_iter().filter(|child| {
+            crate::collab::parent_pid(child.pid) == Some(self.leader.pid)
+                && crate::gui_token::proc::name(child.pid).as_deref() == Some("codex")
+                && crate::gui_token::proc::cmdline(child.pid).is_some_and(|(argv, _)| {
+                    argv.iter().skip(1).map(OsStr::new).eq(args.iter().map(OsString::as_os_str))
+                })
+        });
+        let child = children.next()?;
+        if children.next().is_some() {
+            return None;
+        }
+        self.child = Some(child);
+        Some(child)
+    }
 
-/// Rollout files created since `since` whose session started in `cwd`, oldest first.
-/// Both the standalone CLI (`--no-daemon`) and older app-server runs can write these records.
-/// Do not require an app-server `originator` or source: originator is not a thread identity.
-/// Continue excluding non-interactive `exec` records.
-pub fn candidates(root: &Path, cwd: &Path, since: SystemTime) -> Vec<Candidate> {
-    let mut found = Vec::new();
-    let today = Local::now();
-    for day in [today - chrono::Duration::days(1), today] {
-        let dir = root
-            .join(format!("{:04}", day.year()))
-            .join(format!("{:02}", day.month()))
-            .join(format!("{:02}", day.day()));
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for e in entries.flatten() {
-            let name = e.file_name();
-            let name = name.to_string_lossy();
+    pub fn thread(&mut self, root: &Path, cwd: &Path) -> Option<(Proc, Uuid)> {
+        let writer = self.process()?;
+        let root = root.canonicalize().ok()?;
+        let mut found = None;
+        for file in writable_files(writer.pid)? {
+            if !file.path.starts_with(&root) {
+                continue;
+            }
+            let Some(name) = file.path.file_name().and_then(OsStr::to_str) else { continue };
             if !name.starts_with("rollout-") || !name.ends_with(".jsonl") {
                 continue;
             }
-            let Ok(meta) = e.metadata() else { continue };
-            let created = meta.created().or_else(|_| meta.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
-            if created + Duration::from_secs(2) < since {
-                continue;
-            }
-            if let Some((id, file_cwd, source)) = read_meta(&e.path())
-                && same_dir(Path::new(&file_cwd), cwd)
-                && source.as_deref() != Some("exec")
-            {
-                found.push(Candidate { id, modified: created });
+            match primary_thread(&file, cwd)? {
+                None => continue,
+                Some(id) if found.is_none() || found == Some(id) => found = Some(id),
+                Some(_) => return None,
             }
         }
+        found.filter(|_| pty::alive(&writer)).map(|id| (writer, id))
     }
-    found.sort_by_key(|c| c.modified);
-    found
 }
 
-fn same_dir(a: &Path, b: &Path) -> bool {
-    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+#[cfg(target_os = "macos")]
+fn launcher_children(pid: u32) -> Option<Vec<Proc>> {
+    // libproc returns a count of direct children. A full buffer is ambiguous.
+    let mut pids = [0i32; 16];
+    // SAFETY: pids spans exactly the supplied buffer size.
+    let count =
+        unsafe { libc::proc_listchildpids(pid as i32, pids.as_mut_ptr().cast(), std::mem::size_of_val(&pids) as i32) };
+    let count = usize::try_from(count).ok()?;
+    (count < pids.len()).then(|| pids[..count].iter().filter_map(|pid| pty::proc(*pid as u32)).collect())
 }
 
-/// `(id, cwd, source)` from the first line, which is at most a few hundred kilobytes.
-fn read_meta(path: &Path) -> Option<(String, String, Option<String>)> {
-    let file = std::fs::File::open(path).ok()?;
+#[cfg(not(target_os = "macos"))]
+fn launcher_children(pid: u32) -> Option<Vec<Proc>> {
+    Some(pty::descendants(&[pid]))
+}
+
+struct WritableFile {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+/// Outer None means ambiguous/incomplete evidence. An explicitly non-interactive or child
+/// rollout can be ignored even when the main Codex process has it open too.
+fn primary_thread(open: &WritableFile, cwd: &Path) -> Option<Option<Uuid>> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&open.path)
+        .ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || (metadata.dev(), metadata.ino()) != (open.dev, open.ino) {
+        return None;
+    }
     let mut line = String::new();
     BufReader::new(file.take(4 * 1024 * 1024)).read_line(&mut line).ok()?;
-    let v: serde_json::Value = serde_json::from_str(line.trim_end()).ok()?;
+    if !line.ends_with('\n') {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(&line).ok()?;
     if v.get("type")?.as_str()? != "session_meta" {
         return None;
     }
     let p = v.get("payload")?;
-    Some((
-        p.get("id")?.as_str()?.to_string(),
-        p.get("cwd")?.as_str()?.to_string(),
-        p.get("source").and_then(|s| s.as_str()).map(str::to_string),
-    ))
+    let thread_id = p.get("id")?.as_str()?;
+    if p.get("parent_thread_id").is_some_and(|parent| !parent.is_null())
+        || p.get("session_id").and_then(|id| id.as_str()).is_some_and(|root| root != thread_id)
+        || p.get("thread_source").and_then(|source| source.as_str()).is_some_and(|source| source != "user")
+    {
+        return Some(None);
+    }
+    let source = p.get("source")?;
+    if source.get("subagent").is_some() || matches!(source.as_str(), Some("exec" | "subagent")) {
+        return Some(None);
+    }
+    if !matches!(source.as_str(), Some("cli" | "vscode")) {
+        return None;
+    }
+    let dir = Path::new(p.get("cwd")?.as_str()?);
+    if dir != cwd && dir.canonicalize().ok()? != cwd.canonicalize().ok()? {
+        return None;
+    }
+    let id = Uuid::parse_str(thread_id).ok()?;
+    open.path.file_name()?.to_str()?.ends_with(&format!("-{id}.jsonl")).then_some(Some(id))
 }
 
-/// Delay before the next look, growing with the time the run has been alive.
+#[cfg(target_os = "macos")]
+fn writable_files(pid: u32) -> Option<Vec<WritableFile>> {
+    use std::mem::{size_of, size_of_val};
+    use std::os::unix::ffi::OsStrExt;
+
+    // Darwin sys/proc_info.h: vnode_fdinfowithpath wraps proc_fileinfo and vnode_info_path.
+    // libc exposes the latter and the syscall, but not this flavour's wrapper.
+    #[repr(C)]
+    struct VnodeFdInfoWithPath {
+        open_flags: u32,
+        status: u32,
+        offset: libc::off_t,
+        file_type: i32,
+        guard_flags: u32,
+        vnode: libc::vnode_info_path,
+    }
+    const PROC_PIDFDVNODEPATHINFO: i32 = 2;
+    const FWRITE: u32 = 2;
+    // SAFETY: null buffer requests the size of this pid's descriptor list.
+    let bytes = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if bytes <= 0 {
+        return None;
+    }
+    let mut fds =
+        vec![libc::proc_fdinfo { proc_fd: -1, proc_fdtype: 0 }; bytes as usize / size_of::<libc::proc_fdinfo>() + 16];
+    let capacity = i32::try_from(size_of_val(fds.as_slice())).ok()?;
+    // SAFETY: the initialized descriptor array spans exactly capacity bytes.
+    let got = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), capacity) };
+    if got <= 0 || got >= capacity {
+        return None;
+    }
+    fds.truncate(got as usize / size_of::<libc::proc_fdinfo>());
+    let mut files = Vec::new();
+    for fd in fds.iter().filter(|fd| fd.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32) {
+        // SAFETY: the C layout consists only of integers and fixed-size integer arrays.
+        let mut info: VnodeFdInfoWithPath = unsafe { std::mem::zeroed() };
+        let size = size_of_val(&info) as i32;
+        let got = unsafe {
+            libc::proc_pidfdinfo(
+                pid as i32,
+                fd.proc_fd,
+                PROC_PIDFDVNODEPATHINFO,
+                (&mut info as *mut VnodeFdInfoWithPath).cast(),
+                size,
+            )
+        };
+        if got != size {
+            return None;
+        }
+        if info.open_flags & FWRITE == 0 {
+            continue;
+        }
+        let path = info.vnode.vip_path.as_flattened();
+        let end = path.iter().position(|ch| *ch == 0)?;
+        let bytes: Vec<_> = path[..end].iter().map(|c| *c as u8).collect();
+        let stat = info.vnode.vip_vi.vi_stat;
+        files.push(WritableFile {
+            path: PathBuf::from(OsStr::from_bytes(&bytes)),
+            dev: stat.vst_dev as u64,
+            ino: stat.vst_ino,
+        });
+    }
+    Some(files)
+}
+
+#[cfg(target_os = "linux")]
+fn writable_files(pid: u32) -> Option<Vec<WritableFile>> {
+    let base = PathBuf::from(format!("/proc/{pid}"));
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(base.join("fd")).ok()? {
+        let fd = entry.ok()?;
+        let flags = std::fs::read_to_string(base.join("fdinfo").join(fd.file_name())).ok()?;
+        let raw = flags.lines().find_map(|l| l.strip_prefix("flags:"))?;
+        if u32::from_str_radix(raw.trim(), 8).ok()? & libc::O_ACCMODE as u32 == libc::O_RDONLY as u32 {
+            continue;
+        }
+        let path = std::fs::read_link(fd.path()).ok()?;
+        let metadata = std::fs::metadata(fd.path()).ok()?;
+        if metadata.is_file() {
+            files.push(WritableFile { path, dev: metadata.dev(), ino: metadata.ino() });
+        }
+    }
+    Some(files)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn writable_files(_: u32) -> Option<Vec<WritableFile>> {
+    None
+}
+
 pub fn next_poll(alive_for: Duration) -> Duration {
     if alive_for < Duration::from_secs(20) {
         Duration::from_secs(1)
@@ -88,63 +243,5 @@ pub fn next_poll(alive_for: Duration) -> Duration {
         Duration::from_secs(5)
     } else {
         Duration::from_secs(30)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn write_rollout(root: &Path, name: &str, id: &str, cwd: &Path, source: &str) {
-        let now = Local::now();
-        let dir = root
-            .join(format!("{:04}", now.year()))
-            .join(format!("{:02}", now.month()))
-            .join(format!("{:02}", now.day()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let meta = serde_json::json!({"timestamp": "x", "type": "session_meta",
-            "payload": {"id": id, "cwd": cwd, "source": source, "base_instructions": {"text": "long"}}});
-        std::fs::write(dir.join(name), format!("{meta}\n{{\"type\":\"event_msg\"}}\n")).unwrap();
-    }
-
-    #[test]
-    fn finds_new_interactive_thread_for_the_folder() {
-        let root = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
-        let since = SystemTime::now() - Duration::from_secs(1);
-        write_rollout(root.path(), "rollout-a.jsonl", "id-other", other.path(), "cli");
-        write_rollout(root.path(), "rollout-b.jsonl", "id-exec", work.path(), "exec");
-        write_rollout(root.path(), "rollout-c.jsonl", "id-mine", work.path(), "cli");
-        std::fs::write(root.path().join("ignored.txt"), "x").unwrap();
-        let c = candidates(root.path(), work.path(), since);
-        assert_eq!(c.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["id-mine"]);
-        // Files from before the run are not considered.
-        let later = SystemTime::now() + Duration::from_secs(60);
-        assert!(candidates(root.path(), work.path(), later).is_empty());
-    }
-
-    #[test]
-    fn links_cli_and_app_server_rollouts_without_an_originator_filter() {
-        let root = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
-        let since = SystemTime::now() - Duration::from_secs(1);
-        let now = Local::now();
-        let dir = root.path().join(format!("{:04}/{:02}/{:02}", now.year(), now.month(), now.day()));
-        std::fs::create_dir_all(&dir).unwrap();
-        for (id, source, originator) in [
-            ("standalone", Some("cli"), Some("codex_cli_rs")),
-            ("server", Some("vscode"), Some("codex_app_server_daemon")),
-            ("older", None, None),
-            ("exec", Some("exec"), Some("codex_exec")),
-        ] {
-            let meta = serde_json::json!({"type": "session_meta", "payload": {
-                "id": id, "cwd": work.path(), "source": source, "originator": originator
-            }});
-            std::fs::write(dir.join(format!("rollout-{id}.jsonl")), format!("{meta}\n")).unwrap();
-        }
-        let mut ids: Vec<_> = candidates(root.path(), work.path(), since).into_iter().map(|c| c.id).collect();
-        ids.sort();
-        assert_eq!(ids, ["older", "server", "standalone"]);
     }
 }

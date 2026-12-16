@@ -5,7 +5,7 @@ use crate::client::{HostKey, Query};
 use crate::shell::{modal, widgets};
 use crate::state::WsKey;
 use crate::theme::{self, c, font, medium};
-use runwick_core::api::sessions::{SessionId, SessionInfo, SessionQuery, SessionUpdate, SessionsList, SessionsUpdate};
+use runwick_core::api::sessions::{SessionId, SessionInfo, SessionQuery, SessionUpdate, SessionsUpdate};
 
 #[derive(Clone)]
 pub(crate) enum ArchiveDialog {
@@ -14,7 +14,7 @@ pub(crate) enum ArchiveDialog {
 }
 
 pub(super) fn query(app: &mut App, ws: WsKey) -> Query<Vec<SessionInfo>> {
-    app.hub.query::<SessionsList>(
+    app.hub.session_list(
         ws.host,
         &SessionQuery { workspace_id: Some(ws.id), include_hidden: true, include_archived: true, ..Default::default() },
     )

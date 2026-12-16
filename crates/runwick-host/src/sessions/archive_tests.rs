@@ -7,7 +7,7 @@ use runwick_core::api::records::{Anchor, ContextQuery, RecordsContext, RecordsSe
 use runwick_core::rpc::Method;
 use std::sync::atomic::Ordering;
 
-fn fixture() -> (Ctx, Router, SessionId, Arc<Rt>) {
+pub(super) fn fixture() -> (Ctx, Router, SessionId, Arc<Rt>) {
     let store = Store::open_in_memory().unwrap();
     let (project, workspace, session, message) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     store.with(|c| {
@@ -47,6 +47,202 @@ fn fixture() -> (Ctx, Router, SessionId, Arc<Rt>) {
 async fn call<M: Method>(ctx: &Ctx, router: &Router, params: M::Params) -> Result<M::Output, RpcError> {
     let out = router.dispatch(ctx.clone(), M::NAME, serde_json::to_value(params).unwrap()).await?;
     Ok(serde_json::from_value(out).unwrap())
+}
+
+#[tokio::test]
+async fn lifecycle_start_keeps_the_terminal_while_the_database_is_busy_and_clients_detach() {
+    let (ctx, _, id, rt) = fixture();
+    let folder = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("/usr/bin/true", folder.path().join("claude")).unwrap();
+    let mut session = record::get(&ctx.host.store, id).unwrap().session;
+    session.cwd = folder.path().to_str().unwrap().to_owned();
+    let overlay = EnvOverlay { set: vec![("PATH".into(), session.cwd.clone())], ..Default::default() };
+    let host = &ctx.host;
+    let _change = host.sessions.begin_change(id).unwrap();
+    std::thread::scope(|scope| {
+        let mut worker = None;
+        host.store
+            .with(|_| {
+                worker = Some(scope.spawn(|| {
+                    run::start(
+                        host,
+                        &rt,
+                        run::Launch { session: &session, resume: false, initial_prompt: None },
+                        &overlay,
+                    )
+                }));
+                let until = Instant::now() + Duration::from_secs(10);
+                while !rt.lock().launch_pending {
+                    assert!(Instant::now() < until);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                // A disconnect visits every runtime, including a pristine screen without a viewer.
+                on_client_gone(host, 19);
+                assert_eq!(rt.lock().screen.model().size(), Size::clamped(80, 24));
+                Ok(())
+            })
+            .unwrap();
+        worker.unwrap().join().unwrap().unwrap();
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while rt.lock().run_active() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(record::get(&host.store, id).unwrap().session.exit_code, Some(0));
+}
+
+#[tokio::test]
+async fn lifecycle_start_record_precedes_exec_and_failed_restarts_preserve_the_previous_record() {
+    use std::os::unix::fs::PermissionsExt;
+    let (ctx, router, old, _) = fixture();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_str().unwrap();
+    let binary = folder.path().join("claude");
+    let program = "#!/bin/sh\necho started > \"$RUNWICK_SESSION_ID\"\nexec /bin/sleep 60\n";
+    std::fs::write(&binary, program).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let use_bin_dir = |dir: &std::path::Path| {
+        let search_path = dir.to_str().unwrap().to_owned();
+        ctx.host.sessions.set_env_hook(Arc::new(move |_| EnvOverlay {
+            version: 5,
+            set: vec![("PATH".into(), search_path.clone())],
+            unset: vec![],
+        }));
+    };
+    use_bin_dir(folder.path());
+    ctx.host
+        .store
+        .with(|c| {
+            c.execute(
+                "UPDATE sessions SET cwd=?1, provider_conv_id='original', exit_code=9 WHERE id=?2",
+                rusqlite::params![path, old],
+            )?;
+            c.execute("UPDATE workspaces SET path=?1", [path])?;
+            c.execute_batch(
+                "CREATE TRIGGER refuse_start BEFORE UPDATE OF was_running ON sessions
+            WHEN NEW.was_running=1 AND NEW.title <> 'unaffected' BEGIN SELECT RAISE(ABORT, 'start unavailable'); END",
+            )
+        })
+        .unwrap();
+    let previous = record::get(&ctx.host.store, old).unwrap().session;
+    let start = |title: &str| StartSession {
+        workspace_id: previous.workspace_id,
+        tool: Tool::Claude,
+        title: Some(title.to_owned()),
+        parent_id: None,
+        role: None,
+        initial_prompt: None,
+        cols: 80,
+        rows: 24,
+    };
+    let restart = |id| Restart { id, resume: false, cols: 80, rows: 24 };
+    let unlaunched = |info: &SessionInfo| {
+        let id = info.session.id;
+        assert_eq!(info.live.as_ref().unwrap().error_kind, Some(StartErrorKind::SpawnFailed));
+        assert!(info.live.as_ref().unwrap().pid.is_none() && !info.session.interrupted);
+        assert!(!ctx.host.sessions.tokens.lock().unwrap().values().any(|session| *session == id));
+        assert!(!record::get(&ctx.host.store, id).unwrap().was_running);
+        assert!(!folder.path().join(id.to_string()).exists());
+    };
+    let new = call::<SessionsStart>(&ctx, &router, start("blocked")).await.unwrap();
+    let old_result = call::<SessionsRestart>(&ctx, &router, restart(old)).await.unwrap();
+    for failed in [&new, &old_result] {
+        unlaunched(failed);
+        assert!(failed.live.as_ref().unwrap().error.as_deref().unwrap().contains("시작 기록"));
+        assert_eq!(ctx.host.sessions.get(failed.session.id).unwrap().lock().run_seq, 0);
+    }
+    assert_eq!(old_result.session, previous);
+    let good = call::<SessionsStart>(&ctx, &router, start("unaffected")).await.unwrap();
+    let pid = good.live.unwrap().pid.unwrap();
+    assert!(pty::proc(pid).is_some());
+    assert!(record::get(&ctx.host.store, good.session.id).unwrap().was_running);
+    ctx.host.store.with(|c| c.execute_batch("DROP TRIGGER refuse_start")).unwrap();
+
+    // Leave the running session's executable in place. Later launches use a separate
+    // installation, first with a missing interpreter and then with the recovered program.
+    let retry_dir = tempfile::tempdir().unwrap();
+    let retry_binary = retry_dir.path().join("claude");
+    std::fs::write(&retry_binary, "#!/missing-runwick-test-interpreter\n").unwrap();
+    std::fs::set_permissions(&retry_binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    use_bin_dir(retry_dir.path());
+    let exec_error = call::<SessionsRestart>(&ctx, &router, restart(old)).await.unwrap();
+    unlaunched(&exec_error);
+    assert_eq!(exec_error.session, previous);
+    ctx.host.store.with(|c| c.execute_batch("CREATE TRIGGER defer_restore BEFORE UPDATE OF was_running ON sessions
+        WHEN NEW.was_running=0 AND NEW.title='saved conversation' BEGIN SELECT RAISE(ABORT, 'rollback unavailable'); END")).unwrap();
+    let waiting = call::<SessionsRestart>(&ctx, &router, restart(old)).await.unwrap();
+    unlaunched(&waiting);
+    assert_eq!(waiting.session, previous);
+    ctx.host.store.with(|c| c.execute_batch("DROP TRIGGER defer_restore")).unwrap();
+    assert_eq!(record::get(&ctx.host.store, old).unwrap().session, previous);
+    std::fs::write(&retry_binary, program).unwrap();
+    for before in [new, exec_error] {
+        let id = before.session.id;
+        let req = RestartObserved { restart: restart(id), expected: ExpectedRun::ended(&before) };
+        let retry = call::<SessionsRestartObserved>(&ctx, &router, req).await.unwrap();
+        assert_eq!(retry.live.as_ref().unwrap().run.unwrap().seq, 1);
+        assert!(retry.live.as_ref().unwrap().pid.is_some());
+        assert!(record::get(&ctx.host.store, id).unwrap().was_running);
+        assert!(ctx.host.sessions.tokens.lock().unwrap().values().any(|session| *session == id));
+        if id == old {
+            assert_ne!(retry.session.provider_conv_id, previous.provider_conv_id);
+        }
+        call::<SessionsStop>(&ctx, &router, Stop { id, force: true }).await.unwrap();
+        assert!(!record::get(&ctx.host.store, id).unwrap().was_running);
+    }
+    assert!(pty::proc(pid).is_some());
+    call::<SessionsStop>(&ctx, &router, Stop { id: good.session.id, force: true }).await.unwrap();
+}
+
+#[tokio::test]
+async fn another_window_can_retry_the_same_provider_conversation_after_exec_fails() {
+    let (ctx, router, id, _) = fixture();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_str().unwrap().to_owned();
+    ctx.host
+        .store
+        .with(|c| {
+            c.execute(
+                "UPDATE sessions SET cwd=?1, provider_conv_id='saved-id' WHERE id=?2",
+                rusqlite::params![path, id],
+            )
+        })
+        .unwrap();
+    ctx.host
+        .sessions
+        .set_env_hook(Arc::new(move |_| EnvOverlay { set: vec![("PATH".into(), path.clone())], ..Default::default() }));
+    let restart = Restart { id, resume: true, cols: 80, rows: 24 };
+    let original = record::get(&ctx.host.store, id).unwrap().session;
+    let broken = call::<SessionsRestart>(&ctx, &router, restart.clone()).await.unwrap();
+    assert_eq!(broken.live.as_ref().unwrap().error_kind, Some(StartErrorKind::NotInstalled));
+    assert_eq!(broken.session, original);
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(Client::new(2, tx));
+    client.interactive.store(true, Ordering::Relaxed);
+    let second = Ctx { client, host: ctx.host.clone() };
+    let seen = call::<SessionsGet>(&second, &router, ById { id }).await.unwrap();
+    assert_eq!(seen.live.as_ref().unwrap().retry_resume, Some(true));
+    // Observe the real provider argv on its PTY without booting an additional shell.
+    std::os::unix::fs::symlink("/bin/echo", folder.path().join("claude")).unwrap();
+    let retry = RestartObserved { restart, expected: ExpectedRun::ended(&seen) };
+    let running = call::<SessionsRestartObserved>(&second, &router, retry).await.unwrap();
+    assert_eq!(running.session.provider_conv_id, original.provider_conv_id);
+    assert!(running.live.unwrap().last_run.is_some());
+    let rt = ctx.host.sessions.get(id).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while rt.lock().run_active() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the argument probe should finish writing to its terminal");
+    assert_eq!(record::get(&ctx.host.store, id).unwrap().session.exit_code, Some(0));
+    let output = rt.lock().screen.text(10).unwrap();
+    assert!(output.lines().any(|line| line.trim_start().starts_with("--resume saved-id")), "{output}");
 }
 
 #[tokio::test]
@@ -95,4 +291,80 @@ async fn archive_rechecks_runtime_and_rejects_agent_clients() {
     ctx.client.interactive.store(false, Ordering::Relaxed);
     assert_eq!(call::<SessionsUpdate>(&ctx, &router, update()).await.unwrap_err().code, codes::DENIED);
     assert!(!record::get(&ctx.host.store, id).unwrap().session.archived);
+}
+
+#[tokio::test]
+async fn unfinished_exit_and_pending_start_cannot_be_replaced_or_archived() {
+    let (ctx, router, id, rt) = fixture();
+    let folder = tempfile::tempdir().unwrap();
+    ctx.host
+        .store
+        .with(|c| {
+            c.execute("UPDATE sessions SET cwd=?1 WHERE id=?2", rusqlite::params![folder.path().to_str().unwrap(), id])
+        })
+        .unwrap();
+    // The PTY waiter has released the child and is still writing its end record.
+    rt.lock().phase = Phase::Running;
+    assert_eq!(
+        call::<SessionsRestart>(&ctx, &router, Restart { id, resume: false, cols: 80, rows: 24 })
+            .await
+            .unwrap_err()
+            .code,
+        codes::BUSY
+    );
+    assert_eq!(call::<SessionsStop>(&ctx, &router, Stop { id, force: true }).await.unwrap_err().code, codes::BUSY);
+    assert_eq!(ctx.host.sessions.begin_shutdown(false).unwrap_err().code, codes::BUSY);
+    rt.lock().phase = Phase::Exited;
+    let starting = ctx.host.sessions.begin_change(id).unwrap();
+    assert_eq!(
+        call::<SessionsUpdate>(&ctx, &router, SessionUpdate { id, archived: Some(true), ..Default::default() })
+            .await
+            .unwrap_err()
+            .code,
+        codes::BUSY
+    );
+    assert_eq!(ctx.host.sessions.begin_shutdown(true).unwrap_err().code, codes::BUSY);
+    assert_eq!(ctx.host.sessions.begin_shutdown(false).unwrap_err().code, codes::BUSY);
+    drop(starting);
+    let _shutdown = ctx.host.sessions.begin_shutdown(false).unwrap();
+    assert!(ctx.host.sessions.begin_change(Uuid::new_v4()).is_err());
+}
+
+#[tokio::test]
+async fn idle_shutdown_keeps_a_known_detached_process_alive_until_it_exits() {
+    let (ctx, _, _, rt) = fixture();
+    let mut child = std::process::Command::new("/bin/sleep").arg("20").spawn().unwrap();
+    rt.lock().leftover_processes.push(pty::proc(child.id()).unwrap());
+    let refusal = crate::meta::shutdown(&ctx.host, false).await.unwrap_err();
+    assert_eq!(refusal.code, codes::BUSY);
+    assert!(refusal.message.contains(&child.id().to_string()));
+    assert!(child.try_wait().unwrap().is_none());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(crate::meta::shutdown(&ctx.host, false).await.unwrap().stopped.is_empty());
+}
+
+#[tokio::test]
+async fn activity_query_preserves_interrupted_unread_failed_and_collaboration_rows() {
+    let (ctx, router, id, rt) = fixture();
+    let query = SessionQuery { activity_for: Some(Vec::new()), include_hidden: true, ..Default::default() };
+    let rows = |q| call::<SessionsList>(&ctx, &router, q);
+    assert!(rows(query.clone()).await.unwrap().is_empty());
+    let participant = SessionQuery { activity_for: Some(vec![id, id]), ..query.clone() };
+    assert_eq!(rows(participant).await.unwrap().len(), 1);
+    rt.lock().ever_ran = true;
+    rt.lock().unread = true;
+    assert!(rows(query.clone()).await.unwrap()[0].live.as_ref().unwrap().unread);
+    rt.lock().unread = false;
+    rt.lock().error = Some((StartErrorKind::SpawnFailed, "합성 오류".into()));
+    assert_eq!(rows(query.clone()).await.unwrap()[0].session.id, id);
+    rt.lock().error = None;
+    ctx.host.sessions.rts.lock().unwrap().remove(&id);
+    record::record_start(&ctx.host.store, id, &runwick_core::now(), 0, None, ctx.host.instance_id, || {
+        Ok::<_, ()>(((), 0))
+    })
+    .unwrap()
+    .unwrap();
+    assert!(rows(query.clone()).await.unwrap()[0].session.interrupted);
+    assert!(rows(SessionQuery { include_hidden: false, ..query }).await.unwrap().is_empty());
 }

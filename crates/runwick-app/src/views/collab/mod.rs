@@ -26,6 +26,7 @@ pub struct State {
     peek: Option<peek::Peek>,
     /// "협업 중단" confirmation for a parent session.
     stop_all: Option<(HostKey, SessionId)>,
+    stop_targets: Option<Vec<runwick_core::api::sessions::SessionInfo>>,
     /// File selected in a result, per request.
     result_file: HashMap<Uuid, String>,
     /// Logs of checks expanded in a result.
@@ -185,7 +186,7 @@ pub fn verify_overlay(app: &mut App, spec: &str) -> bool {
             crate::views::split::open_merge(app, project, key, true);
         }
         ("quit", None) => app.ui.modal = Some(crate::state::Modal::Quit),
-        ("resume", None) => app.ui.modal = Some(crate::state::Modal::Resume),
+        ("resume", None) => app.ui.modal = Some(crate::state::Modal::Resume(None)),
         ("split", None) => match app.ui.selected_ws {
             Some(ws) => app.ui.modal = Some(crate::state::Modal::SplitWork { ws }),
             None => return false,
@@ -380,6 +381,9 @@ pub(crate) mod tests {
 
     fn live(kind: Option<AttentionKind>) -> SessionLive {
         SessionLive {
+            last_run: None,
+            exit_record_pending: false,
+            run: None,
             id: Uuid::nil(),
             phase: Phase::Running,
             busy: false,
@@ -396,6 +400,7 @@ pub(crate) mod tests {
             unread: false,
             error: None,
             error_kind: None,
+            retry_resume: None,
             input_owner_client: None,
             foreground_job: false,
             input_prompt: false,

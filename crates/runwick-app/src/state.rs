@@ -271,8 +271,8 @@ pub enum Modal {
     Refresh { host: HostKey, session: SessionId },
     /// Stop everything and quit.
     Quit,
-    /// After a reboot: choose sessions to resume.
-    Resume,
+    /// The local recovery list, or a specific session selected on another host.
+    Resume(Option<PanelTarget>),
     /// The window and this computer's host run different builds (views/update.rs).
     Update,
     /// Add a device (S13 devices).

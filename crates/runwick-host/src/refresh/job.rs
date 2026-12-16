@@ -157,13 +157,13 @@ pub async fn wait_until_quiet(
     }
 }
 
-struct HostSignals(Arc<Host>);
+struct HostSignals(Arc<Host>, runwick_core::api::sessions::RunIdentity);
 
 impl Signals for HostSignals {
     fn observe(&self, session: SessionId) -> Observed {
         let live = self.0.sessions.live(&self.0, session);
         let alive =
-            live.as_ref().is_some_and(|l| matches!(l.phase, Phase::Starting | Phase::Running) && l.pid.is_some());
+            live.as_ref().is_some_and(|l| matches!(l.phase, Phase::Starting | Phase::Running) && l.run == Some(self.1));
         Observed {
             alive,
             busy: live.as_ref().is_some_and(|l| l.busy || l.phase == Phase::Starting),
@@ -177,6 +177,7 @@ impl Signals for HostSignals {
 // Execution
 
 pub struct Exec {
+    pub run: runwick_core::api::sessions::RunIdentity,
     pub session: SessionId,
     pub job: Uuid,
     pub when: When,
@@ -190,7 +191,7 @@ pub struct Exec {
 
 pub async fn run(host: Arc<Host>, x: Exec) {
     if x.when == When::AfterResponse && !x.verify_only {
-        let signals = HostSignals(host.clone());
+        let signals = HostSignals(host.clone(), x.run);
         let wanted = || get(x.session).is_some_and(|j| j.id == x.job && j.phase == JobPhase::Scheduled);
         match wait_until_quiet(&signals, x.session, wanted, POLL, SETTLE_POLLS).await {
             Waited::Ready => {}
@@ -323,7 +324,8 @@ async fn restart(host: &Arc<Host>, x: &Exec) -> Result<Option<String>, String> {
     let (cols, rows) = live.as_ref().map(|l| (l.cols, l.rows)).unwrap_or((x.cols, x.rows));
     let resume = x.method == Some(Method::Resume);
     let p = Restart { id: x.session, resume, cols, rows };
-    let info = sessions::restart_session(host.clone(), p).await.map_err(|e| e.message)?;
+    let expected = runwick_core::api::sessions::ExpectedRun::Running(x.run);
+    let info = sessions::restart_expected(host.clone(), p, Some(expected)).await.map_err(|e| e.message)?;
     if let Some(err) = info.live.as_ref().and_then(|l| l.error.clone()) {
         return Err(err);
     }

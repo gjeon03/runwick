@@ -3,16 +3,20 @@
 //! Every frame is `[kind: u8][len: u32 big-endian][payload]`.
 //! - kind 1: a JSON-encoded [`Message`] (request, response or event)
 //! - kind 2: terminal output for one session: 16-byte session UUID + raw bytes (host -> client)
-//! - kind 3: terminal input for one session: 16-byte session UUID + raw bytes (client -> host)
+//! - kind 3: legacy terminal input: 16-byte session UUID + raw bytes (client -> host)
+//! - kind 4: input for an observed run: session UUID + instance UUID + 8-byte sequence + raw bytes
 //!
 //! Terminal bytes travel unencoded so heavy output does not pay JSON/base64 costs.
 
+use crate::api::sessions::RunIdentity;
 use crate::rpc::Message;
 use uuid::Uuid;
 
 pub const KIND_MESSAGE: u8 = 1;
 pub const KIND_OUTPUT: u8 = 2;
 pub const KIND_INPUT: u8 = 3;
+/// Session UUID, run instance UUID, big-endian run sequence, then raw PTY bytes.
+pub const KIND_RUN_INPUT: u8 = 4;
 
 /// Upper bound for one frame. Larger terminal writes are split by the sender.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -24,6 +28,7 @@ pub enum Frame {
     Message(Message),
     Output { session: Uuid, data: Vec<u8> },
     Input { session: Uuid, data: Vec<u8> },
+    RunInput { session: Uuid, run: RunIdentity, data: Vec<u8> },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -46,6 +51,14 @@ impl Frame {
             }
             Frame::Output { session, data } => (KIND_OUTPUT, with_session(session, data)),
             Frame::Input { session, data } => (KIND_INPUT, with_session(session, data)),
+            Frame::RunInput { session, run, data } => {
+                let mut payload = Vec::with_capacity(40 + data.len());
+                payload.extend_from_slice(session.as_bytes());
+                payload.extend_from_slice(run.instance.as_bytes());
+                payload.extend_from_slice(&run.seq.to_be_bytes());
+                payload.extend_from_slice(data);
+                (KIND_RUN_INPUT, payload)
+            }
         };
         if payload.len() > MAX_FRAME {
             return Err(WireError::TooLarge(payload.len()));
@@ -70,6 +83,15 @@ impl Frame {
                 let data = payload[16..].to_vec();
                 Ok(if kind == KIND_OUTPUT { Frame::Output { session, data } } else { Frame::Input { session, data } })
             }
+            KIND_RUN_INPUT => {
+                if payload.len() < 40 {
+                    return Err(WireError::Malformed("short run input frame".into()));
+                }
+                let session = Uuid::from_bytes(payload[..16].try_into().unwrap());
+                let instance = Uuid::from_bytes(payload[16..32].try_into().unwrap());
+                let seq = u64::from_be_bytes(payload[32..40].try_into().unwrap());
+                Ok(Frame::RunInput { session, run: RunIdentity { instance, seq }, data: payload[40..].to_vec() })
+            }
             other => Err(WireError::UnknownKind(other)),
         }
     }
@@ -77,6 +99,10 @@ impl Frame {
     /// Split terminal bytes into frames no larger than [`MAX_TERMINAL_CHUNK`].
     pub fn output_chunks(session: Uuid, data: &[u8]) -> impl Iterator<Item = Frame> + '_ {
         data.chunks(MAX_TERMINAL_CHUNK).map(move |c| Frame::Output { session, data: c.to_vec() })
+    }
+
+    pub fn run_input_chunks(session: Uuid, run: RunIdentity, data: &[u8]) -> impl Iterator<Item = Frame> + '_ {
+        data.chunks(MAX_TERMINAL_CHUNK).map(move |c| Frame::RunInput { session, run, data: c.to_vec() })
     }
 
     pub fn input_chunks(session: Uuid, data: &[u8]) -> impl Iterator<Item = Frame> + '_ {
@@ -138,12 +164,29 @@ mod tests {
     use crate::rpc::Message;
 
     #[test]
+    fn guarded_input_rejects_incomplete_headers_and_preserves_chunk_order() {
+        assert!(matches!(Frame::decode(KIND_RUN_INPUT, &[0; 39]), Err(WireError::Malformed(_))));
+        let session = Uuid::new_v4();
+        let run = RunIdentity { instance: Uuid::new_v4(), seq: 257 };
+        let mut data = vec![0x80; MAX_TERMINAL_CHUNK];
+        data.push(0xff);
+        let chunks: Vec<_> = Frame::run_input_chunks(session, run, &data).collect();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[1], Frame::RunInput { session, run, data: vec![0xff] });
+    }
+
+    #[test]
     fn roundtrip_split_across_pushes() {
         let s = Uuid::new_v4();
         let frames = vec![
             Frame::Message(Message::event("changed", serde_json::json!({"topics": ["projects"]}))),
             Frame::Output { session: s, data: "안녕 \x1b[31mred\x1b[0m".as_bytes().to_vec() },
             Frame::Input { session: s, data: vec![3] },
+            Frame::RunInput {
+                session: s,
+                run: RunIdentity { instance: Uuid::new_v4(), seq: u64::MAX },
+                data: vec![0, 255],
+            },
         ];
         let mut bytes = Vec::new();
         for f in &frames {

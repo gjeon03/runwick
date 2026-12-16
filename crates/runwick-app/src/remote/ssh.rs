@@ -3,12 +3,13 @@
 //! person sees the cause (network, login, host key, missing Runwick, no answer) instead of a
 //! generic error — and never mistakes it for an AI run failing.
 
-use crate::client::Transport;
+use crate::client::{FrameWriter, Transport};
 use runwick_core::api::devices::{Device, SIMULATED_PREFIX};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// Env var that allows simulated devices (`sim:<home>` targets; development and tests only).
@@ -242,6 +243,68 @@ pub fn classify(stderr: &str, code: Option<i32>) -> Option<Failure> {
 /// One running `ssh` (or simulated host) process.
 type Proc = Arc<Mutex<Option<Child>>>;
 
+/// Each open owns its queue and its relay process. A blocked SSH write never holds a lock
+/// needed by the window or a later connection. Closing the relay releases a blocked write.
+struct RelayWriter {
+    tx: mpsc::Sender<(Vec<u8>, Option<Instant>)>,
+    queued: Arc<AtomicUsize>,
+    closed: Arc<AtomicBool>,
+    proc: Proc,
+}
+
+impl RelayWriter {
+    fn new(mut stdin: std::process::ChildStdin, proc: Proc) -> Self {
+        let (tx, rx) = mpsc::channel::<(Vec<u8>, Option<Instant>)>();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        let writer = Self { tx, queued: queued.clone(), closed: closed.clone(), proc: proc.clone() };
+        std::thread::spawn(move || {
+            for (bytes, deadline) in rx {
+                if closed.load(Ordering::Acquire) {
+                    break;
+                }
+                if deadline.is_none_or(|until| Instant::now() < until) && stdin.write_all(&bytes).is_err() {
+                    // Never put another frame on a pipe that may contain half a frame.
+                    closed.store(true, Ordering::Release);
+                    kill_relay(&proc);
+                    break;
+                }
+                queued.fetch_sub(bytes.len(), Ordering::Relaxed);
+            }
+        });
+        writer
+    }
+}
+
+impl FrameWriter for RelayWriter {
+    fn frame(&mut self, bytes: Vec<u8>, deadline: Option<Instant>) -> std::io::Result<()> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        // Room for a maximum-size draft and normal traffic, even when SSH stops reading.
+        let previous = self.queued.fetch_add(bytes.len(), Ordering::Relaxed);
+        if previous + bytes.len() > 2 * runwick_core::wire::MAX_FRAME {
+            self.closed.store(true, Ordering::Release);
+            kill_relay(&self.proc);
+            return Err(std::io::Error::other("원격 기기가 입력을 받지 않아 연결을 닫았어요."));
+        }
+        self.tx.send((bytes, deadline)).map_err(|_| std::io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+impl Drop for RelayWriter {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        kill_relay(&self.proc);
+    }
+}
+
+fn kill_relay(proc: &Proc) {
+    if let Some(child) = proc.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+        let _ = child.kill();
+    }
+}
+
 /// [`Transport`] to a device's host. Each open starts a fresh process; the last failure stays
 /// readable for the status lines.
 pub struct SshTransport {
@@ -262,17 +325,14 @@ impl SshTransport {
     /// Stop the current process now (used when this computer disconnects on purpose; the
     /// device's host and its runs are not affected).
     pub fn close(&self) {
-        if let Some(p) = self.current.lock().ok().and_then(|mut c| c.take())
-            && let Ok(mut g) = p.lock()
-            && let Some(child) = g.as_mut()
-        {
-            let _ = child.kill();
+        if let Some(p) = self.current.lock().ok().and_then(|mut c| c.take()) {
+            kill_relay(&p);
         }
     }
 }
 
 impl Transport for SshTransport {
-    fn open(&self) -> std::io::Result<(Box<dyn Read + Send>, Box<dyn Write + Send>)> {
+    fn open(&self) -> std::io::Result<(Box<dyn Read + Send>, Box<dyn FrameWriter>)> {
         let mut cmd = self.route.host_command();
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| {
@@ -304,8 +364,9 @@ impl Transport for SshTransport {
         }
         let proc: Proc = Arc::new(Mutex::new(Some(child)));
         *self.current.lock().unwrap_or_else(|p| p.into_inner()) = Some(proc.clone());
+        let writer = RelayWriter::new(stdin, proc.clone());
         let reader = ProcReader { out: stdout, proc, stderr, last: self.last_failure.clone(), got_data: false };
-        Ok((Box::new(reader), Box::new(stdin)))
+        Ok((Box::new(reader), Box::new(writer)))
     }
 
     fn retry_delay(&self, attempt: u32) -> Duration {
@@ -381,9 +442,8 @@ impl Read for ProcReader {
 
 impl Drop for ProcReader {
     fn drop(&mut self) {
-        if let Ok(mut g) = self.proc.lock()
-            && let Some(mut child) = g.take()
-        {
+        let child = self.proc.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(mut child) = child {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -396,6 +456,43 @@ mod tests {
 
     fn kind(stderr: &str, code: i32) -> Option<Kind> {
         classify(stderr, Some(code)).map(|f| f.kind)
+    }
+
+    #[test]
+    fn stalled_relay_does_not_block_the_next_frame_or_reorder_keys() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::mpsc;
+        const BULK: usize = 2 * 1024 * 1024;
+        let dir = std::env::temp_dir().join(format!("runwick-relay-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let exe = dir.join("relay");
+        // Until the test reads stdout, cat fills its output pipe and stops draining stdin.
+        // The payload is larger than both pipes, so queuing a later key must not wait.
+        std::fs::write(&exe, "#!/bin/sh\nexec /bin/cat\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let transport = SshTransport::new(Route::Simulated { home: dir.clone(), exe });
+        let (mut reader, mut writer) = transport.open().unwrap();
+        let (sent, response) = mpsc::channel();
+        let ui = std::thread::spawn(move || {
+            writer.frame(vec![b'a'; BULK], None).unwrap();
+            writer.frame(b"expired".to_vec(), Some(Instant::now())).unwrap();
+            writer.frame(b"b".to_vec(), None).unwrap();
+            sent.send(writer).unwrap();
+        });
+        let queued = response.recv_timeout(Duration::from_secs(3));
+        let (ack, received_ack) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut received = vec![0; BULK + 1];
+            let _ = ack.send(reader.read_exact(&mut received).map(|_| received));
+        });
+        let finished = received_ack.recv_timeout(Duration::from_secs(10));
+        transport.close();
+        ui.join().unwrap();
+        let received = finished.expect("relay did not finish").unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(queued.is_ok(), "the UI waited for the relay to read its pipe");
+        assert_eq!(received.len(), BULK + 1);
+        assert!(received[..BULK].iter().all(|&b| b == b'a') && received[BULK] == b'b');
     }
 
     #[test]

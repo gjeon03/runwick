@@ -105,6 +105,10 @@ impl Collector {
         ends.pending.insert(id);
     }
 
+    pub(super) fn pending_ends(&self) -> Vec<SessionId> {
+        self.ended.lock().unwrap().pending.iter().copied().collect()
+    }
+
     fn completed_end(&self, id: SessionId) {
         let mut ends = self.ended.lock().unwrap();
         // A newer run can have ended while the previous read was committing.
@@ -139,6 +143,29 @@ impl Collector {
             m.insert(id, Instant::now());
         }
         due
+    }
+
+    /// A new provider conversation will replace the only source ID in the session row.
+    /// Finish reading the stopped process's file while that ID is still available.
+    pub(super) fn finish_conversation(&self, store: &Store, id: SessionId, total: &mut Outcome) -> anyhow::Result<()> {
+        let lock = self.session_lock(id);
+        let _guard = lock.lock().unwrap();
+        loop {
+            let mut committed = Outcome::default();
+            match self.collect_batch(store, id, false, true, &mut committed) {
+                Ok(out) => {
+                    total.merge(out);
+                    if out.tail != Tail::More {
+                        self.completed_end(id);
+                        return Ok(());
+                    }
+                }
+                Err(error) => {
+                    total.merge(committed);
+                    return Err(error);
+                }
+            }
+        }
     }
 
     /// One batch under the session lock held by drain.
@@ -591,6 +618,79 @@ mod tests {
             assert!(f.collector.due_ended(Instant::now()).is_empty());
             assert_eq!(f.store.with(|c| db::load_source(c, f.session)).unwrap().unwrap().state, CaptureState::UpToDate);
         }
+    }
+
+    #[test]
+    fn switching_conversations_finishes_the_old_file_even_after_a_partial_commit() {
+        let f = fixture(Tool::Claude);
+        for i in 0..BATCH_ITEMS {
+            append(&f.file, &user(&format!("old-{i}"), &format!("첫 대화 {i}")));
+        }
+        append(&f.file, &answer("old-final", "첫 대화의 마지막 답변"));
+        f.store
+            .with(|c| {
+                c.execute_batch(
+            "CREATE TEMP TRIGGER fail_final_read BEFORE INSERT ON messages WHEN NEW.text='첫 대화의 마지막 답변'
+             BEGIN SELECT RAISE(ABORT, 'interrupted final read'); END"
+        )
+            })
+            .unwrap();
+        let mut out = Outcome::default();
+        assert!(f.collector.finish_conversation(&f.store, f.session, &mut out).is_err());
+        assert_eq!(out.added, BATCH_ITEMS);
+        f.store.with(|c| c.execute_batch("DROP TRIGGER fail_final_read")).unwrap();
+        f.collector.finish_conversation(&f.store, f.session, &mut out).unwrap();
+        assert_eq!(out.added, BATCH_ITEMS + 1);
+
+        f.store.with(|c| c.execute("UPDATE sessions SET provider_conv_id='conv-2' WHERE id=?1", [f.session])).unwrap();
+        append(&f.file.with_file_name("conv-2.jsonl"), &answer("new", "두 번째 대화"));
+        f.collector.ended(f.session);
+        assert_eq!(drain(&f.store, &f.collector, vec![f.session], false, |_| false).added, 1);
+        let rows = texts(&f);
+        assert_eq!(rows.len(), BATCH_ITEMS + 2);
+        assert_eq!(rows.first().unwrap().1, "첫 대화 0");
+        assert_eq!(rows.last().unwrap().1, "두 번째 대화");
+    }
+
+    #[tokio::test]
+    async fn idle_shutdown_flushes_only_pending_runs_and_reopens_after_a_write_failure() {
+        let Fixture { store, _dirs, collector, session, file } = fixture(Tool::Claude);
+        let host = Host::new(
+            runwick_core::api::host::HostInfo {
+                host_id: Uuid::new_v4(),
+                device_name: "test".into(),
+                version: String::new(),
+                os: String::new(),
+                arch: String::new(),
+                home: String::new(),
+                started_at: runwick_core::now(),
+                pid: std::process::id(),
+                client_id: 0,
+                build: String::new(),
+            },
+            store,
+        );
+        let collector = host.records.get_or_init(|| Arc::new(collector));
+        let historical = Uuid::new_v4();
+        let insert =
+            "INSERT INTO sessions (id, project_id, workspace_id, title, tool, provider_conv_id, cwd, created_at)
+            SELECT ?1,project_id,workspace_id,title,tool,'historical',cwd,created_at FROM sessions WHERE id=?2";
+        host.store.with(|c| c.execute(insert, rusqlite::params![historical, session])).unwrap();
+        append(&file.with_file_name("historical.jsonl"), &answer("old", "not a shutdown target"));
+        append(&file, &answer("last", "final answer"));
+        collector.ended(session);
+        // The polling loop has already dequeued the final read.
+        assert!(collector.due_ended(Instant::now()).contains(&session));
+        let fault =
+            "CREATE TEMP TRIGGER no_commit BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT,'write failed'); END";
+        host.store.with(|c| c.execute_batch(fault)).unwrap();
+        assert!(crate::meta::shutdown(&host, false).await.is_err());
+        assert_eq!(collector.pending_ends(), [session]);
+        host.store.with(|c| c.execute_batch("DROP TRIGGER no_commit")).unwrap();
+        let report = crate::meta::shutdown(&host, false).await.unwrap();
+        assert!(report.stopped.is_empty());
+        assert_eq!(host.store.with(|c| db::latest_answer(c, session)).unwrap().unwrap().text, "final answer");
+        assert!(host.store.with(|c| db::load_source(c, historical)).unwrap().is_none());
     }
 
     #[test]

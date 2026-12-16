@@ -229,7 +229,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, host: HostKey, session:
             if widgets::menu_item(ui, icons::PENCIL, "이름 바꾸기").clicked() {
                 app.ui.modal = Some(Modal::Rename { target: RenameTarget::Session { host, id: session } });
             }
-            if !alive {
+            if !alive && info.surviving_run.is_none() {
                 match continuation {
                     Some(Continuation::Handoff) => {
                         if widgets::menu_item(ui, icons::ARROW_RIGHT, actions::HANDOFF_LABEL)

@@ -18,6 +18,8 @@ fn skipped(name: &str) -> bool {
         || name == "schema_migrations"
         || name == "record_index_check"
         || name == "record_search_state"
+        || name == "session_list_state"
+        || name == "session_processes"
         || name.starts_with("messages_fts")
         || KEPT_TABLES.contains(&name)
 }
@@ -154,6 +156,7 @@ fn copy_all(c: &Connection, backup_db: &Path) -> rusqlite::Result<()> {
         tx.execute(crate::records::repair::VERIFIED, [])?;
         // Restore reuses row IDs with unrelated contents, even when restoring the same archive twice.
         tx.execute("UPDATE main.record_search_state SET generation = randomblob(16)", [])?;
+        tx.execute("UPDATE main.session_list_state SET revision = randomblob(16)", [])?;
         tx.commit()
     })();
     let _ = c.execute("DETACH DATABASE restored", []);
