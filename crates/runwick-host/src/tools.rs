@@ -187,7 +187,50 @@ fn codex_auth(env: &LoginEnv) -> AuthState {
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| runwick_core::paths::user_home().join(".codex"));
-    if home.join("auth.json").is_file() { AuthState::LoggedIn } else { AuthState::Unknown }
+    let file = home.join("auth.json");
+    if !file.is_file() || codex_token_expiry(&file).is_some_and(|at| at <= runwick_core::now().timestamp()) {
+        return AuthState::Unknown;
+    }
+    AuthState::LoggedIn
+}
+
+/// When the saved ChatGPT access token runs out (Unix seconds). `None` for other kinds of login
+/// and for tokens that do not say.
+fn codex_token_expiry(auth_file: &Path) -> Option<i64> {
+    let auth: serde_json::Value = serde_json::from_slice(&std::fs::read(auth_file).ok()?).ok()?;
+    let chatgpt = match auth.get("auth_mode").and_then(|m| m.as_str()) {
+        Some(mode) => mode == "chatgpt",
+        None => auth.get("OPENAI_API_KEY").is_none_or(|k| k.is_null()),
+    };
+    if !chatgpt {
+        return None;
+    }
+    let payload = auth.get("tokens")?.get("access_token")?.as_str()?.split('.').nth(1)?;
+    let claims: serde_json::Value = serde_json::from_slice(&decode_base64url(payload)?).ok()?;
+    claims.get("exp")?.as_i64()
+}
+
+/// Unpadded URL-safe base64, as used in JSON Web Tokens.
+fn decode_base64url(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for b in text.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -201,6 +244,55 @@ mod tests {
         assert_eq!(parse_version("zsh 5.9 (arm64-apple-darwin24.0)\n").as_deref(), Some("5.9"));
         assert_eq!(parse_version("GNU bash, version 3.2.57(1)-release").as_deref(), Some("3.2.57(1)-release"));
         assert_eq!(parse_version("\n"), None);
+    }
+
+    /// `codex_auth` for a Codex home holding this `auth.json`.
+    fn codex_auth_with(auth_json: &str) -> AuthState {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("auth.json"), auth_json).unwrap();
+        codex_auth(&codex_home_env(d.path()))
+    }
+
+    fn codex_home_env(home: &Path) -> LoginEnv {
+        LoginEnv {
+            vars: [("CODEX_HOME".to_string(), home.display().to_string())].into_iter().collect(),
+            source: crate::sessions::env::Source::LoginShell,
+        }
+    }
+
+    // Unsigned tokens whose payloads are {"exp":1}, {"exp":4102444800} (year 2100) and {"sub":"a"}.
+    const EXPIRED: &str = "e30.eyJleHAiOjF9.sig";
+    const CURRENT: &str = "e30.eyJleHAiOjQxMDI0NDQ4MDB9.sig";
+    const NO_EXPIRY: &str = "e30.eyJzdWIiOiJhIn0.sig";
+
+    #[test]
+    fn an_expired_codex_login_is_not_reported_as_logged_in() {
+        let chatgpt = |token: &str| {
+            format!(r#"{{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{{"access_token":"{token}"}}}}"#)
+        };
+        assert_eq!(codex_auth_with(&chatgpt(EXPIRED)), AuthState::Unknown);
+        assert_eq!(codex_auth_with(&chatgpt(CURRENT)), AuthState::LoggedIn);
+        // Files from older Codex versions have no `auth_mode`.
+        let older = format!(r#"{{"OPENAI_API_KEY":null,"tokens":{{"access_token":"{EXPIRED}"}}}}"#);
+        assert_eq!(codex_auth_with(&older), AuthState::Unknown);
+    }
+
+    #[test]
+    fn a_codex_login_without_a_known_expiry_still_counts() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(codex_auth(&codex_home_env(d.path())), AuthState::Unknown);
+        for token in [NO_EXPIRY, "opaque-token", "e30.!!!.sig"] {
+            let json = format!(r#"{{"auth_mode":"chatgpt","tokens":{{"access_token":"{token}"}}}}"#);
+            assert_eq!(codex_auth_with(&json), AuthState::LoggedIn, "{token}");
+        }
+    }
+
+    #[test]
+    fn a_codex_api_key_login_ignores_leftover_tokens() {
+        for mode in [r#""auth_mode":"apikey","#, ""] {
+            let json = format!(r#"{{{mode}"OPENAI_API_KEY":"k","tokens":{{"access_token":"{EXPIRED}"}}}}"#);
+            assert_eq!(codex_auth_with(&json), AuthState::LoggedIn, "{mode}");
+        }
     }
 
     #[test]

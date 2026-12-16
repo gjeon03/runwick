@@ -34,7 +34,8 @@ fn install_commands(tool: Tool) -> &'static [(&'static str, &'static str)] {
 fn login_hint(tool: Tool) -> Option<(&'static str, &'static str)> {
     match tool {
         Tool::Claude => Some(("터미널에서 Claude Code를 실행한 뒤 /login 으로 로그인해요", "claude")),
-        Tool::Codex => Some(("터미널에서 로그인해요", "codex login")),
+        // Not `codex login`: it ends the saved login first, even one Codex could still renew.
+        Tool::Codex => Some(("터미널에서 Codex를 실행해 로그인 상태를 확인해요", "codex")),
         Tool::Shell => None,
     }
 }
