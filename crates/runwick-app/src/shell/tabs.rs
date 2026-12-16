@@ -11,6 +11,7 @@ use crate::theme::{self, Tone, c, font, icon_font, size, ty};
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2};
 use runwick_core::api::sessions::{SessionInfo, Tool};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// How a tab is labelled and what its dot says.
 pub struct TabLook {
@@ -37,7 +38,7 @@ pub(super) struct TabDrag {
     pub id: TabId,
 }
 
-pub fn look(app: &App, tab: &Tab, sessions: &HashMap<uuid::Uuid, SessionInfo>) -> TabLook {
+pub(super) fn look(app: &App, tab: &Tab, sessions: &SessionMap) -> TabLook {
     match &tab.kind {
         TabKind::Terminal { host, session } => match sessions.get(session) {
             Some(s) => {
@@ -99,9 +100,32 @@ fn simple(title: &str, glyph: &'static str) -> TabLook {
     TabLook { title: title.into(), mark: Mark::Icon(glyph), dot: None, tip: title.into(), close_tip: CLOSE_TIP }
 }
 
-/// Sessions of a workspace by id (for tab titles and states).
-pub fn session_map(app: &mut App, ws: WsKey) -> HashMap<uuid::Uuid, SessionInfo> {
-    data::sessions_in(app, ws).data.map(|l| l.iter().map(|s| (s.session.id, s.clone())).collect()).unwrap_or_default()
+/// Tab titles and split panes share the current workspace's immutable RPC result.
+#[derive(Default)]
+pub(super) struct SessionMap {
+    records: Arc<Vec<SessionInfo>>,
+    positions: HashMap<uuid::Uuid, usize>,
+}
+
+impl SessionMap {
+    pub(super) fn get(&self, id: &uuid::Uuid) -> Option<&SessionInfo> {
+        self.positions.get(id).map(|&i| &self.records[i])
+    }
+
+    pub(super) fn update(cached: &mut Arc<Self>, records: Arc<Vec<SessionInfo>>) -> Arc<Self> {
+        if !Arc::ptr_eq(&cached.records, &records) {
+            let positions = records.iter().enumerate().map(|(i, s)| (s.session.id, i)).collect();
+            *cached = Arc::new(Self { records, positions });
+        }
+        Arc::clone(cached)
+    }
+}
+
+pub(super) fn session_map(app: &mut App, ws: WsKey) -> Arc<SessionMap> {
+    match data::sessions_in(app, ws).data {
+        Some(list) => SessionMap::update(&mut app.shell.center.session_map, list),
+        None => Arc::default(),
+    }
 }
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
@@ -368,8 +392,15 @@ fn tab_ui(
             painter.text(badge.center(), Align2::CENTER_CENTER, g, icon_font(11.0), c::TEXT);
         }
     }
-    let show_close = active || resp.hovered();
     let close_r = Rect::from_center_size(Pos2::new(r.right() - 16.0, cy), Vec2::splat(18.0));
+    // Register the button every frame so a press arriving with the first pointer move
+    // belongs to ×. Hovering this child no longer counts as hovering its parent tab.
+    let cr = ui.interact(close_r, ui.scope_id().with(("tabclose", tab.id)), Sense::click());
+    #[cfg(any(debug_assertions, feature = "verify-hooks"))]
+    if ui.is_rect_visible(close_r) {
+        crate::terminal::verify::tab_close(tab.id, close_r);
+    }
+    let show_close = active || ui.rect_contains_pointer(r) || cr.has_focus();
     let mut right = r.right() - 10.0;
     if show_close {
         right = close_r.left() - 4.0;
@@ -382,7 +413,6 @@ fn tab_ui(
     widgets::paint_clipped(ui, text_rect, &lk.title, font(12.5), fg, true);
     let mut hit = TabHit::None;
     if show_close {
-        let cr = ui.interact(close_r, ui.scope_id().with(("tabclose", tab.id)), Sense::click());
         let tip = lk.close_tip;
         cr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
         if cr.hovered() {
@@ -395,7 +425,8 @@ fn tab_ui(
             icon_font(12.0),
             if cr.hovered() { c::TEXT_STRONG } else { c::TEXT_3 },
         );
-        if cr.on_hover_text(tip).clicked() {
+        let cr = cr.on_hover_text(tip);
+        if cr.clicked() || cr.middle_clicked() {
             hit = TabHit::Close;
         }
     }
@@ -433,3 +464,6 @@ mod tests {
         assert_eq!(insertion_gap(900.0, 10.0, 100.0, 3), 3);
     }
 }
+
+#[cfg(test)]
+mod close_tests;

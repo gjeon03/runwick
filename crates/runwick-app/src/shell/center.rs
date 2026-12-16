@@ -21,6 +21,7 @@ pub struct State {
     pub(super) picker: Option<split_picker::Picker>,
     /// A CLI start is in flight.
     pub starting: Option<Tool>,
+    pub(super) session_map: std::sync::Arc<tabs::SessionMap>,
     pub revealed_tab: Option<crate::state::TabId>,
     /// Area a new terminal would get, for the initial PTY size.
     term_area: Vec2,
@@ -50,6 +51,7 @@ impl Default for State {
             rect: None,
             picker: None,
             starting: None,
+            session_map: Default::default(),
             revealed_tab: None,
             term_area: Vec2::new(900.0, 560.0),
             body: Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 560.0)),
@@ -215,10 +217,11 @@ fn sync_tabs(app: &mut App, ws: WsKey) -> bool {
         }
         return true;
     }
+    let sessions = tabs::SessionMap::update(&mut app.shell.center.session_map, list);
     let fresh = &app.shell.center.fresh;
     let keep = |id: &uuid::Uuid| {
         fresh.get(id).is_some_and(|at| at.elapsed() < FRESH_FOR)
-            || list.iter().any(|s| s.session.id == *id && !s.session.archived)
+            || sessions.get(id).is_some_and(|s| !s.session.archived)
     };
     let set = app.ui.tabsets.entry(crate::state::ws_storage_key(&ws)).or_default();
     let before = set.tabs.len();

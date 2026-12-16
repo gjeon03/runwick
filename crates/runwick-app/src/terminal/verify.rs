@@ -74,6 +74,14 @@ pub fn target(label: &str, rect: Rect) {
     }
 }
 
+/// Register even a currently hidden × so the verification input can move onto it and
+/// press it in the same frame, the path that used to leave background tabs open.
+pub(crate) fn tab_close(tab: crate::state::TabId, rect: Rect) {
+    if ACTIVE.load(Ordering::Relaxed) {
+        target(&format!("tab-close-{tab}"), rect);
+    }
+}
+
 fn target_rect(label: &str) -> Option<Rect> {
     TARGETS.lock().ok()?.iter().find(|(l, _)| l == label).map(|(_, r)| *r)
 }
