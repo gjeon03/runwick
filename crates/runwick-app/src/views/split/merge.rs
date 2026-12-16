@@ -15,6 +15,10 @@ use runwick_core::api::collab::{CollabDelegate, CollabList, Delegate, RequestQue
 use runwick_core::api::projects::{ById, ProjectId, Workspace, WorkspaceKind, WorkspaceUpdate, WorkspacesUpdate};
 use runwick_core::api::sessions::Tool;
 use runwick_core::api::worktree::*;
+use runwick_core::rpc::{RpcError, codes, topic};
+use std::collections::HashMap;
+
+const UPDATE_HOST: &str = "실행 관리자 업데이트 필요 · 업데이트한 뒤 새 미리보기를 확인해 주세요";
 
 #[derive(Default)]
 pub struct State {
@@ -22,10 +26,11 @@ pub struct State {
     removing: Option<WsKey>,
     force: bool,
     busy: bool,
+    refused: HashMap<WsKey, ReviewedMerge>,
 }
 
 enum Act {
-    Merge,
+    Merge(ReviewedMerge),
     Abort,
     Delegate(Vec<String>),
     OpenFile(String),
@@ -61,12 +66,17 @@ pub fn show_tab(app: &mut App, ui: &mut egui::Ui, ws: WsKey, _tab: crate::state:
             .cloned()
     });
     let pq = app.hub.query::<WorktreeMergePreview>(ws.host, &ById { id: ws.id });
+    if let Some(e) = pq.error {
+        pad(ui, |ui| {
+            widgets::empty_note(ui, &format!("통합 정보를 읽지 못했어요: {}", e.message));
+            if theme::secondary_button(ui, "다시 확인").clicked() {
+                app.hub.invalidate(ws.host, &[topic::WORKSPACES]);
+            }
+        });
+        return;
+    }
     let Some(pv) = pq.data.as_deref().cloned() else {
-        let t = pq
-            .error
-            .map(|e| format!("통합 정보를 읽지 못했어요: {}", e.message))
-            .unwrap_or_else(|| "통합할 변경을 확인하는 중…".into());
-        pad(ui, |ui| widgets::empty_note(ui, &t));
+        pad(ui, |ui| widgets::empty_note(ui, "통합할 변경을 확인하는 중…"));
         return;
     };
     let conflict_texts: Vec<(String, Option<String>)> = pv
@@ -94,6 +104,19 @@ pub fn show_tab(app: &mut App, ui: &mut egui::Ui, ws: WsKey, _tab: crate::state:
                 ui.vertical(|ui| {
                     ui.set_width(w);
                     ui.spacing_mut().item_spacing.y = 18.0;
+                    if let Some(previous) = app.feat.split.merge.refused.get(&ws) {
+                        let before = revisions(
+                            Some(&previous.source_branch),
+                            Some(&previous.source_rev),
+                            previous.target_branch.as_deref(),
+                            Some(&previous.target_rev),
+                        );
+                        ui.label(RichText::new(format!("검토 당시 {before}")).font(mono(12.0)).color(c::YELLOW));
+                        if pq.loading {
+                            widgets::empty_note(ui, "현재 변경을 다시 확인하는 중…");
+                            return;
+                        }
+                    }
                     head(ui, &me, &pv);
                     if pv.in_progress && pv.conflicts.is_empty() {
                         merged_card(ui, busy, &mut acts);
@@ -216,19 +239,32 @@ fn head(ui: &mut egui::Ui, me: &Workspace, pv: &MergePreview) {
             )
             .wrap(),
         );
-        let rev = |b: &Option<String>, r: &Option<String>| {
-            format!("{} {}", b.clone().unwrap_or_default(), r.clone().unwrap_or_default())
-        };
         let mut meta = format!(
-            "{} → {}",
-            rev(&pv.source_branch, &pv.source_rev).trim(),
-            rev(&pv.target_branch, &pv.target_rev).trim()
+            "현재 {}",
+            revisions(
+                pv.source_branch.as_deref(),
+                pv.source_rev.as_deref(),
+                pv.target_branch.as_deref(),
+                pv.target_rev.as_deref()
+            )
         );
         if let Some(b) = &pv.merge_base {
-            meta.push_str(&format!(" · 출발 {b}"));
+            meta.push_str(&format!(" · 출발 {}", crate::views::collab::short(b)));
         }
         ui.label(RichText::new(meta).font(mono(12.0)).color(c::TEXT_2));
     });
+}
+
+fn revisions(
+    source_branch: Option<&str>,
+    source_rev: Option<&str>,
+    target_branch: Option<&str>,
+    target_rev: Option<&str>,
+) -> String {
+    let describe = |branch: Option<&str>, rev: Option<&str>| {
+        format!("{} {}", branch.unwrap_or("HEAD"), rev.map(crate::views::collab::short).unwrap_or_default())
+    };
+    format!("{} → {}", describe(source_branch, source_rev), describe(target_branch, target_rev))
 }
 
 fn preview_card(ui: &mut egui::Ui, pv: &MergePreview, busy: bool, acts: &mut Vec<Act>) {
@@ -285,16 +321,24 @@ fn preview_card(ui: &mut egui::Ui, pv: &MergePreview, busy: bool, acts: &mut Vec
             );
         }
         ui.add_space(4.0);
-        let ok = !busy && pv.reason.is_none() && !pv.commits.is_empty() && pv.target_dirty.is_empty();
+        if pv.target_workspace_id.is_none() {
+            ui.label(RichText::new(UPDATE_HOST).font(font(12.5)).color(c::YELLOW));
+        }
+        let reviewed = pv.reviewed();
+        let ok =
+            !busy && reviewed.is_some() && pv.reason.is_none() && !pv.commits.is_empty() && pv.target_dirty.is_empty();
         let b = egui::Button::new(
             RichText::new(if busy { "통합하는 중…" } else { "통합하기" }).font(medium(12.5)).color(c::ON_EMBER),
         )
         .fill(c::EMBER)
         .min_size(egui::vec2(0.0, 30.0))
         .corner_radius(CornerRadius::same(7));
-        if ui.add_enabled(ok, b).on_hover_text("기본 공간에서 git merge를 해요. 커밋과 push는 하지 않아요").clicked()
+        // A pointer press on one preview cannot finish on the button for a refreshed preview.
+        let button = ui.push_id(&reviewed, |ui| ui.add_enabled(ok, b)).inner;
+        if button.on_hover_text("기본 공간에서 git merge를 해요. 커밋과 push는 하지 않아요").clicked()
+            && let Some(reviewed) = reviewed
         {
-            acts.push(Act::Merge);
+            acts.push(Act::Merge(reviewed));
         }
     });
 }
@@ -625,17 +669,30 @@ fn conflict_prompt(name: &str, files: &[String]) -> String {
     )
 }
 
+fn merge_error_message(error: &RpcError) -> &str {
+    if error.code == codes::UNKNOWN_METHOD { UPDATE_HOST } else { &error.message }
+}
+
 fn apply(app: &mut App, ws: WsKey, me: &Workspace, target: Option<&Workspace>, a: Act) {
     let host = ws.host;
     let target_key = target.map(|t| WsKey { host, id: t.id });
     match a {
-        Act::Merge => {
+        Act::Merge(reviewed) => {
             app.feat.split.merge.busy = true;
-            app.hub.call::<WorktreeMerge>(host, ById { id: ws.id }, |app, res| {
+            app.hub.call::<WorktreeMergeReviewed>(host, reviewed.clone(), move |app, res| {
                 app.feat.split.merge.busy = false;
                 match res {
-                    Ok(o) => app.toast_info(&o.message),
-                    Err(e) => app.toast_error(&e.message),
+                    Ok(o) => {
+                        app.feat.split.merge.refused.remove(&ws);
+                        app.toast_info(&o.message);
+                    }
+                    Err(e) => {
+                        if e.code == codes::CONFLICT {
+                            app.feat.split.merge.refused.insert(ws, reviewed);
+                            app.hub.invalidate(host, &[topic::WORKSPACES]);
+                        }
+                        app.toast_error(merge_error_message(&e));
+                    }
                 }
             });
         }
@@ -732,6 +789,28 @@ fn apply(app: &mut App, ws: WsKey, me: &Workspace, target: Option<&Workspace>, a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_host_preview_requires_an_update_to_merge() {
+        let legacy: MergePreview = serde_json::from_value(serde_json::json!({
+            "workspace_id": uuid::Uuid::nil(), "source_branch": "work", "source_rev": "1234567",
+            "target_branch": "main", "target_rev": "7654321", "target_path": "/repo", "merge_base": "7654321",
+            "commits": [{"rev":"1234567","subject":"A"}], "files": [], "source_dirty": 0, "target_dirty": [],
+            "in_progress": false, "conflicts": [], "reason": null,
+        }))
+        .unwrap();
+        assert!(legacy.reviewed().is_none());
+        let ctx = egui::Context::default();
+        let mut actions = Vec::new();
+        let mut frame = ctx.run_ui(Default::default(), |ui| preview_card(ui, &legacy, false, &mut actions));
+        frame.textures_delta.clear();
+        assert!(
+            frame.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == UPDATE_HOST))
+        );
+        assert!(actions.is_empty());
+        // A mixed-version host may return a newer preview but still lack the reviewed method.
+        assert_eq!(merge_error_message(&RpcError::new(codes::UNKNOWN_METHOD, "알 수 없는 요청")), UPDATE_HOST);
+    }
 
     #[test]
     fn conflict_window_keeps_markers_and_context() {

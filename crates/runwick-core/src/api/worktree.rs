@@ -149,6 +149,9 @@ pub struct Commit {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MergePreview {
     pub workspace_id: WorkspaceId,
+    /// Missing in previews from a host that cannot enforce a reviewed merge.
+    #[serde(default)]
+    pub target_workspace_id: Option<WorkspaceId>,
     pub source_branch: Option<String>,
     pub source_rev: Option<String>,
     /// Branch of the project's default workspace that receives the merge.
@@ -167,6 +170,30 @@ pub struct MergePreview {
     pub conflicts: Vec<String>,
     /// Why merging is not possible here.
     pub reason: Option<String>,
+}
+
+/// The two workspaces, checked-out branches and full commit IDs displayed together in one preview.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct ReviewedMerge {
+    pub workspace_id: WorkspaceId,
+    pub target_workspace_id: WorkspaceId,
+    pub source_branch: String,
+    pub source_rev: String,
+    pub target_branch: Option<String>,
+    pub target_rev: String,
+}
+
+impl MergePreview {
+    pub fn reviewed(&self) -> Option<ReviewedMerge> {
+        Some(ReviewedMerge {
+            workspace_id: self.workspace_id,
+            target_workspace_id: self.target_workspace_id?,
+            source_branch: self.source_branch.clone()?,
+            source_rev: self.source_rev.clone()?,
+            target_branch: self.target_branch.clone(),
+            target_rev: self.target_rev.clone()?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -191,6 +218,7 @@ method!(WorktreeRemoveCheck, "worktree.remove_check", ById => RemoveCheck, [topi
 method!(WorktreeRemove, "worktree.remove", Remove => ());
 method!(WorktreeMergePreview, "worktree.merge_preview", ById => MergePreview, [topic::WORKSPACES]);
 method!(WorktreeMerge, "worktree.merge", ById => MergeOutcome);
+method!(WorktreeMergeReviewed, "worktree.merge_reviewed", ReviewedMerge => MergeOutcome);
 method!(WorktreeMergeAbort, "worktree.merge_abort", ById => ());
 // Text of a conflicted file in the target folder (with conflict markers).
 method!(WorktreeConflict, "worktree.conflict", ConflictQuery => String, [topic::WORKSPACES]);

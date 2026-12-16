@@ -3,10 +3,10 @@
 //! merge conflicts behave as the product promises. Calls go through the router like a client's.
 
 use runwick_core::api::collab::*;
-use runwick_core::api::projects::{ById, WorkspaceKind};
+use runwick_core::api::projects::{ById, Workspace, WorkspaceId, WorkspaceKind};
 use runwick_core::api::sessions::{SessionId, StartSession, Tool};
 use runwick_core::api::worktree::*;
-use runwick_core::rpc::{Method, RpcError};
+use runwick_core::rpc::{Method, RpcError, codes};
 use runwick_host::collab::engine;
 use runwick_host::host::{Client, Ctx};
 use runwick_host::store::Store;
@@ -306,26 +306,176 @@ async fn worktree_plan_create_and_remove() {
     assert!(!p.is_git && p.reason.unwrap().contains("Git 저장소가 아니라"));
 }
 
+async fn merge_worktree(t: &T, ws: WorkspaceId) -> Workspace {
+    t.call::<WorktreeCreate>(Create {
+        workspace_id: ws,
+        name: "fix".into(),
+        branch: "feat/fix".into(),
+        base: None,
+        use_existing_branch: false,
+        path: None,
+        carry_changes: false,
+        tool: None,
+        cols: 0,
+        rows: 0,
+    })
+    .await
+    .unwrap()
+    .workspace
+    .unwrap()
+}
+
+fn git_output(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+}
+
+#[derive(Debug, PartialEq)]
+struct TargetState {
+    branch: String,
+    head: String,
+    index_tree: String,
+    files: Vec<(std::ffi::OsString, Vec<u8>)>,
+    merge_head: Option<String>,
+}
+
+fn target_state(dir: &Path) -> TargetState {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|e| e.file_type().unwrap().is_file())
+        .map(|e| (e.file_name(), std::fs::read(e.path()).unwrap()))
+        .collect();
+    files.sort();
+    TargetState {
+        branch: git_output(dir, &["branch", "--show-current"]),
+        head: git_output(dir, &["rev-parse", "HEAD"]),
+        index_tree: git_output(dir, &["write-tree"]),
+        files,
+        merge_head: std::fs::read_to_string(dir.join(".git/MERGE_HEAD")).ok(),
+    }
+}
+
+async fn rejected(t: &T, reviewed: &ReviewedMerge, dir: &Path, why: &str) {
+    let before = target_state(dir);
+    let err = t.call::<WorktreeMergeReviewed>(reviewed.clone()).await.unwrap_err();
+    assert_eq!(err.code, codes::CONFLICT);
+    assert!(err.message.contains(why), "{}", err.message);
+    assert_eq!(before, target_state(dir));
+}
+
+async fn review(t: &T, id: WorkspaceId) -> MergePreview {
+    t.call::<WorktreeMergePreview>(ById { id }).await.unwrap()
+}
+
+#[tokio::test]
+async fn merge_rejects_source_commit_after_preview() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let wt = merge_worktree(&t, ws).await;
+    let src = Path::new(&wt.path);
+    std::fs::write(src.join("a.txt"), "A\n").unwrap();
+    git(src, &["commit", "-qam", "A"]);
+    let preview = review(&t, wt.id).await;
+    assert_eq!(preview.commits.len(), 1);
+    let reviewed = preview.reviewed().unwrap();
+    assert_eq!(reviewed.target_workspace_id, ws);
+    assert_eq!(reviewed.source_rev, git_output(src, &["rev-parse", "HEAD"]));
+    assert_eq!(reviewed.target_rev, git_output(&dir, &["rev-parse", "HEAD"]));
+    assert_eq!(preview.merge_base.as_ref(), Some(&reviewed.target_rev));
+    std::fs::write(src.join("b.txt"), "B\n").unwrap();
+    git(src, &["add", "b.txt"]);
+    git(src, &["commit", "-qm", "B"]);
+
+    rejected(&t, &reviewed, &dir, "바뀌었어요").await;
+    let fresh = review(&t, wt.id).await;
+    assert_eq!(fresh.commits.len(), 2);
+    assert!(fresh.files.iter().any(|f| f.path == "b.txt"));
+    let fresh = fresh.reviewed().unwrap();
+    let applied = t.call::<WorktreeMergeReviewed>(fresh.clone()).await.unwrap();
+    assert!(applied.merged);
+    assert_eq!(git_output(&dir, &["rev-parse", "HEAD"]), reviewed.target_rev);
+    assert_eq!(git_output(&dir, &["rev-parse", "MERGE_HEAD"]), fresh.source_rev);
+    assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "B\n");
+    eprintln!("target {} · reviewed A {} · applied B {}", reviewed.target_rev, reviewed.source_rev, fresh.source_rev);
+}
+
+#[tokio::test]
+async fn merge_requires_both_reviewed_branches_heads_and_workspaces() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let wt = merge_worktree(&t, ws).await;
+    let src = Path::new(&wt.path);
+    std::fs::write(src.join("a.txt"), "A\n").unwrap();
+    git(src, &["commit", "-qam", "A"]);
+    let reviewed = review(&t, wt.id).await.reviewed().unwrap();
+    git(src, &["switch", "-qc", "same-source-commit"]);
+    rejected(&t, &reviewed, &dir, "바뀌었어요").await;
+    git(src, &["switch", "-q", "feat/fix"]);
+    git(&dir, &["switch", "-qc", "same-target-commit"]);
+    rejected(&t, &reviewed, &dir, "바뀌었어요").await;
+    git(&dir, &["commit", "--allow-empty", "-qm", "different branch and HEAD"]);
+    rejected(&t, &reviewed, &dir, "바뀌었어요").await;
+    git(&dir, &["switch", "-q", "main"]);
+    git(&dir, &["commit", "--allow-empty", "-qm", "new main HEAD"]);
+    rejected(&t, &reviewed, &dir, "바뀌었어요").await;
+    let fresh = review(&t, wt.id).await.reviewed().unwrap();
+    let wrong_workspace = ReviewedMerge { target_workspace_id: wt.id, ..fresh.clone() };
+    rejected(&t, &wrong_workspace, &dir, "바뀌었어요").await;
+
+    std::fs::write(dir.join("a.txt"), "staged local work\n").unwrap();
+    git(&dir, &["add", "a.txt"]);
+    std::fs::write(dir.join("a.txt"), "unstaged local work\n").unwrap();
+    rejected(&t, &fresh, &dir, "커밋하지 않은 변경").await;
+}
+
+#[tokio::test]
+async fn merge_review_is_window_only_and_old_requests_require_a_new_preview() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let wt = merge_worktree(&t, ws).await;
+    let src = Path::new(&wt.path);
+    std::fs::write(src.join("a.txt"), "A\n").unwrap();
+    git(src, &["commit", "-qam", "A"]);
+    let reviewed = review(&t, wt.id).await.reviewed().unwrap();
+    let before = target_state(&dir);
+    let legacy = t.call::<WorktreeMerge>(ById { id: wt.id }).await.unwrap_err();
+    assert_eq!(legacy.code, codes::UNSUPPORTED);
+    assert!(legacy.message.contains("새 미리보기"));
+    let denied = t.call_as::<WorktreeMergeReviewed>(None, reviewed).await.unwrap_err();
+    assert_eq!(denied.code, codes::DENIED);
+    assert_eq!(target_state(&dir), before);
+}
+
+#[tokio::test]
+async fn merge_to_one_target_from_two_windows_applies_once() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let wt = merge_worktree(&t, ws).await;
+    let src = Path::new(&wt.path);
+    std::fs::write(src.join("a.txt"), "A\n").unwrap();
+    git(src, &["commit", "-qam", "A"]);
+    let reviewed = review(&t, wt.id).await.reviewed().unwrap();
+    let (other, _frames) = t.window();
+    let second = t.call_on::<WorktreeMergePreview>(&other, ById { id: wt.id }).await.unwrap().reviewed().unwrap();
+    let (a, b) = tokio::join!(
+        t.call::<WorktreeMergeReviewed>(reviewed.clone()),
+        t.call_on::<WorktreeMergeReviewed>(&other, second)
+    );
+    let (Ok(merged), Err(rejected)) = (if a.is_ok() { (a, b) } else { (b, a) }) else {
+        panic!("only one window may merge")
+    };
+    assert!(merged.merged);
+    assert!(rejected.message.contains("이미 통합이 진행 중"));
+    assert_eq!(git_output(&dir, &["rev-parse", "MERGE_HEAD"]), reviewed.source_rev);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn merge_conflicts_are_listed_and_can_be_held() {
     let t = T::new();
     let (ws, dir) = t.repo();
-    let created = t
-        .call::<WorktreeCreate>(Create {
-            workspace_id: ws,
-            name: "fix".into(),
-            branch: "feat/fix".into(),
-            base: None,
-            use_existing_branch: false,
-            path: None,
-            carry_changes: false,
-            tool: None,
-            cols: 0,
-            rows: 0,
-        })
-        .await
-        .unwrap();
-    let wt = created.workspace.unwrap();
+    let wt = merge_worktree(&t, ws).await;
     let wt_dir = PathBuf::from(&wt.path);
     std::fs::write(wt_dir.join("a.txt"), "from branch\n").unwrap();
     git(&wt_dir, &["commit", "-qam", "branch change"]);
@@ -339,14 +489,17 @@ async fn merge_conflicts_are_listed_and_can_be_held() {
     assert_eq!(pv.target_branch.as_deref(), Some("main"));
     assert!(pv.files.iter().any(|f| f.path == "a.txt"));
 
-    let out = t.call::<WorktreeMerge>(ById { id: wt.id }).await.unwrap();
+    let out = t.call::<WorktreeMergeReviewed>(pv.reviewed().unwrap()).await.unwrap();
     assert!(!out.merged);
     assert_eq!(out.conflicts, vec!["a.txt".to_string()]);
     let text = t.call::<WorktreeConflict>(ConflictQuery { workspace_id: wt.id, path: "a.txt".into() }).await.unwrap();
     assert!(text.contains("<<<<<<<") && text.contains("from branch") && text.contains("from main"), "{text}");
     let pv = t.call::<WorktreeMergePreview>(ById { id: wt.id }).await.unwrap();
     assert!(pv.in_progress && pv.conflicts == vec!["a.txt".to_string()]);
-    assert!(t.call::<WorktreeMerge>(ById { id: wt.id }).await.is_err(), "no second merge while one is open");
+    assert!(
+        t.call::<WorktreeMergeReviewed>(pv.reviewed().unwrap()).await.is_err(),
+        "no second merge while one is open"
+    );
 
     t.call::<WorktreeMergeAbort>(ById { id: wt.id }).await.unwrap();
     let pv = t.call::<WorktreeMergePreview>(ById { id: wt.id }).await.unwrap();

@@ -10,17 +10,22 @@ use runwick_core::api::collab::ChangedFile;
 use runwick_core::api::projects::{ById, Workspace, WorkspaceId, WorkspaceKind, WorkspaceQuery};
 use runwick_core::api::worktree::*;
 use runwick_core::rpc::{RpcError, codes, topic};
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// Conflicted files shown at most this large.
 const FILE_LIMIT: u64 = 400 * 1024;
 
 pub fn register(r: &mut Router) {
     r.add::<WorktreeMergePreview, _, _>(|ctx: Ctx, p: ById| async move { preview(&ctx.host, p.id).await });
-    r.add::<WorktreeMerge, _, _>(|ctx: Ctx, p: ById| async move { merge(&ctx.host, p.id).await });
+    r.add::<WorktreeMerge, _, _>(|_, _| async {
+        Err(RpcError::new(codes::UNSUPPORTED, "현재 창을 업데이트하고 새 미리보기를 확인한 뒤 통합해 주세요"))
+    });
+    r.add::<WorktreeMergeReviewed, _, _>(|ctx: Ctx, reviewed| async move { merge(&ctx.host, reviewed).await });
     r.add::<WorktreeMergeAbort, _, _>(|ctx: Ctx, p: ById| async move {
         let (_, target) = pair(&ctx.host, p.id)?;
+        let _turn = merge_lock(target.id).lock_owned().await;
         git(Path::new(&target.path), &["merge", "--abort"])
             .await
             .map_err(|e| RpcError::new(codes::CONFLICT, format!("통합을 취소하지 못했어요: {}", git_message(&e))))?;
@@ -57,8 +62,31 @@ fn pair(host: &Host, id: WorkspaceId) -> Result<(Workspace, Workspace), RpcError
     Ok((ws, target))
 }
 
-async fn rev(dir: &Path, what: &str) -> Option<String> {
-    git(dir, &["rev-parse", "--short", what]).await.ok().filter(|s| !s.is_empty())
+/// Serialize host merges and aborts for one destination, including their preflight checks.
+fn merge_lock(target: WorkspaceId) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: LazyLock<Mutex<HashMap<WorkspaceId, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
+    let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    locks.entry(target).or_default().clone()
+}
+
+fn read_error(e: String) -> RpcError {
+    RpcError::new(codes::CONFLICT, format!("통합 상태를 확인하지 못했어요: {}", git_message(&e)))
+}
+
+async fn head(dir: &Path) -> Result<(Option<String>, String), RpcError> {
+    let branch = git(dir, &["branch", "--show-current"]).await.map_err(read_error)?;
+    let reference = if branch.is_empty() { "HEAD".to_owned() } else { format!("refs/heads/{branch}") };
+    let oid = git(dir, &["rev-parse", "--verify", &format!("{reference}^{{commit}}")]).await.map_err(read_error)?;
+    Ok(((!branch.is_empty()).then_some(branch), oid))
+}
+
+async fn target_dirty(dir: &Path) -> Result<Vec<String>, RpcError> {
+    // A rejected request must not refresh the on-disk index as a side effect of checking it.
+    let status = git(dir, &["--no-optional-locks", "status", "--porcelain", "--untracked-files=no"])
+        .await
+        .map_err(read_error)?;
+    Ok(status.lines().map(|line| line.trim_start().to_string()).collect())
 }
 
 async fn conflicts(dir: &Path) -> Vec<String> {
@@ -72,8 +100,8 @@ async fn in_progress(dir: &Path) -> bool {
     git(dir, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).await.is_ok()
 }
 
-async fn files_between(dir: &Path, from: &str, to: &str) -> Vec<ChangedFile> {
-    let mut out: Vec<ChangedFile> = git(dir, &["diff", "--name-status", "--no-renames", from, to])
+async fn files_between(dir: &Path, from: &str, to: &str) -> Result<Vec<ChangedFile>, RpcError> {
+    let mut out: Vec<ChangedFile> = git(dir, &["diff", "--name-status", "--no-renames", from, to, "--"])
         .await
         .map(|s| {
             s.lines()
@@ -86,19 +114,18 @@ async fn files_between(dir: &Path, from: &str, to: &str) -> Vec<ChangedFile> {
                 })
                 .collect()
         })
-        .unwrap_or_default();
-    if let Ok(ns) = git(dir, &["diff", "--numstat", "--no-renames", from, to]).await {
-        for l in ns.lines() {
-            let mut c = l.splitn(3, '\t');
-            if let (Some(a), Some(d), Some(p)) = (c.next(), c.next(), c.next())
-                && let Some(f) = out.iter_mut().find(|f| f.path == p)
-            {
-                f.added = a.parse().ok();
-                f.removed = d.parse().ok();
-            }
+        .map_err(read_error)?;
+    let ns = git(dir, &["diff", "--numstat", "--no-renames", from, to, "--"]).await.map_err(read_error)?;
+    for l in ns.lines() {
+        let mut c = l.splitn(3, '\t');
+        if let (Some(a), Some(d), Some(p)) = (c.next(), c.next(), c.next())
+            && let Some(f) = out.iter_mut().find(|f| f.path == p)
+        {
+            f.added = a.parse().ok();
+            f.removed = d.parse().ok();
         }
     }
-    out
+    Ok(out)
 }
 
 pub async fn preview(host: &Arc<Host>, id: WorkspaceId) -> Result<MergePreview, RpcError> {
@@ -107,6 +134,7 @@ pub async fn preview(host: &Arc<Host>, id: WorkspaceId) -> Result<MergePreview, 
     let dst = Path::new(&target.path);
     let mut p = MergePreview {
         workspace_id: id,
+        target_workspace_id: Some(target.id),
         source_branch: None,
         source_rev: None,
         target_branch: None,
@@ -129,77 +157,86 @@ pub async fn preview(host: &Arc<Host>, id: WorkspaceId) -> Result<MergePreview, 
         p.reason = Some("공간 폴더를 찾을 수 없어요".into());
         return Ok(p);
     }
-    p.source_branch = git(src, &["rev-parse", "--abbrev-ref", "HEAD"]).await.ok().filter(|b| b != "HEAD");
-    p.source_rev = rev(src, "HEAD").await;
-    p.target_branch = git(dst, &["rev-parse", "--abbrev-ref", "HEAD"]).await.ok().filter(|b| b != "HEAD");
-    p.target_rev = rev(dst, "HEAD").await;
+    let (source_branch, source) = head(src).await?;
+    let (target_branch, target_rev) = head(dst).await?;
+    p.source_branch = source_branch;
+    p.target_branch = target_branch;
+    p.source_rev = Some(source.clone());
+    p.target_rev = Some(target_rev.clone());
     let (sd, su) = dirty(src).await;
     p.source_dirty = sd.len() as u32 + su;
-    p.target_dirty = dirty(dst).await.0;
+    p.target_dirty = target_dirty(dst).await?;
     p.in_progress = in_progress(dst).await;
     p.conflicts = conflicts(dst).await;
-    let Some(source) = p.source_branch.clone() else {
+    if p.source_branch.is_none() {
         p.reason = Some("분리한 공간이 branch에 있지 않아 통합할 수 없어요".into());
         return Ok(p);
-    };
-    p.merge_base = git(dst, &["merge-base", "HEAD", &source]).await.ok().map(|r| r.chars().take(7).collect());
-    p.commits = git(dst, &["log", "--format=%h%x09%s", &format!("HEAD..{source}")])
-        .await
-        .map(|s| {
-            s.lines()
-                .filter_map(|l| l.split_once('\t'))
-                .map(|(r, sub)| Commit { rev: r.to_string(), subject: sub.to_string() })
-                .collect()
-        })
-        .unwrap_or_default();
-    if let Some(base) = &p.merge_base {
-        p.files = files_between(dst, base, &source).await;
     }
+    let base = git(dst, &["merge-base", &target_rev, &source]).await.map_err(read_error)?;
+    p.commits = git(dst, &["log", "--format=%h%x09%s", &format!("{target_rev}..{source}"), "--"])
+        .await
+        .map_err(read_error)?
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(r, sub)| Commit { rev: r.to_string(), subject: sub.to_string() })
+        .collect();
+    p.files = files_between(dst, &base, &source).await?;
+    p.merge_base = Some(base);
     Ok(p)
 }
 
-pub async fn merge(host: &Arc<Host>, id: WorkspaceId) -> Result<MergeOutcome, RpcError> {
-    let p = preview(host, id).await?;
-    if let Some(r) = p.reason {
-        return Err(RpcError::invalid(r));
+async fn merge(host: &Arc<Host>, reviewed: ReviewedMerge) -> Result<MergeOutcome, RpcError> {
+    let (ws, target) = pair(host, reviewed.workspace_id)?;
+    let _turn = merge_lock(target.id).lock_owned().await;
+    let dst = Path::new(&target.path);
+    let changed =
+        || RpcError::new(codes::CONFLICT, "검토한 공간이나 커밋이 바뀌었어요. 새 변경을 확인한 뒤 통합해 주세요");
+    if ws.kind != WorkspaceKind::Worktree || target.id != reviewed.target_workspace_id {
+        return Err(changed());
     }
-    if p.in_progress {
+    if in_progress(dst).await {
         return Err(RpcError::new(
             codes::CONFLICT,
             "기본 공간에서 이미 통합이 진행 중이에요. 마치거나 취소한 뒤 다시 시도하세요",
         ));
     }
-    if !p.target_dirty.is_empty() {
+    let dirty = target_dirty(dst).await?;
+    if !dirty.is_empty() {
         return Err(RpcError::new(
             codes::CONFLICT,
-            format!("기본 공간에 커밋하지 않은 변경 {}개가 있어 통합하지 않았어요", p.target_dirty.len()),
+            format!("기본 공간에 커밋하지 않은 변경 {}개가 있어 통합하지 않았어요", dirty.len()),
         ));
     }
-    if p.commits.is_empty() {
-        return Ok(MergeOutcome {
-            merged: false,
-            conflicts: vec![],
-            message: "통합할 커밋이 없어요".into(),
-            head: p.target_rev,
-        });
+    let (source_branch, source) = head(Path::new(&ws.path)).await?;
+    let (target_branch, target_rev) = head(dst).await?;
+    if source_branch.as_ref() != Some(&reviewed.source_branch)
+        || source != reviewed.source_rev
+        || target_branch != reviewed.target_branch
+        || target_rev != reviewed.target_rev
+    {
+        return Err(changed());
     }
-    let source = p.source_branch.unwrap_or_default();
-    let dst = Path::new(&p.target_path);
-    let res = git(dst, &["merge", "--no-ff", "--no-commit", &source]).await;
+    let res = git(dst, &["merge", "--no-ff", "--no-commit", &reviewed.source_rev]).await;
     host.bus.changed(&[topic::WORKSPACES, topic::FILES]);
     let conflicts = conflicts(dst).await;
     match res {
+        Ok(_) if !in_progress(dst).await => Ok(MergeOutcome {
+            merged: false,
+            conflicts: vec![],
+            message: "통합할 커밋이 없어요".into(),
+            head: Some(target_rev),
+        }),
         Ok(_) => Ok(MergeOutcome {
             merged: true,
             conflicts,
             message: "변경을 기본 공간에 합쳤어요. 아직 커밋하지 않았어요".into(),
-            head: rev(dst, "HEAD").await,
+            head: Some(target_rev),
         }),
         Err(_) if !conflicts.is_empty() => Ok(MergeOutcome {
             merged: false,
             message: format!("충돌 {}개 · 내 결정이 필요해요", conflicts.len()),
             conflicts,
-            head: rev(dst, "HEAD").await,
+            head: Some(target_rev),
         }),
         Err(e) => Err(RpcError::new(codes::CONFLICT, refused_message(&e))),
     }
