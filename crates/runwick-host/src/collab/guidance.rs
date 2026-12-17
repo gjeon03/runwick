@@ -21,7 +21,10 @@ Delegate only when it clearly helps (independent work, a second opinion, a revie
 - runwick send <id> \"<message>\" [--now]  gives a worker a follow-up (queued while it is busy)
 - runwick workers | runwick result <id> | runwick status
 If another session gave you this work, end it with: runwick report --summary \"<what you did>\" [--file <path>]... [--check \"<command>=pass|fail\"]... [--not-done \"<item>\"]...
-A worker's answer is not verified work: check its result before relying on it.";
+A worker's answer is not verified work: check its result before relying on it.
+All sessions on this computer share one saved login per CLI. If a CLI says it is signed out, do not run its login or \
+logout command (`codex login`, `codex logout`): that first ends the saved login for every session, even one that still \
+works. Say what you saw and let the person sign in.";
 
 const REPORT_LINE: &str = "If another session gave you this work, end it with: runwick report --summary \"<what you did>\" [--file <path>]... [--check \"<command>=pass|fail\"]... [--not-done \"<item>\"]...";
 const CODEX_REPORT_LINE: &str = "If another session gave you this work, end with a final answer that says what you did, \
@@ -121,6 +124,16 @@ pub fn install(host: &Arc<Host>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `codex login` first ends the saved login, for every session that uses it.
+    #[test]
+    fn every_agent_is_told_to_leave_the_shared_login_alone() {
+        for tool in [Tool::Claude, Tool::Codex] {
+            for text in [launch_guidance(tool, true).unwrap(), crate::assistant::guidance::text(tool).unwrap()] {
+                assert!(text.contains("`codex login`") && text.contains("`codex logout`"), "{tool:?}: {text}");
+            }
+        }
+    }
 
     #[test]
     fn launch_guidance_respects_the_setting_and_provider() {
