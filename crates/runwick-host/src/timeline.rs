@@ -580,8 +580,11 @@ mod tests {
         };
         record_event(&store, &ev).unwrap();
         record_event(&store, &NewEvent { title: "로그인 점검 · 응답 완료".into(), ..ev.clone() }).unwrap();
-        record_event(&store, &NewEvent { dedupe_key: None, kind: EventKind::File, title: "README.md".into(), link: None, ..ev })
-            .unwrap();
+        record_event(
+            &store,
+            &NewEvent { dedupe_key: None, kind: EventKind::File, title: "README.md".into(), link: None, ..ev },
+        )
+        .unwrap();
         assert!(
             record_event(
                 &store,

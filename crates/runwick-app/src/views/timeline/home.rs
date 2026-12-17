@@ -327,8 +327,7 @@ fn cell(
 }
 
 fn day_section(app: &mut App, ui: &mut egui::Ui, range: &Range, day: NaiveDate, today: NaiveDate, tab: TabId) {
-    let cards: Vec<&ProjectDay> =
-        range.days.iter().filter(|d| d.day == day && d.count > 0).collect();
+    let cards: Vec<&ProjectDay> = range.days.iter().filter(|d| d.day == day && d.count > 0).collect();
     let total: u32 = cards.iter().map(|d| d.count).sum();
     ui.horizontal_wrapped(|ui| {
         let title = format!(
@@ -448,8 +447,7 @@ mod tests {
             });
             output.textures_delta.clear();
             let rect = |text| output.shapes.iter().find_map(|shape| text_rect(&shape.shape, text)).unwrap();
-            let description =
-                rect("세션, 대화, 핀, 커밋, 협업 기록을 날짜별로 모아요.");
+            let description = rect("세션, 대화, 핀, 커밋, 협업 기록을 날짜별로 모아요.");
             let nav =
                 [rect(icons::CHEVRON_LEFT), rect("11월 30일 – 12월 6일"), rect(icons::CHEVRON_RIGHT), rect("오늘")];
             for control in nav {

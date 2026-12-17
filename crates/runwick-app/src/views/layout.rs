@@ -42,14 +42,27 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| {
                 CentralPanel::default().show(ui, |ui| {
                     bounds = ui.available_rect_before_wrap();
-                    title_and_actions(ui, 280.0, 260.0, |ui| {
-                        ui.heading("Timeline");
-                        description = ui.add(egui::Label::new("Sessions, pins, commits and collaboration records are grouped by date.").wrap()).rect;
-                    }, |ui| {
-                        for label in ["Previous week", "Next week", "Today"] {
-                            buttons.push(ui.button(label).rect);
-                        }
-                    });
+                    title_and_actions(
+                        ui,
+                        280.0,
+                        260.0,
+                        |ui| {
+                            ui.heading("Timeline");
+                            description = ui
+                                .add(
+                                    egui::Label::new(
+                                        "Sessions, pins, commits and collaboration records are grouped by date.",
+                                    )
+                                    .wrap(),
+                                )
+                                .rect;
+                        },
+                        |ui| {
+                            for label in ["Previous week", "Next week", "Today"] {
+                                buttons.push(ui.button(label).rect);
+                            }
+                        },
+                    );
                 });
             });
             output.textures_delta.clear();

@@ -239,8 +239,11 @@ fn assistant_tool_row(app: &mut App, ui: &mut egui::Ui) {
     let saved = q.data.as_deref().map(|v| default_tool(v.as_ref()));
     let shown = app.feat.settings.general.assistant_tool_draft.or(saved);
     let mut picked = None;
-    row(ui, "기본 CLI", "비서를 시작하거나 새 대화를 열 때 처음 선택돼 있는 CLI예요. 이미 진행 중인 대화는 바뀌지 않아요.", |ui| {
-        match shown {
+    row(
+        ui,
+        "기본 CLI",
+        "비서를 시작하거나 새 대화를 열 때 처음 선택돼 있는 CLI예요. 이미 진행 중인 대화는 바뀌지 않아요.",
+        |ui| match shown {
             Some(current) => {
                 let items = CHOICES.map(|t| theme::Seg::text(t.label()));
                 let sel = CHOICES.iter().position(|t| *t == current).unwrap_or(0);
@@ -250,9 +253,11 @@ fn assistant_tool_row(app: &mut App, ui: &mut egui::Ui) {
                     .sum::<f32>()
                     + 4.0;
                 let clicked = ui
-                    .allocate_ui_with_layout(Vec2::new(w, 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        theme::segmented(ui, &items, sel, 26.0)
-                    })
+                    .allocate_ui_with_layout(
+                        Vec2::new(w, 30.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| theme::segmented(ui, &items, sel, 26.0),
+                    )
                     .inner;
                 picked = clicked.map(|i| CHOICES[i]).filter(|t| *t != current);
             }
@@ -260,8 +265,8 @@ fn assistant_tool_row(app: &mut App, ui: &mut egui::Ui) {
                 let text = if q.error.is_some() { "확인 불가" } else { "확인하는 중…" };
                 ui.label(RichText::new(text).font(font(12.0)).color(c::TEXT_3));
             }
-        }
-    });
+        },
+    );
     if let Some(tool) = picked {
         app.feat.settings.general.assistant_tool_draft = Some(tool);
         let p = KvSet { key: TOOL_KEY.into(), value: tool_value(tool) };
@@ -293,10 +298,15 @@ fn guide_row(app: &mut App, ui: &mut egui::Ui) {
     let list = crate::shell::data::workspaces(app).data;
     let target = list.as_deref().and_then(|list| guide_target(workspace, list));
     let mut open = false;
-    row(ui, "내 안내서 열기", "비서에게 알려 주고 싶은 내 규칙과 메모를 적는 파일이에요. 다음 대화부터 반영돼요.", |ui| {
-        let b = ui.add_enabled_ui(target.is_some(), |ui| theme::secondary_button(ui, "열기")).inner;
-        open = b.clicked();
-    });
+    row(
+        ui,
+        "내 안내서 열기",
+        "비서에게 알려 주고 싶은 내 규칙과 메모를 적는 파일이에요. 다음 대화부터 반영돼요.",
+        |ui| {
+            let b = ui.add_enabled_ui(target.is_some(), |ui| theme::secondary_button(ui, "열기")).inner;
+            open = b.clicked();
+        },
+    );
     if target.is_none() {
         ui.label(RichText::new(NO_GUIDE).font(font(12.0)).color(c::TEXT_3));
     }
@@ -511,7 +521,9 @@ mod tests {
         let mut app = App::offline(&ctx);
         seed_setting(&mut app, None);
         assert_eq!(assistant::tool(&mut app), Tool::Claude, "nothing saved means Claude Code");
-        for odd in [serde_json::json!("shell"), serde_json::json!(3), serde_json::json!(["codex"]), serde_json::json!("")] {
+        for odd in
+            [serde_json::json!("shell"), serde_json::json!(3), serde_json::json!(["codex"]), serde_json::json!("")]
+        {
             seed_setting(&mut app, Some(odd));
             assert_eq!(assistant::tool(&mut app), Tool::Claude, "an unknown value is harmless");
         }

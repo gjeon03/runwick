@@ -281,7 +281,10 @@ pub fn tool_line(tool: Tool, info: Option<&ToolInfo>, for_start: bool) -> ToolLi
     };
     if !t.installed {
         return ToolLine {
-            text: NOT_INSTALLED.into(), tone: Tone::Check, startable: false, help: Some("경로·설치 확인")
+            text: NOT_INSTALLED.into(),
+            tone: Tone::Check,
+            startable: false,
+            help: Some("경로·설치 확인"),
         };
     }
     if tool == Tool::Shell {

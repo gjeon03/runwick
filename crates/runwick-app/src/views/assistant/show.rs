@@ -55,7 +55,11 @@ enum Step {
     Missing(&'static str),
     /// An archived session: the archive list of its workspace.
     Archived(uuid::Uuid, WsKey),
-    Open { req: ShowRequest, show: Show, hidden: bool },
+    Open {
+        req: ShowRequest,
+        show: Show,
+        hidden: bool,
+    },
 }
 
 /// Go to the most specific place `target` has: its session, else its workspace, else its project.

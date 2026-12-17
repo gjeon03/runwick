@@ -113,10 +113,7 @@ fn stores(app: &mut App, ui: &mut egui::Ui, list: &[Target]) {
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (text, color) = match &info {
-                            Some(s) => (
-                                size(s.db_bytes + s.sync_bytes + s.backups_bytes + s.screens_bytes),
-                                c::TEXT,
-                            ),
+                            Some(s) => (size(s.db_bytes + s.sync_bytes + s.backups_bytes + s.screens_bytes), c::TEXT),
                             None => ("확인 불가".into(), c::TEXT_3),
                         };
                         ui.label(RichText::new(text).font(mono(12.5)).color(color));

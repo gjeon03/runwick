@@ -118,18 +118,34 @@ impl Engine<'_> {
                                 && let Some(remote) = blob(inp.remote, p).and_then(|b| format::parse(&b))
                             {
                                 let note_path = notes::path_of(Some(project), crate::notes::legacy_id(project));
-                                let projected = blob(targets, &note_path).and_then(|b| format::parse(&b))
+                                let projected = blob(targets, &note_path)
+                                    .and_then(|b| format::parse(&b))
                                     .and_then(|v| notes::parse_record(&note_path, &v).ok())
-                                    .is_some_and(|note| remote.get("memo").and_then(Value::as_str) == Some(crate::notes::legacy_body(&note.body)));
+                                    .is_some_and(|note| {
+                                        remote.get("memo").and_then(Value::as_str)
+                                            == Some(crate::notes::legacy_body(&note.body))
+                                    });
                                 if !projected {
                                     let base = blob(inp.based, p).and_then(|b| format::parse(&b));
-                                    if let Err(e) = notes::apply_legacy(c, project, base.as_ref(), &remote, inp.prefer, tally) {
+                                    if let Err(e) =
+                                        notes::apply_legacy(c, project, base.as_ref(), &remote, inp.prefer, tally)
+                                    {
                                         tally.skip(p, e);
                                         continue;
                                     }
                                 }
                             }
-                            import_shared(cx, c, kind, p, shared.get(p), blob(inp.based, p), blob(inp.remote, p), inp.prefer, tally);
+                            import_shared(
+                                cx,
+                                c,
+                                kind,
+                                p,
+                                shared.get(p),
+                                blob(inp.based, p),
+                                blob(inp.remote, p),
+                                inp.prefer,
+                                tally,
+                            );
                             continue;
                         }
                         let Some(bytes) = blob(inp.remote, p) else { continue };
@@ -149,7 +165,10 @@ impl Engine<'_> {
                         }
                     } else if p.starts_with(conflicts::RESOLVED) {
                         let Some(bytes) = blob(inp.remote, p) else { continue };
-                        match format::parse(&bytes).ok_or("JSON을 읽지 못했어요".to_string()).and_then(|v| conflicts::apply_resolution(c, &v)) {
+                        match format::parse(&bytes)
+                            .ok_or("JSON을 읽지 못했어요".to_string())
+                            .and_then(|v| conflicts::apply_resolution(c, &v))
+                        {
                             Ok(new) => {
                                 if new {
                                     tally.topics.insert(topic::SYNC);
@@ -160,10 +179,17 @@ impl Engine<'_> {
                     } else if p.starts_with(conflicts::DIR) {
                         // Another computer's conflict: listed under '겹친 변경' (it changes nothing here).
                         let Some(bytes) = blob(inp.remote, p) else { continue };
-                        match format::parse(&bytes).ok_or("JSON을 읽지 못했어요".to_string()).and_then(|v| conflicts::apply(cx, c, &v, |path| blob(inp.based, path))) {
+                        match format::parse(&bytes)
+                            .ok_or("JSON을 읽지 못했어요".to_string())
+                            .and_then(|v| conflicts::apply(cx, c, &v, |path| blob(inp.based, path)))
+                        {
                             Ok(Some((kind, title, true))) => {
                                 tally.topics.insert(topic::SYNC);
-                                tally.conflict(kind, title, "다른 컴퓨터의 변경으로 바뀌었어요 · 이 컴퓨터 내용은 '겹친 변경'에 있어요");
+                                tally.conflict(
+                                    kind,
+                                    title,
+                                    "다른 컴퓨터의 변경으로 바뀌었어요 · 이 컴퓨터 내용은 '겹친 변경'에 있어요",
+                                );
                             }
                             Ok(new) => {
                                 if new.is_some() {
@@ -181,7 +207,9 @@ impl Engine<'_> {
                             if let Some(mut deleted) = blob(inp.remote, p).and_then(|b| notes::parse_deletion(&b)) {
                                 deleted.at = deleted.at.min(runwick_core::now());
                                 let base = blob(inp.based, &entity).and_then(|b| format::parse(&b));
-                                if let Err(e) = notes::apply_deletion(c, &entity, &deleted, base.as_ref(), inp.prefer, tally) {
+                                if let Err(e) =
+                                    notes::apply_deletion(c, &entity, &deleted, base.as_ref(), inp.prefer, tally)
+                                {
                                     tally.skip(p, e);
                                 }
                             }
@@ -189,8 +217,12 @@ impl Engine<'_> {
                         }
                         let Some(when) = blob(inp.remote, p).and_then(|b| tombstones::deleted_at(&b)) else { continue };
                         let local_at = match kind {
-                            Some(SyncKind::Pins) => kinds::uuid_at(&entity, 1).and_then(|id| pins::updated_at(c, id).ok().flatten()),
-                            Some(SyncKind::Roles) => kinds::uuid_at(&entity, 1).and_then(|id| roles::updated_at(c, id).ok().flatten()),
+                            Some(SyncKind::Pins) => {
+                                kinds::uuid_at(&entity, 1).and_then(|id| pins::updated_at(c, id).ok().flatten())
+                            }
+                            Some(SyncKind::Roles) => {
+                                kinds::uuid_at(&entity, 1).and_then(|id| roles::updated_at(c, id).ok().flatten())
+                            }
                             _ => None,
                         };
                         let Some(local_at) = local_at.as_deref().and_then(format::parse_ts) else { continue };

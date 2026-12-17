@@ -62,7 +62,11 @@ pub(super) fn look(app: &App, tab: &Tab, sessions: &SessionMap) -> TabLook {
                         s.session.title,
                         s.session.tool.label(),
                         st.label,
-                        if agent { "탭을 닫아도 실행은 계속돼요" } else { "탭을 닫으면 셸도 종료해요" }
+                        if agent {
+                            "탭을 닫아도 실행은 계속돼요"
+                        } else {
+                            "탭을 닫으면 셸도 종료해요"
+                        }
                     ),
                     close_tip: if agent { CLOSE_KEEPS_RUN } else { CLOSE_STOPS_SHELL },
                 }

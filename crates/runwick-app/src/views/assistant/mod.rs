@@ -20,8 +20,8 @@ pub use panel::{card_area, show};
 use crate::App;
 use crate::client::{HostKey, Query};
 use crate::state::{Page, RightPanel, WsKey};
+use runwick_core::api::assistant::{AssistantGet, AssistantStart, AssistantState, CardTarget, StartAssistant};
 use runwick_core::api::host::{KvGet, KvKey};
-use runwick_core::api::assistant::{AssistantGet, CardTarget, AssistantStart, AssistantState, StartAssistant};
 use runwick_core::api::projects::{ProjectId, ProjectKind};
 use runwick_core::api::sessions::{SessionId, SessionInfo, Tool};
 

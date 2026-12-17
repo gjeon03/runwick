@@ -107,9 +107,11 @@ fn builds(ui: &mut egui::Ui, info: &HostInfo) {
     let ours = build_id::get().map(build_id::short).unwrap_or("확인할 수 없음");
     let host = if info.build.is_empty() { "기록 없음 (이전 버전)" } else { build_id::short(&info.build) };
     let started = info.started_at.with_timezone(&chrono::Local).format("%-m월 %-d일 %H:%M");
-    egui::Frame::new().fill(c::CONTROL).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 8)).show(
-        ui,
-        |ui| {
+    egui::Frame::new()
+        .fill(c::CONTROL)
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
             let line = |ui: &mut egui::Ui, who: &str, what: String| {
@@ -120,8 +122,7 @@ fn builds(ui: &mut egui::Ui, info: &HostInfo) {
             };
             line(ui, "이 창", format!("Runwick {} · 빌드 {ours}", runwick_core::VERSION));
             line(ui, "실행 관리자", format!("Runwick {} · 빌드 {host} · {started} 시작", info.version));
-        },
-    );
+        });
 }
 
 fn ask_restart(app: &mut App, ctx: &egui::Context, info: &HostInfo) -> bool {

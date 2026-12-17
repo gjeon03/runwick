@@ -278,7 +278,9 @@ pub fn unlinked(
     me: &super::Device,
 ) -> rusqlite::Result<Vec<runwick_core::api::sync::UnlinkedProject>> {
     let names = super::Names::load(c, me)?;
-    let mut st = c.prepare("SELECT id, name, root, remote_url FROM projects WHERE archived = 0 AND kind = 'normal' ORDER BY name")?;
+    let mut st = c.prepare(
+        "SELECT id, name, root, remote_url FROM projects WHERE archived = 0 AND kind = 'normal' ORDER BY name",
+    )?;
     let rows: Vec<(Uuid, String, String, Option<String>)> =
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
     let mut out = Vec::new();
@@ -301,7 +303,8 @@ pub fn unlinked(
 /// opened). Only one clear match counts.
 pub fn match_unlinked(home: &Path, c: &Connection, remote_url: &str) -> rusqlite::Result<Option<Uuid>> {
     let want = runwick_core::api::sync::normalize_remote(remote_url);
-    let mut st = c.prepare("SELECT id, root, remote_url FROM projects WHERE remote_url IS NOT NULL AND kind = 'normal'")?;
+    let mut st =
+        c.prepare("SELECT id, root, remote_url FROM projects WHERE remote_url IS NOT NULL AND kind = 'normal'")?;
     let rows: Vec<(Uuid, String, String)> =
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
     let hits: Vec<Uuid> = rows

@@ -22,8 +22,7 @@ pub const FORMAT: &str = "runwick-backup";
 pub const FORMAT_VERSION: u32 = 1;
 
 /// What a backup holds and leaves out, for the include/exclude boxes.
-pub const INCLUDED: &[&str] =
-    &["대화 원문", "핀", "기록 사이 연결", "메모", "타임라인 남은 일", "설정 참조"];
+pub const INCLUDED: &[&str] = &["대화 원문", "핀", "기록 사이 연결", "메모", "타임라인 남은 일", "설정 참조"];
 pub const EXCLUDED: &[&str] = &[
     "비밀값",
     "실행 중인 프로세스",
