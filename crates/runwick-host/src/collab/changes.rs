@@ -69,6 +69,13 @@ pub async fn head(cwd: &Path) -> Option<String> {
     run_git(cwd, &["rev-parse", "HEAD"]).await.ok().filter(|s| !s.is_empty())
 }
 
+/// `base` if it is a full commit id, as [`head`] gives. A request synced from another computer or
+/// restored from a backup brings its start as text, and git would take `--output=<file>` as an
+/// option that overwrites the file.
+fn commit_id(base: Option<&str>) -> Option<&str> {
+    base.filter(|b| matches!(b.len(), 40 | 64) && b.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
 /// Host-only delivery baseline. None for a path means it could not be safely inspected.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TreeState {
@@ -121,7 +128,7 @@ fn path_state(root: &Path, rel: &str) -> Option<PathState> {
 /// Capture all dirty paths, including both sides of renames, immediately before delivery.
 /// Missing/oversized git output is unknown, never a partial baseline used for attribution.
 pub async fn tree_state(cwd: &Path, base: Option<&str>) -> Option<TreeState> {
-    let base = base?;
+    let base = commit_id(base)?;
     let tracked = run_git(cwd, &["diff", "--name-only", "--no-renames", "--relative", "-z", base, "--"]).await.ok()?;
     let others = run_git(cwd, &["ls-files", "--others", "--exclude-standard", "-z"]).await.ok()?;
     let mut names = BTreeSet::new();
@@ -239,7 +246,7 @@ fn line_count(root: &Path, rel: &str) -> Option<u32> {
 
 /// Files changed since `base` (working tree included) and untracked files.
 pub async fn files(cwd: &Path, base: Option<&str>) -> Vec<ChangedFile> {
-    let Some(base) = base else { return Vec::new() };
+    let Some(base) = commit_id(base) else { return Vec::new() };
     let mut out: Vec<ChangedFile> = Vec::new();
     if let Ok(status) = run_git(cwd, &["diff", "--name-status", "--relative", "-M", "-z", base]).await {
         let mut parts = status.split('\0').filter(|p| !p.is_empty());
@@ -337,6 +344,9 @@ pub async fn diff(cwd: &Path, base: Option<&str>, path: &str) -> FileDiff {
     }
     // The path as given, never a pattern (`*.txt` is a file name here).
     let spec = format!(":(literal){path}");
+    if base.is_some() && commit_id(base).is_none() {
+        return unreadable(out, "시작 커밋 번호가 올바르지 않아요");
+    }
     let tracked = match base {
         Some(b) => match run_git(cwd, &["diff", "-M", b, "--", &spec]).await {
             Ok(t) => t,
@@ -395,6 +405,31 @@ mod tests {
     fn sh(dir: &Path, args: &[&str]) {
         let ok = Command::new("git").args(args).current_dir(dir).output().unwrap().status.success();
         assert!(ok, "git {args:?}");
+    }
+
+    /// The start of a request another computer synced is whatever its file says.
+    #[tokio::test]
+    async fn a_start_that_is_no_commit_id_never_reaches_git() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        sh(p, &["init", "-q"]);
+        std::fs::write(p.join("a.txt"), "one\n").unwrap();
+        sh(p, &["add", "a.txt"]);
+        sh(p, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "one"]);
+        let start = head(p).await.unwrap();
+        std::fs::write(p.join("a.txt"), "two\n").unwrap();
+        std::fs::write(p.join("mine.txt"), "keep").unwrap();
+        let target = format!("--output={}", p.join("mine.txt").display());
+        for base in [target.as_str(), "--no-index", "HEAD", "", &start[..12], &format!("{start}\n")] {
+            assert!(tree_state(p, Some(base)).await.is_none(), "{base:?}");
+            assert!(files(p, Some(base)).await.is_empty(), "{base:?}");
+            let shown = diff(p, Some(base), "a.txt").await.text;
+            assert!(shown.contains("읽지 못했어요"), "{base:?}: {shown}");
+            assert_eq!(std::fs::read_to_string(p.join("mine.txt")).unwrap(), "keep", "{base:?}");
+        }
+        assert!(tree_state(p, Some(&start)).await.is_some());
+        assert!(files(p, Some(&start)).await.iter().any(|f| f.path == "a.txt"));
+        assert!(diff(p, Some(&start), "a.txt").await.text.contains("+two"));
     }
 
     #[test]
