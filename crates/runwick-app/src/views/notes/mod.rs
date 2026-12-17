@@ -121,7 +121,7 @@ fn repair_scope_with(ui: &mut crate::state::UiState, note: &Note, project_of: im
 
 fn missing(app: &mut App, id: Uuid) {
     if let Some(d) = app.feat.notes.entries.get_mut(&id) {
-        if d.dirty() || d.saving.is_some() {
+        if d.unsaved() {
             d.deleted = true;
             d.error = Some("다른 창에서 삭제한 노트예요. 초안을 복사하거나 새 노트로 보관할 수 있어요".into());
         } else {
@@ -147,7 +147,9 @@ pub fn flush(app: &mut App, reason: Flush) {
         d.request_flush(reason);
     }
     save_due(app);
-    recovery::persist(app);
+    if reason == Flush::WindowClose {
+        recovery::persist(app);
+    }
 }
 
 fn save_due(app: &mut App) {
@@ -183,7 +185,6 @@ fn save_due(app: &mut App) {
                 }
             }
             app.hub.invalidate(HostKey::Local, &[topic::NOTES]);
-            recovery::persist(app);
         });
     }
 }
@@ -230,8 +231,7 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
         }
     }
     save_due(app);
-    recovery::persist(app);
-    if app.feat.notes.entries.values().any(|d| d.dirty() || d.saving.is_some()) {
+    if recovery::persist_soon(app) || has_unsaved(app) {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
     if !app.feat.notes.allow_close && ctx.input(|i| i.viewport().close_requested()) {
@@ -254,7 +254,7 @@ pub fn show_overlays(app: &mut App, ctx: &egui::Context) {
 }
 
 pub fn has_unsaved(app: &App) -> bool {
-    app.feat.notes.entries.values().any(|d| d.dirty() || d.saving.is_some())
+    app.feat.notes.entries.values().any(Draft::unsaved)
 }
 
 pub fn on_exit(app: &mut App) {

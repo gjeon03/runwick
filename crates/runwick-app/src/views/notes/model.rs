@@ -70,13 +70,18 @@ impl Draft {
             || self.position != self.base.position
     }
 
+    /// Something in it is not confirmed to be stored yet.
+    pub fn unsaved(&self) -> bool {
+        self.dirty() || self.saving.is_some()
+    }
+
     pub fn edit(&mut self, now: Instant) {
         self.edited = Some(now);
         self.error = None;
     }
 
     pub fn request_flush(&mut self, _reason: Flush) {
-        if self.dirty() || self.saving.is_some() {
+        if self.unsaved() {
             self.flush = true;
         }
     }
@@ -196,7 +201,7 @@ pub fn ordered(notes: &[Note]) -> Vec<&Note> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     pub fn note() -> Note {
