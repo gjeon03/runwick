@@ -66,7 +66,8 @@ pub fn register(r: &mut Router) {
     r.add::<CollabSend, _, _>(|ctx: Ctx, p: SendTo| async move {
         let caller = identity::caller(&ctx.host, &ctx.client);
         not_the_assistant(&ctx.host, caller, SEND_WITH_CTL)?;
-        without_screen(&ctx.host, caller, send(&ctx.host, caller, p)?)
+        let r = exclusive(&ctx.host, || send(&ctx.host, caller, p)).await?;
+        without_screen(&ctx.host, caller, r)
     });
     r.add::<CollabWait, _, _>(|ctx: Ctx, p: WaitFor| async move {
         let caller = identity::caller(&ctx.host, &ctx.client);
@@ -114,25 +115,31 @@ pub fn register(r: &mut Router) {
     });
     r.add::<CollabDirect, _, _>(|ctx: Ctx, p: Direct| async move {
         person_only(identity::caller(&ctx.host, &ctx.client))?;
-        direct(&ctx.host, p)
+        exclusive(&ctx.host, || direct(&ctx.host, p)).await
     });
     r.add::<CollabAck, _, _>(|ctx: Ctx, p: Ack| async move {
         person_only(identity::caller(&ctx.host, &ctx.client))?;
-        let mut r = db::get(&ctx.host.store, p.id)?;
-        r.acknowledged = p.acknowledged;
-        db::save(&ctx.host.store, &r)?;
-        changed(&ctx.host);
-        Ok(r)
+        exclusive(&ctx.host, || {
+            let mut r = db::get(&ctx.host.store, p.id)?;
+            r.acknowledged = p.acknowledged;
+            db::save(&ctx.host.store, &r)?;
+            changed(&ctx.host);
+            Ok(r)
+        })
+        .await
     });
     r.add::<CollabRead, _, _>(|ctx: Ctx, p: ById| async move {
         person_only(identity::caller(&ctx.host, &ctx.client))?;
-        let mut r = db::get(&ctx.host.store, p.id)?;
-        if matches!(r.status, ReqStatus::Done | ReqStatus::Failed) && !r.acknowledged {
-            r.acknowledged = true;
-            db::save(&ctx.host.store, &r)?;
-            changed(&ctx.host);
-        }
-        Ok(r)
+        exclusive(&ctx.host, || {
+            let mut r = db::get(&ctx.host.store, p.id)?;
+            if matches!(r.status, ReqStatus::Done | ReqStatus::Failed) && !r.acknowledged {
+                r.acknowledged = true;
+                db::save(&ctx.host.store, &r)?;
+                changed(&ctx.host);
+            }
+            Ok(r)
+        })
+        .await
     });
     r.add::<CollabRetry, _, _>(|ctx: Ctx, p: Retry| async move {
         retry(&ctx.host, identity::caller(&ctx.host, &ctx.client), p).await
@@ -837,6 +844,9 @@ pub async fn report(host: &Arc<Host>, caller: Caller, p: Report) -> Result<Reque
         return Err(RpcError::invalid("--summary가 비어 있어요"));
     }
     let item = |t: &str| head_of(plain(t).trim(), MAX_ITEM);
+    // Held to the end: the delivery loop saves the whole request it read, and so does this.
+    let rt = rt(host);
+    let _assign = rt.assign.lock().await;
     // The newest work the worker got. One that failed takes no report, and neither does any
     // before it: a report then is of something else (a text the person sent by hand, say).
     let statuses = [
@@ -1077,9 +1087,11 @@ fn conversation_saved(host: &Host, worker: SessionId) -> bool {
 }
 
 async fn check(host: &Arc<Host>, id: Uuid) -> Result<Request, RpcError> {
+    let rt = rt(host);
+    let _assign = rt.assign.lock().await;
     let mut r = db::get(&host.store, id)?;
     if matches!(r.status, ReqStatus::Uncertain | ReqStatus::Delivered) {
-        engine::recheck(host, &rt(host), &mut r);
+        engine::recheck(host, &rt, &mut r);
         r.updated_at = runwick_core::now();
         if !r.status.is_open() {
             r.finished_at = Some(r.updated_at);

@@ -256,7 +256,8 @@ pub fn insert_if_owned(store: &Store, r: &Request, key: Option<&str>, owner: Ses
         .map_err(db_err)
 }
 
-/// Write every field that can change after creation.
+/// Write every field that can change after creation, so another change since `r` was read is lost:
+/// hold the assignment lock from reading to saving ([`super::exclusive`]).
 pub fn save(store: &Store, r: &Request) -> Result<(), RpcError> {
     store
         .with(|c| {

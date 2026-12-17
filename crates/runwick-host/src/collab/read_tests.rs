@@ -227,3 +227,104 @@ async fn a_stored_screen_summary_is_kept_from_the_assistant() {
     let list = t.call::<CollabList>(RequestQuery::default()).await.unwrap();
     assert_eq!(list[0].result, r.result, "the window gets what is stored");
 }
+
+/// Start `call` while the delivery loop has read the requests, let the loop save `decided`, and
+/// then let the call go on.
+async fn during_a_decision<R: std::fmt::Debug>(t: &Reads, decided: &Request, call: impl Future<Output = R>) -> R {
+    let rt = rt(&t.ctx.host);
+    let deciding = rt.assign.lock().await;
+    let mut call = std::pin::pin!(call);
+    let early = tokio::time::timeout(std::time::Duration::from_millis(300), &mut call).await;
+    assert!(early.is_err(), "went on in the middle of a decision: {early:?}");
+    db::save(&t.ctx.host.store, decided).unwrap();
+    drop(deciding);
+    call.await
+}
+
+/// The loop writes the whole request it read, also when the work just ended.
+#[tokio::test]
+async fn a_report_is_not_lost_when_the_work_ends_meanwhile() {
+    let t = Reads::new();
+    let mut r = t.request(None);
+    (r.status, r.finished_at) = (ReqStatus::Running, None);
+    db::save(&t.ctx.host.store, &r).unwrap();
+    let report = Report {
+        worker_id: t.session,
+        summary: "what I did".into(),
+        files: vec![],
+        checks: vec![],
+        not_done: vec!["docs".into()],
+    };
+    (r.status, r.finished_at) = (ReqStatus::Done, Some(runwick_core::now()));
+    during_a_decision(&t, &r, t.call::<CollabReport>(report)).await.unwrap();
+    let after = db::get(&t.ctx.host.store, r.id).unwrap();
+    let result = after.result.unwrap();
+    assert_eq!((after.status, after.finished_at.is_some()), (ReqStatus::Done, true));
+    assert_eq!((result.summary.as_deref(), result.not_done.len()), (Some("what I did"), 1));
+}
+
+#[tokio::test]
+async fn marks_and_notes_on_a_request_wait_for_a_decision() {
+    let t = Reads::new();
+    let stored = |id| db::get(&t.ctx.host.store, id).unwrap();
+    let mut r = t.request(None);
+    let id = ById { id: r.id };
+
+    r.result.as_mut().unwrap().summary = Some("first".into());
+    during_a_decision(&t, &r, t.call::<CollabRead>(id.clone())).await.unwrap();
+    let after = stored(r.id);
+    assert_eq!((after.acknowledged, after.result), (true, r.result.clone()));
+
+    r.result.as_mut().unwrap().summary = Some("second".into());
+    let ack = Ack { id: r.id, acknowledged: true };
+    during_a_decision(&t, &r, t.call::<CollabAck>(ack)).await.unwrap();
+    let after = stored(r.id);
+    assert_eq!((after.acknowledged, after.result), (true, r.result.clone()));
+
+    r.result.as_mut().unwrap().summary = Some("third".into());
+    let direct = Direct { worker_id: t.session, on: true };
+    during_a_decision(&t, &r, t.call::<CollabDirect>(direct)).await.unwrap();
+    let after = stored(r.id);
+    assert_eq!((after.notes.len(), after.result), (1, r.result.clone()));
+
+    // A worker writes to the session that gave it the work.
+    let parent = Uuid::new_v4();
+    t.ctx
+        .host
+        .store
+        .with(|c| {
+            c.execute(
+                "INSERT INTO sessions (id, project_id, workspace_id, title, tool, cwd, created_at)
+                 SELECT ?1, project_id, workspace_id, title, tool, cwd, created_at FROM sessions",
+                [parent],
+            )?;
+            c.execute("UPDATE sessions SET parent_id = ?1 WHERE id = ?2", [parent, t.session])
+        })
+        .unwrap();
+    t.ctx.client.interactive.store(false, std::sync::atomic::Ordering::Relaxed);
+    t.ctx.client.set_session(t.session);
+    r.result.as_mut().unwrap().summary = Some("fourth".into());
+    let up = SendTo {
+        worker_id: parent,
+        parent_id: None,
+        prompt: "a question".into(),
+        now: false,
+        key: None,
+        source: Source::Agent,
+    };
+    during_a_decision(&t, &r, t.call::<CollabSend>(up)).await.unwrap();
+    let after = stored(r.id);
+    assert_eq!((after.notes.len(), after.result), (1, r.result.clone()));
+}
+
+/// Checking by hand judges what is stored then, not what it was before the loop decided.
+#[tokio::test]
+async fn a_check_by_hand_does_not_undo_a_decision() {
+    let t = Reads::new();
+    let mut r = t.request(Some("answer"));
+    (r.status, r.finished_at) = (ReqStatus::Delivered, None);
+    db::save(&t.ctx.host.store, &r).unwrap();
+    (r.status, r.finished_at) = (ReqStatus::Done, Some(runwick_core::now()));
+    let checked = during_a_decision(&t, &r, t.call::<CollabCheck>(ById { id: r.id })).await.unwrap();
+    assert_eq!((checked.status, checked.result), (ReqStatus::Done, r.result));
+}
