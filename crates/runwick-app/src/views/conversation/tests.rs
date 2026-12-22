@@ -291,7 +291,7 @@ fn a_view_shows_how_the_session_runs() {
 }
 
 /// A running session, which waits for an answer (`asks`) or gives one (`busy`).
-fn run(app: &mut App, tool: Tool, parent: Option<Uuid>, asks: bool, busy: bool) -> Uuid {
+pub(crate) fn run(app: &mut App, tool: Tool, parent: Option<Uuid>, asks: bool, busy: bool) -> Uuid {
     let id = Uuid::new_v4();
     let host = HostKey::Local;
     seed(app, host, id, tool, "saved");

@@ -237,6 +237,14 @@ pub fn runs(app: &App, host: HostKey, session: SessionId) -> bool {
     host == HostKey::Local && view.is_some_and(|v| v.running && v.mode == Mode::Chat)
 }
 
+/// Whether the pane of a session has the box of a chat in place of a terminal.
+pub fn in_pane(app: &App, host: HostKey, session: SessionId) -> bool {
+    let view = app.feat.assistant.chat.chats.get(&session).and_then(|c| c.view.as_ref());
+    host == HostKey::Local
+        && app.ui.shows_conversation((host, session))
+        && view.is_some_and(|v| v.mode == Mode::Chat || !v.running)
+}
+
 /// Give the box of a chat the keyboard when it is next drawn.
 pub fn focus(app: &mut App, session: SessionId) {
     if let Some(chat) = app.feat.assistant.chat.chats.get_mut(&session) {

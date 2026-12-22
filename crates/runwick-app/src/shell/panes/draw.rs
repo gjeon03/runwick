@@ -8,6 +8,7 @@ use crate::state::TabKind;
 use crate::state::layout::{Axis, PaneId};
 use crate::state::{Tab, WsKey};
 use crate::theme::{c, font, size, ty};
+use crate::views::assistant::chat;
 use egui::{CornerRadius, Pos2, Rect, Stroke, UiBuilder, Vec2};
 
 fn pane(app: &mut App, ui: &mut egui::Ui, ws: WsKey, mut rect: Rect, tab: Tab, idx: PaneId) {
@@ -49,11 +50,18 @@ fn pane(app: &mut App, ui: &mut egui::Ui, ws: WsKey, mut rect: Rect, tab: Tab, i
         && !app.ui.palette_open
         && app.shell.center.picker.is_none()
     {
-        let scope = match host {
-            crate::client::HostKey::Local => child.scope_id(),
-            crate::client::HostKey::Device(_) => child.scope_id().with(("remote-term", session)),
-        };
-        child.memory_mut(|m| m.request_focus(scope.with(("terminal", host, session))));
+        if chat::in_pane(app, host, session) {
+            // The box looks after the keyboard itself once it has it.
+            if app.shell.center.focus_content {
+                chat::focus(app, session);
+            }
+        } else {
+            let scope = match host {
+                crate::client::HostKey::Local => child.scope_id(),
+                crate::client::HostKey::Device(_) => child.scope_id().with(("remote-term", session)),
+            };
+            child.memory_mut(|m| m.request_focus(scope.with(("terminal", host, session))));
+        }
     }
     if let TabKind::Doc { ws: doc_ws, path } = &tab.kind
         && app.shell.center.focus_content

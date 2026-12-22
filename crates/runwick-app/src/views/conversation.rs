@@ -127,7 +127,11 @@ fn draw(
         });
     });
     if clicked_view {
-        ui.memory_mut(|mem| mem.request_focus(input_id));
+        if chat::in_pane(app, host, session) {
+            chat::focus(app, session);
+        } else {
+            ui.memory_mut(|mem| mem.request_focus(input_id));
+        }
     }
     let body = Rect::from_min_max(pos2(area.left(), header.bottom()), area.max);
     let live = crate::terminal::live(app, host, session).or_else(|| info.live.clone());
@@ -266,4 +270,4 @@ fn run_bar(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

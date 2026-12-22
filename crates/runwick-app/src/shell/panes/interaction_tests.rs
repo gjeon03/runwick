@@ -584,3 +584,43 @@ fn one_reply_reaches_only_the_selected_worker_of_two_waiting_in_four_panes() {
     assert!(crate::terminal::attached_live(&app, host, id).is_none());
     app.hub.disconnect(host);
 }
+
+/// The pane keeps the keyboard for a terminal; the box of a chat must get it instead.
+#[test]
+fn the_box_of_a_chat_gets_the_keyboard_of_its_pane() {
+    use crate::views::assistant::chat::tests::{draft, open};
+    use runwick_core::api::chat::{Mode, Turn};
+    use runwick_core::api::sessions::Tool;
+    let ctx = egui::Context::default();
+    let mut app = App::offline(&ctx);
+    app.ui.conversation_default = true;
+    let ws = workspace(&mut app);
+    let ids = [0, 1].map(|_| crate::views::conversation::tests::run(&mut app, Tool::Claude, None, false, false));
+    for (tab, session) in app.ui.tabset_mut(&ws).tabs.iter_mut().zip(ids) {
+        tab.kind = TabKind::Terminal { host: ws.host, session };
+    }
+    ids.iter().for_each(|id| open(&mut app, *id, Mode::Chat, true, Turn::Idle, vec![]));
+    let size = Vec2::new(1000.0, 700.0);
+    let mut text = |app: &mut App, events: Vec<Event>, text: &str| {
+        frame(&ctx, app, ws, size, events);
+        (0..3).for_each(|_| _ = frame(&ctx, app, ws, size, vec![]));
+        frame(&ctx, app, ws, size, vec![Event::Text(text.into())]);
+    };
+    text(&mut app, vec![], "a");
+    assert_eq!(draft(&app, ids[0]), "a", "shown for the first time");
+    let empty = Pos2::new(500.0, 150.0);
+    text(&mut app, vec![Event::PointerMoved(empty), pointer_button(empty, true), pointer_button(empty, false)], "b");
+    assert_eq!(draft(&app, ids[0]), "ab", "after a press on an empty place of the chat");
+    let shown = frame(&ctx, &mut app, ws, size, vec![]);
+    let view = labels(&shown, "대화")[0].center();
+    frame(&ctx, &mut app, ws, size, vec![Event::PointerMoved(view), pointer_button(view, true)]);
+    text(&mut app, vec![pointer_button(view, false)], "c");
+    assert_eq!(draft(&app, ids[0]), "abc", "after a press on the view that is shown");
+    for (tab, id, word) in [(2, ids[1], "x"), (1, ids[0], "d")] {
+        app.ui.tabset_mut(&ws).select_tab(tab);
+        app.shell.center.focus_content = true;
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique("center-pane-focus")));
+        text(&mut app, vec![], word);
+        assert!(draft(&app, id).ends_with(word), "after its tab was chosen");
+    }
+}
