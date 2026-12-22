@@ -383,6 +383,8 @@ pub fn apply_style(ctx: &egui::Context) {
         s.interact_size = Vec2::new(24.0, 26.0);
         s.menu_margin = Margin::same(6);
         s.window_margin = Margin::same(14);
+        // A list stops at its edge instead of stretching past it and springing back.
+        s.scroll.kinetic.rubber_band = false;
         let v = &mut style.visuals;
         v.dark_mode = true;
         v.panel_fill = c::WINDOW;
@@ -695,7 +697,69 @@ pub fn focus_ring(ui: &Ui, resp: &Response, radius: CornerRadius) {
 
 #[cfg(test)]
 mod tests {
-    use super::nerd_font_rank;
+    use super::{apply_style, nerd_font_rank};
+    use egui::{Event, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Vec2};
+
+    /// Where the content of a list is in each frame while two fingers push it by `push` on a
+    /// trackpad, let go, and the system goes on with momentum. Offsets count from its start.
+    fn pushed(content: Vec2, push: Vec2) -> Vec<Vec2> {
+        let ctx = egui::Context::default();
+        apply_style(&ctx);
+        let wheel = |phase, source, delta| Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta,
+            phase,
+            source,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (fingers, momentum) = (MouseWheelSource::Trackpad, MouseWheelSource::Momentum);
+        let mut offsets = Vec::new();
+        for frame in 0..120 {
+            let event = match frame {
+                0 => Event::PointerMoved(Pos2::new(100.0, 100.0)),
+                1 => wheel(TouchPhase::Start, fingers, Vec2::ZERO),
+                2..20 => wheel(TouchPhase::Move, fingers, push),
+                20 => wheel(TouchPhase::End, fingers, Vec2::ZERO),
+                21 => wheel(TouchPhase::Start, momentum, Vec2::ZERO),
+                22..50 => wheel(TouchPhase::Move, momentum, push * 0.8),
+                50 => wheel(TouchPhase::End, momentum, Vec2::ZERO),
+                _ => Event::PointerMoved(Pos2::new(100.0, 100.0)),
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0))),
+                time: Some(frame as f64 / 60.0),
+                events: vec![event],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let drawn = egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| ui.allocate_exact_size(content, egui::Sense::hover()).0.min);
+                offsets.push(drawn.inner_rect.min - drawn.inner);
+            });
+            output.textures_delta.clear();
+        }
+        offsets
+    }
+
+    #[test]
+    fn lists_stop_at_their_edges() {
+        let (long, short) = (Vec2::splat(1000.0), Vec2::splat(50.0));
+        for push in [Vec2::new(0.0, 30.0), Vec2::new(0.0, -30.0), Vec2::new(30.0, 0.0), Vec2::new(-30.0, 0.0)] {
+            let offsets = pushed(long, push);
+            let end = offsets.iter().fold(0.0_f32, |far, o| far.max(o.x).max(o.y));
+            if push.x + push.y < 0.0 {
+                assert!(end > 700.0, "{push}: it scrolls to its end, not {end}");
+                let last = offsets.last().unwrap();
+                assert!((last.x + last.y - end).abs() < 0.5, "{push}: {end} is past the end, it came back to {last}");
+                assert!(offsets.windows(2).all(|w| w[1].x >= w[0].x && w[1].y >= w[0].y), "{push}: it moved back");
+            }
+            assert!(offsets.iter().all(|o| o.x >= 0.0 && o.y >= 0.0), "{push}: pulled past its start");
+            // Nothing to scroll, nothing moves.
+            let offsets = pushed(short, push);
+            assert!(offsets.iter().all(|o| *o == Vec2::ZERO), "{push}: a short list moved");
+        }
+    }
 
     #[test]
     fn nerd_font_prefers_faces_whose_icons_fit_a_terminal_cell() {
