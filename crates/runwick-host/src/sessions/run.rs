@@ -147,7 +147,7 @@ pub fn start(host: &Arc<Host>, rt: &Arc<Rt>, launch: Launch<'_>, overlay: &EnvOv
         let mut next = crate::chat::Chat::begin(old, s, launch.resume, guidance);
         let mut first = next.greeting();
         if let Some(prompt) = launch.initial_prompt.filter(|_| initial_input(&launch)) {
-            first.extend(next.say(prompt, true));
+            first.extend(next.say(prompt, &[], true));
         }
         st.chat = Some(next);
         if let Some(run) = &st.run {

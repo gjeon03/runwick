@@ -23,7 +23,7 @@ async fn begin(t: &T, tool: Tool) -> SessionId {
 }
 
 async fn say(t: &T, session_id: SessionId, text: &str) -> Result<(), RpcError> {
-    t.call::<ChatSend>(ChatMessage { session_id, text: text.into() }).await
+    t.call::<ChatSend>(ChatMessage { session_id, text: text.into(), images: Vec::new() }).await
 }
 
 async fn view(t: &T, session_id: SessionId) -> ChatView {
@@ -472,4 +472,37 @@ async fn a_session_that_chats_gives_work_and_gets_the_result() {
     let done = t.call_from_pid::<CollabWait>(pid, None, wait).await.unwrap();
     assert_eq!(done.request.status, ReqStatus::Done, "{:?}", done.request.reason);
     assert!(done.answer.unwrap_or_default().contains("ANSWER: review"));
+}
+
+/// Starts to read late, and answers with the length of the message it got.
+const COUNTS: &str = r#"#!/bin/sh
+IFS= read -r line
+printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"start","response":{}}}'
+while :; do
+  sleep 0.3
+  n=$(head -n 1 | wc -c | tr -d ' '); [ "$n" = 0 ] && exit 0
+  printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m","content":[{"type":"text","text":"'"$n"'"}]}}'
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"x"}'
+done
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn images_reach_the_cli_whole() {
+    let t = T::new();
+    common::assistant::with_cli(&t, "claude", COUNTS);
+    let (ws, _dir) = t.repo();
+    let id = project(&t, ws, Tool::Claude, None, true).await;
+    let data = "AAAA".repeat(MAX_IMAGES_TOTAL / 9);
+    let images = vec![ChatImage { media_type: "image/png".into(), data: data.clone() }; 3];
+    let message = ChatMessage { session_id: id, text: String::new(), images };
+    t.call::<ChatSend>(message.clone()).await.unwrap();
+    let v = until(&t, id, "an answer", |v| idle(v) && !answers(v).is_empty()).await;
+    let got: usize = answers(&v)[0].parse().unwrap();
+    assert!(got > 3 * data.len() && got < 3 * data.len() + 1000, "{got}");
+    assert!(matches!(&v.items[0].body, Body::Sent { text, images: 3, .. } if text.is_empty()));
+
+    let mut more = message;
+    more.images.push(more.images[0].clone());
+    assert!(t.call::<ChatSend>(more).await.unwrap_err().message.contains("11MB"));
+    assert_eq!(say(&t, id, " ").await.unwrap_err().message, "보낼 글이 없어요");
 }

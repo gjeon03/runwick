@@ -1,4 +1,4 @@
-//! The chat of an assistant conversation: the window has the input box, and the CLI runs without
+//! The chat of a conversation with an AI CLI: the window has the input box, and the CLI runs without
 //! a terminal screen, in the mode in which it exchanges structured messages. Only Runwick windows
 //! call these.
 //!
@@ -104,6 +104,9 @@ pub enum Body {
         text: String,
         #[serde(default)]
         by_runwick: bool,
+        /// How many images went with it.
+        #[serde(default)]
+        images: u32,
     },
     Answer {
         text: String,
@@ -224,7 +227,51 @@ pub struct ChatRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub session_id: SessionId,
+    /// May be empty when there are images.
     pub text: String,
+    #[serde(default)]
+    pub images: Vec<ChatImage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatImage {
+    /// One of [`IMAGE_TYPES`].
+    pub media_type: String,
+    /// The file in base64.
+    pub data: String,
+}
+
+pub const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/// All images of a message together, as files: in base64 they have to fit into one frame
+/// ([`crate::wire::MAX_FRAME`]). Other limits are left to the CLIs, which say what they refuse.
+pub const MAX_IMAGES_TOTAL: usize = 11 * 1024 * 1024;
+
+impl ChatImage {
+    /// Bytes of the file.
+    pub fn size(&self) -> usize {
+        self.data.len() / 4 * 3 - self.data.bytes().rev().take_while(|b| *b == b'=').count().min(2)
+    }
+
+    fn valid(&self) -> bool {
+        let text = self.data.trim_end_matches('=');
+        IMAGE_TYPES.contains(&self.media_type.as_str())
+            && !text.is_empty()
+            && self.data.len().is_multiple_of(4)
+            && self.data.len() - text.len() <= 2
+            && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+    }
+}
+
+/// Whether the images can be sent in one message; otherwise what to tell the person.
+pub fn check_images(images: &[ChatImage]) -> Result<(), &'static str> {
+    if !images.iter().all(ChatImage::valid) {
+        return Err("보낼 수 없는 이미지예요");
+    }
+    if images.iter().map(ChatImage::size).sum::<usize>() > MAX_IMAGES_TOTAL {
+        return Err("이미지가 너무 커요. 합쳐서 11MB까지 보낼 수 있어요");
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -338,7 +385,7 @@ mod tests {
             chosen: Vec::new(),
         };
         for body in [
-            Body::Sent { text: "안녕".into(), by_runwick: false },
+            Body::Sent { text: "안녕".into(), by_runwick: false, images: 0 },
             Body::Step { title: "t".into(), detail: "d".into(), output: String::new(), state: StepState::Running },
             Body::Ask(ask),
             Body::Note { text: "멈췄어요".into(), error: false },
@@ -347,5 +394,22 @@ mod tests {
             let back: ChatItem = serde_json::from_value(serde_json::to_value(&item).unwrap()).unwrap();
             assert_eq!(back, item);
         }
+    }
+
+    #[test]
+    fn check_images_keeps_the_limits() {
+        let image = |bytes: usize| ChatImage { media_type: "image/png".into(), data: "AAAA".repeat(bytes / 3) };
+        const MIB: usize = 1024 * 1024;
+        assert_eq!(check_images(&vec![image(3000); 30]), Ok(()), "their number is not limited here");
+        assert_eq!(check_images(&[image(MAX_IMAGES_TOTAL)]), Ok(()));
+        assert!(check_images(&[image(6 * MIB), image(6 * MIB)]).is_err());
+        let of = |media_type: &str, data: &str| ChatImage { media_type: media_type.into(), data: data.into() };
+        assert!(check_images(&[of("image/svg+xml", "AAAA")]).is_err());
+        for bad in ["", "AAA", "A===", "A\nAA", "한글"] {
+            assert!(check_images(&[of("image/png", bad)]).is_err(), "{bad:?}");
+        }
+        assert_eq!((of("image/png", "AAAA").size(), of("image/png", "AA==").size()), (3, 1));
+        // The largest message still fits into a frame, with its text.
+        assert!(MAX_IMAGES_TOTAL.div_ceil(3) * 4 + MIB < crate::wire::MAX_FRAME);
     }
 }

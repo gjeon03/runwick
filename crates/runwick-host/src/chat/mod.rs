@@ -114,12 +114,12 @@ impl Chat {
     }
 
     /// A message to the AI; the caller made sure that nothing is being answered.
-    pub fn say(&mut self, text: &str, by_runwick: bool) -> Vec<u8> {
-        self.list.push(Body::Sent { text: text.into(), by_runwick });
+    pub fn say(&mut self, text: &str, images: &[ChatImage], by_runwick: bool) -> Vec<u8> {
+        self.list.push(Body::Sent { text: text.into(), by_runwick, images: images.len() as u32 });
         self.list.set_turn(Turn::Working);
         bytes(&match &mut self.cli {
-            Cli::Claude(c) => c.say(text),
-            Cli::Codex(c) => c.say(text),
+            Cli::Claude(c) => c.say(text, images),
+            Cli::Codex(c) => c.say(text, images),
         })
     }
 
@@ -414,7 +414,7 @@ async fn login_missing(host: &Host, id: SessionId) -> bool {
 }
 
 /// Write a message into the running chat. False when nothing runs.
-fn deliver(host: &Host, id: SessionId, text: &str) -> Result<bool, RpcError> {
+fn deliver(host: &Host, id: SessionId, text: &str, images: &[ChatImage]) -> Result<bool, RpcError> {
     let busy = |text: &str| RpcError::new(codes::BUSY, text);
     let Some(rt) = host.sessions.get(id) else { return Ok(false) };
     {
@@ -430,21 +430,22 @@ fn deliver(host: &Host, id: SessionId, text: &str) -> Result<bool, RpcError> {
         if !chat.idle() {
             return Err(busy("아직 답하는 중이에요"));
         }
-        Ok(chat.say(text, false))
+        Ok(chat.say(text, images, false))
     })?;
     Ok(true)
 }
 
 async fn send(host: &Arc<Host>, p: ChatMessage) -> Result<(), RpcError> {
     let text = p.text.trim();
-    if text.is_empty() {
+    if text.is_empty() && p.images.is_empty() {
         return Err(RpcError::invalid("보낼 글이 없어요"));
     }
+    check_images(&p.images).map_err(RpcError::invalid)?;
     let session = own(host, p.session_id)?;
     settled(host, session.id).await;
     // Only a new process notices that the person has logged in since.
     let renew = login_missing(host, session.id).await;
-    if !renew && deliver(host, session.id, text)? {
+    if !renew && deliver(host, session.id, text, &p.images)? {
         return Ok(());
     }
     let info = sessions::session_info(host, session.id)?;
@@ -457,7 +458,7 @@ async fn send(host: &Arc<Host>, p: ChatMessage) -> Result<(), RpcError> {
     if login_missing(host, session.id).await {
         return Err(RpcError::new(codes::DENIED, codex::LOGIN));
     }
-    match deliver(host, session.id, text)? {
+    match deliver(host, session.id, text, &p.images)? {
         true => Ok(()),
         false => Err(RpcError::internal(format!("{}가 시작하자마자 끝났어요", session.tool.label()))),
     }

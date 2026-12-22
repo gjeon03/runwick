@@ -4,7 +4,7 @@
 use super::steps;
 use super::timeline::Timeline;
 use super::{Out, deny_text};
-use runwick_core::api::chat::{Answer, Ask, AskEnd, Body, Choice, Question, StepState, Turn};
+use runwick_core::api::chat::{Answer, Ask, AskEnd, Body, ChatImage, Choice, Question, StepState, Turn};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -25,7 +25,7 @@ pub struct Codex {
     thread: Option<String>,
     turn: Option<String>,
     /// Sent by the person before the conversation was open.
-    waiting: Vec<String>,
+    waiting: Vec<(String, Vec<ChatImage>)>,
     /// Stop asked before the turn had its id.
     stop: bool,
     /// Answers and steps by the CLI's id.
@@ -73,14 +73,17 @@ impl Codex {
         vec![json!({"id": START, "method": "initialize", "params": {"clientInfo": client}})]
     }
 
-    pub fn say(&mut self, text: &str) -> Vec<Value> {
+    pub fn say(&mut self, text: &str, images: &[ChatImage]) -> Vec<Value> {
         let Some(thread) = &self.thread else {
-            self.waiting.push(text.into());
+            self.waiting.push((text.into(), images.to_vec()));
             return Vec::new();
         };
         (self.turn, self.stop) = (None, false);
-        vec![json!({"id": TURN, "method": "turn/start",
-            "params": {"threadId": thread, "input": [{"type": "text", "text": text, "text_elements": []}]}})]
+        let text = Some(json!({"type": "text", "text": text, "text_elements": []})).filter(|_| !text.is_empty());
+        // In the message itself, so that no file of it stays on the disk.
+        let image = |i: &ChatImage| json!({"type": "image", "url": format!("data:{};base64,{}", i.media_type, i.data)});
+        let input: Vec<Value> = text.into_iter().chain(images.iter().map(image)).collect();
+        vec![json!({"id": TURN, "method": "turn/start", "params": {"threadId": thread, "input": input}})]
     }
 
     pub fn stop(&mut self) -> Vec<Value> {
@@ -187,7 +190,10 @@ impl Codex {
                 };
                 self.thread = Some(thread.into());
                 let stop = self.stop;
-                out.send = std::mem::take(&mut self.waiting).iter().flat_map(|text| self.say(text)).collect();
+                out.send = std::mem::take(&mut self.waiting)
+                    .iter()
+                    .flat_map(|(text, images)| self.say(text, images))
+                    .collect();
                 self.stop = stop && !out.send.is_empty();
             }
             TURN => {
@@ -464,9 +470,9 @@ mod tests {
         let (mut c, mut t) = (Codex::new("/w".into(), None, Some("guide".into())), Timeline::new());
         c.line(&mut t, &json!({"id": "start", "result": {}}));
         c.line(&mut t, &json!({"id": "thread", "result": {"thread": {"id": ID}}}));
-        t.push(Body::Sent { text: "q".into(), by_runwick: false });
+        t.push(Body::Sent { text: "q".into(), by_runwick: false, images: 0 });
         t.set_turn(Turn::Working);
-        c.say("q");
+        c.say("q", &[]);
         (c, t)
     }
 
@@ -483,7 +489,7 @@ mod tests {
     fn a_message_waits_until_the_conversation_is_open() {
         let (mut c, mut t) = (Codex::new("/w".into(), None, Some("guide".into())), Timeline::new());
         assert_eq!(c.start()[0]["method"], "initialize");
-        assert!(c.say("안녕").is_empty());
+        assert!(c.say("안녕", &[]).is_empty());
         let out = c.line(&mut t, &json!({"id": "start", "result": {"userAgent": "x"}}));
         let methods: Vec<&str> = out.send.iter().map(|m| m["method"].as_str().unwrap()).collect();
         assert_eq!((out.ready, methods), (true, vec!["initialized", "account/read", "thread/start"]));
@@ -503,7 +509,7 @@ mod tests {
         let out = c.line(&mut t, &json!({"id": "start", "result": {}}));
         assert_eq!(out.send[2]["method"], "thread/resume");
         assert_eq!(out.send[2]["params"], json!({"cwd": "/w", "threadId": ID, "excludeTurns": true}));
-        c.say("계속");
+        c.say("계속", &[]);
         t.set_turn(Turn::Working);
         c.line(&mut t, &json!({"id": "thread", "error": {"code": -1, "message": "no rollout found"}}));
         assert_eq!(t.turn(), Turn::Idle, "nothing waits for an answer that cannot come");
@@ -592,7 +598,7 @@ mod tests {
     #[test]
     fn a_stop_while_the_conversation_opens_is_not_lost() {
         let (mut c, mut t) = (Codex::new("/w".into(), None, None), Timeline::new());
-        c.say("q");
+        c.say("q", &[]);
         c.stop();
         c.line(&mut t, &json!({"id": "start", "result": {}}));
         c.line(&mut t, &json!({"id": "thread", "result": {"thread": {"id": ID}}}));
@@ -677,5 +683,20 @@ mod tests {
         assert_eq!(c.answer(&a, &Answer::Allow)[0]["result"], json!({"permissions": wanted, "scope": "turn"}));
         let sent = c.line(&mut t, &json!({"id": 3, "method": "attestation/generate", "params": {}})).send;
         assert_eq!(sent[0]["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn images_go_in_the_message_also_when_it_waits() {
+        let images = [ChatImage { media_type: "image/png".into(), data: "AAAA".into() }];
+        let url = json!({"type": "image", "url": "data:image/png;base64,AAAA"});
+        let (mut c, _) = open();
+        let text = json!({"type": "text", "text": "q", "text_elements": []});
+        assert_eq!(c.say("q", &images)[0]["params"]["input"], json!([text, url]));
+        assert_eq!(c.say("", &images)[0]["params"]["input"], json!([url]));
+        let (mut c, mut t) = (Codex::new("/w".into(), None, None), Timeline::new());
+        assert!(c.say("q", &images).is_empty());
+        c.line(&mut t, &json!({"id": "start", "result": {}}));
+        let sent = c.line(&mut t, &json!({"id": "thread", "result": {"thread": {"id": ID}}})).send;
+        assert_eq!(sent[0]["params"]["input"], json!([text, url]));
     }
 }

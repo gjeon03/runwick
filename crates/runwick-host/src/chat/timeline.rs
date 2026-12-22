@@ -262,7 +262,7 @@ mod tests {
     use runwick_core::api::chat::{ChatView, Mode};
 
     fn sent(text: &str) -> Body {
-        Body::Sent { text: text.into(), by_runwick: false }
+        Body::Sent { text: text.into(), by_runwick: false, images: 0 }
     }
 
     fn view(t: &Timeline) -> ChatView {

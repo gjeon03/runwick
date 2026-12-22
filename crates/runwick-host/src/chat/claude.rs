@@ -5,7 +5,7 @@
 use super::steps;
 use super::timeline::Timeline;
 use super::{Out, deny_text};
-use runwick_core::api::chat::{Answer, Ask, AskEnd, Body, Choice, Question, StepState, Turn};
+use runwick_core::api::chat::{Answer, Ask, AskEnd, Body, ChatImage, Choice, Question, StepState, Turn};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -45,9 +45,19 @@ impl Claude {
             "request": {"subtype": "initialize", "hooks": null}})]
     }
 
-    pub fn say(&mut self, text: &str) -> Vec<Value> {
+    pub fn say(&mut self, text: &str, images: &[ChatImage]) -> Vec<Value> {
         self.open = None;
-        vec![json!({"type": "user", "message": {"role": "user", "content": text},
+        let content = if images.is_empty() {
+            json!(text)
+        } else {
+            let text = Some(json!({"type": "text", "text": text})).filter(|_| !text.is_empty());
+            let image = |i: &ChatImage| {
+                json!({"type": "image",
+                    "source": {"type": "base64", "media_type": i.media_type, "data": i.data}})
+            };
+            text.into_iter().chain(images.iter().map(image)).collect()
+        };
+        vec![json!({"type": "user", "message": {"role": "user", "content": content},
             "parent_tool_use_id": null, "session_id": ""})]
     }
 
@@ -266,7 +276,7 @@ mod tests {
 
     fn working() -> (Claude, Timeline) {
         let mut t = Timeline::new();
-        t.push(Body::Sent { text: "q".into(), by_runwick: false });
+        t.push(Body::Sent { text: "q".into(), by_runwick: false, images: 0 });
         t.set_turn(Turn::Working);
         (Claude::default(), t)
     }
@@ -425,5 +435,16 @@ mod tests {
         let (mut c, mut t) = working();
         feed(&mut c, &mut t, &[done("command output")]);
         assert!(matches!(bodies(&t)[..], [Body::Answer { text }] if text == "command output"));
+    }
+
+    #[test]
+    fn images_stand_after_the_text() {
+        let image = ChatImage { media_type: "image/png".into(), data: "AAAA".into() };
+        let block = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}});
+        let content =
+            |text: &str, images: &[ChatImage]| Claude::default().say(text, images)[0]["message"]["content"].clone();
+        assert_eq!(content("q", &[]), json!("q"));
+        assert_eq!(content("q", std::slice::from_ref(&image)), json!([{"type": "text", "text": "q"}, block]));
+        assert_eq!(content("", &[image]), json!([block]), "an empty text is refused");
     }
 }

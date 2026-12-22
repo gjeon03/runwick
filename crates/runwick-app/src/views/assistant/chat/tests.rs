@@ -26,7 +26,7 @@ fn item(id: u64, body: Body) -> ChatItem {
 }
 
 fn sent(text: &str) -> Body {
-    Body::Sent { text: text.into(), by_runwick: false }
+    Body::Sent { text: text.into(), by_runwick: false, images: 0 }
 }
 
 fn answer(text: &str) -> Body {

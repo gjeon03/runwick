@@ -402,7 +402,7 @@ impl Manager {
         let seq = st.run.as_ref().map(|r| r.identity.seq).ok_or(Untyped::NotRunning)?;
         if st.chatting().is_some() {
             // A message goes whole, so nothing is left for Enter.
-            let data = st.chat.as_mut().map(|chat| chat.say(text, true)).unwrap_or_default();
+            let data = st.chat.as_mut().map(|chat| chat.say(text, &[], true)).unwrap_or_default();
             // Codex gets it when its conversation is open.
             let sent = data.is_empty() || st.send_input(data);
             drop(st);

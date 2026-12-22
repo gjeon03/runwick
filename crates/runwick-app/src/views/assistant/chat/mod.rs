@@ -119,7 +119,7 @@ impl Chat {
     fn arrived(&mut self) {
         let (Some(view), Some(s)) = (&self.view, &self.sending) else { return };
         let after = if view.epoch == s.epoch { s.after } else { 0 };
-        let has = |i: &ChatItem| matches!(&i.body, Body::Sent { text, by_runwick: false } if *text == s.text);
+        let has = |i: &ChatItem| matches!(&i.body, Body::Sent { text, by_runwick: false, .. } if *text == s.text);
         if view.items.iter().rev().take_while(|i| i.id > after).any(has) {
             self.sending = None;
         }
@@ -237,7 +237,7 @@ fn send(app: &mut App, session_id: SessionId, chat: &mut Chat) {
     let (epoch, after) = chat.view.as_ref().map(|v| (v.epoch, v.items.last().map_or(0, |i| i.id))).unwrap_or_default();
     chat.sending = Some(Sending { text: text.clone(), epoch, after, taken: false });
     chat.to_end = true;
-    app.hub.call::<ChatSend>(HostKey::Local, ChatMessage { session_id, text }, move |app, res| {
+    app.hub.call::<ChatSend>(HostKey::Local, ChatMessage { session_id, text, images: Vec::new() }, move |app, res| {
         let Some(chat) = app.feat.assistant.chat.chats.get_mut(&session_id) else { return };
         match res {
             // Its item comes as an event; after this read it is shown in any case.

@@ -113,8 +113,8 @@ fn rows<'a>(past: &'a Past, view: &'a ChatView, cards: &'a [Card]) -> (Vec<&'a C
     for (item, cards) in view.items.iter().zip(&mut slots[messages.len()..]) {
         let cards = std::mem::take(cards);
         let row = match (&item.body, out.last_mut()) {
-            (Body::Sent { text, by_runwick: false }, _) => Some(Row::Mine(text)),
-            (Body::Sent { text, by_runwick: true }, _) => Some(Row::Relayed(text)),
+            (Body::Sent { text, by_runwick: false, .. }, _) => Some(Row::Mine(text)),
+            (Body::Sent { text, by_runwick: true, .. }, _) => Some(Row::Relayed(text)),
             (Body::Answer { text }, _) if text.trim().is_empty() => None,
             (Body::Answer { text }, _) => Some(Row::Answer { text, last: false }),
             (Body::Step { title, detail, output, state }, above) => {
