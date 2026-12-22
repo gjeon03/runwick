@@ -601,7 +601,7 @@ fn the_box_of_a_chat_gets_the_keyboard_of_its_pane() {
     }
     ids.iter().for_each(|id| open(&mut app, *id, Mode::Chat, true, Turn::Idle, vec![]));
     let size = Vec2::new(1000.0, 700.0);
-    let mut text = |app: &mut App, events: Vec<Event>, text: &str| {
+    let text = |app: &mut App, events: Vec<Event>, text: &str| {
         frame(&ctx, app, ws, size, events);
         (0..3).for_each(|_| _ = frame(&ctx, app, ws, size, vec![]));
         frame(&ctx, app, ws, size, vec![Event::Text(text.into())]);
