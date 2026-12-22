@@ -1,7 +1,7 @@
 //! The box to write in. Enter sends, Shift+Enter starts a new line; while the AI answers, the
 //! button stops it and what is written stays.
 
-use super::{Chat, Place};
+use super::{Chat, Place, images};
 use crate::App;
 use crate::icons;
 use crate::terminal::verify;
@@ -38,8 +38,9 @@ fn text_height(ui: &egui::Ui, width: f32, text: &str) -> f32 {
     galley.size().y.clamp(line, line * LINES)
 }
 
-pub fn height(ui: &egui::Ui, width: f32, text: &str) -> f32 {
-    TOP + 2.0 * PAD.y + text_height(ui, width, text) + GAP + BUTTON + SIDE
+pub fn height(ui: &egui::Ui, width: f32, text: &str, images: bool) -> f32 {
+    let images = if images { images::ROW } else { 0.0 };
+    images + TOP + 2.0 * PAD.y + text_height(ui, width, text) + GAP + BUTTON + SIDE
 }
 
 /// The Enter that ends a Korean syllable. macOS gives it to the input method, and the window only
@@ -96,6 +97,7 @@ pub fn show(
     let frame = Rect::from_min_max(pos2(rect.left() + SIDE, rect.top() + TOP), rect.max - Vec2::splat(SIDE));
     keep_keyboard(app, ui, id, area, chat);
     let focused = ui.memory(|m| m.has_focus(id));
+    chat.focused = focused;
     let line = if focused { c::TEXT_OFF } else { c::LINE_STRONG };
     ui.painter().rect(frame, CornerRadius::same(12), c::PANEL_2, Stroke::new(1.0, line), StrokeKind::Inside);
 
@@ -111,7 +113,12 @@ pub fn show(
         Place::Session => format!("{}에게 메시지 보내기", tool.label()),
     };
     let inner = frame.shrink2(PAD);
-    let text = Rect::from_min_max(inner.min, pos2(inner.right(), inner.bottom() - BUTTON - GAP + 2.0));
+    let mut top = inner.min;
+    if !chat.images.is_empty() {
+        images::show(ui, Rect::from_min_size(top, vec2(inner.width(), images::ROW)), &mut chat.images);
+        top.y += images::ROW;
+    }
+    let text = Rect::from_min_max(top, pos2(inner.right(), inner.bottom() - BUTTON - GAP + 2.0));
     ui.scope_builder(UiBuilder::new().max_rect(text).id_salt("text"), |ui| {
         egui::ScrollArea::vertical().max_height(text.height()).auto_shrink([false, false]).show(ui, |ui| {
             egui::TextEdit::multiline(&mut chat.draft)
@@ -133,7 +140,8 @@ pub fn show(
     let note = match turn {
         _ if asks => "위 질문에 답하면 이어서 해요",
         Turn::Stopping => "멈추는 중…",
-        Turn::Working if !chat.draft.trim().is_empty() => "답이 끝나면 보낼 수 있어요",
+        _ if chat.preparing > 0 => "이미지를 읽는 중…",
+        Turn::Working if chat.has_message() => "답이 끝나면 보낼 수 있어요",
         _ if focused && !chat.draft.is_empty() => "Shift+Enter로 줄 바꾸기",
         _ => "",
     };

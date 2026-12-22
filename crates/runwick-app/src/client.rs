@@ -644,6 +644,16 @@ impl Hub {
         });
     }
 
+    /// Do `job` on a thread of its own, then what it gives on the UI thread.
+    pub fn work(&self, job: impl FnOnce(&egui::Context) -> UiTask + Send + 'static) {
+        let (inbox, ctx) = (self.inbox.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let task = job(&ctx);
+            inbox.lock().unwrap().tasks.push(task);
+            ctx.request_repaint();
+        });
+    }
+
     /// Queue work for the UI thread (for example from a background thread).
     pub fn post(&self, task: UiTask) {
         self.inbox.lock().unwrap().tasks.push(task);

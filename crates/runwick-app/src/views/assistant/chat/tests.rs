@@ -548,3 +548,126 @@ fn an_idea_is_put_into_the_box_and_not_sent() {
     assert_eq!(tab.chat().draft, "하던 작업을 찾아줘");
     assert!(tab.chat().sending.is_none());
 }
+
+/// Let the threads that read pictures finish, and carry out what they and the host say.
+fn read_all(app: &mut App) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        app.hub.pump().1.into_iter().for_each(|task| task(app));
+        if app.feat.assistant.chat.chats.values().all(|c| c.preparing == 0) {
+            return;
+        }
+        assert!(std::time::Instant::now() < until, "the pictures were not read");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn paste() -> Event {
+    Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([4, 4], egui::Color32::RED)))
+}
+
+fn last_toast(app: &App) -> Option<&str> {
+    app.toasts.last().map(|t| t.text.as_str())
+}
+
+#[test]
+fn an_image_alone_can_be_sent() {
+    let mut tab = Tab::new(Turn::Idle, vec![answer("네")]);
+    tab.settled();
+    tab.pump();
+    tab.frame(vec![paste()]);
+    assert_eq!(tab.chat().preparing, 0, "the box does not have the keyboard");
+    tab.write("");
+    tab.frame(vec![paste()]);
+    assert_eq!(tab.chat().preparing, 1);
+    at(&tab.frame(Vec::new()), "이미지를 읽는 중…");
+    tab.key(Key::Enter, Modifiers::NONE);
+    assert!(tab.chat().sending.is_none(), "the message waits for its picture");
+    read_all(&mut tab.app);
+    assert_eq!(tab.chat().images.len(), 1);
+    tab.settled();
+    tab.key(Key::Enter, Modifiers::NONE);
+    assert!(tab.chat().images.is_empty() && tab.chat().sending.is_some());
+    at(&tab.settled(), "이미지 1장");
+    let image = Body::Sent { text: String::new(), by_runwick: false, images: 1 };
+    let delta = tab.delta(vec![item(2, image)], Vec::new());
+    tab.event(Some(delta));
+    assert!(tab.chat().sending.is_none());
+    at(&tab.settled(), "이미지 1장");
+}
+
+#[test]
+fn a_failed_send_gives_everything_back() {
+    let mut tab = Tab::new(Turn::Idle, vec![answer("네")]);
+    tab.settled();
+    tab.pump();
+    let ctx = tab.ctx.clone();
+    tab.chat().images = vec![images::tests::attached(&ctx), images::tests::attached(&ctx)];
+    tab.write("봐 줘");
+    tab.key(Key::Enter, Modifiers::NONE);
+    assert!(tab.chat().images.is_empty());
+    tab.write("그 뒤");
+    tab.chat().images = vec![images::tests::attached(&ctx)];
+    tab.pump();
+    let chat = tab.chat();
+    assert_eq!((chat.draft.as_str(), chat.images.len()), ("봐 줘\n그 뒤", 3));
+}
+
+#[test]
+fn too_much_at_once_is_said_before_sending() {
+    let mut tab = Tab::new(Turn::Idle, vec![answer("네")]);
+    tab.settled();
+    tab.pump();
+    let ctx = tab.ctx.clone();
+    let mut large = images::tests::attached(&ctx);
+    large.image.data = "A".repeat(MAX_IMAGES_TOTAL / 3 * 4 + 8);
+    tab.chat().images = vec![large];
+    tab.write("봐 줘");
+    tab.key(Key::Enter, Modifiers::NONE);
+    assert!(tab.chat().sending.is_none());
+    let chat = tab.chat();
+    assert_eq!((chat.draft.as_str(), chat.images.len()), ("봐 줘", 1));
+    assert_eq!(last_toast(&tab.app), Some("이미지가 너무 커요. 합쳐서 11MB까지 보낼 수 있어요"));
+}
+
+#[test]
+fn a_picture_is_taken_out_of_the_box() {
+    let mut tab = Tab::new(Turn::Idle, vec![answer("네")]);
+    let ctx = tab.ctx.clone();
+    tab.chat().images = (0..20).map(|_| images::tests::attached(&ctx)).collect();
+    let output = tab.settled();
+    let button = at(&output, crate::icons::X);
+    tab.press(button.center());
+    assert_eq!(tab.chat().images.len(), 19);
+}
+
+#[test]
+fn dropped_files_find_their_chat() {
+    let ctx = egui::Context::default();
+    let mut app = App::offline(&ctx);
+    let ids = [Uuid::new_v4(), Uuid::new_v4()];
+    let file = std::env::temp_dir().join(format!("runwick-drop-{}.txt", Uuid::new_v4()));
+    std::fs::write(&file, "text").unwrap();
+    let path = file.to_string_lossy().to_string();
+    let files = || vec![file.clone()];
+    for id in ids {
+        open(&mut app, id, Mode::Chat, true, Turn::Idle, vec![]);
+    }
+    let shown = |app: &mut App, id: Uuid, focused: bool| {
+        let chat = app.feat.assistant.chat.chats.get_mut(&id).unwrap();
+        (chat.drawn, chat.focused) = (Some(ctx.cumulative_frame_nr()), focused);
+    };
+    assert!(!images::drop_files(&mut app, &ctx, files()), "no chat was drawn");
+    shown(&mut app, ids[0], false);
+    assert!(images::drop_files(&mut app, &ctx, files()));
+    read_all(&mut app);
+    assert_eq!((draft(&app, ids[0]), draft(&app, ids[1])), (path.as_str(), ""));
+    shown(&mut app, ids[1], false);
+    assert!(images::drop_files(&mut app, &ctx, files()));
+    assert_eq!(last_toast(&app), Some("파일을 받을 채팅의 입력창을 먼저 눌러 주세요"));
+    shown(&mut app, ids[1], true);
+    assert!(images::drop_files(&mut app, &ctx, files()));
+    read_all(&mut app);
+    assert_eq!((draft(&app, ids[0]), draft(&app, ids[1])), (path.as_str(), path.as_str()));
+    std::fs::remove_file(file).unwrap();
+}

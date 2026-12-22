@@ -66,7 +66,8 @@ struct Step<'a> {
 }
 
 enum Row<'a> {
-    Mine(&'a str),
+    /// With the number of its pictures.
+    Mine(&'a str, u32),
     Relayed(&'a str),
     /// `last`: the turn ends with it, so it offers to copy it.
     Answer {
@@ -104,7 +105,7 @@ fn rows<'a>(past: &'a Past, view: &'a ChatView, cards: &'a [Card]) -> (Vec<&'a C
             Role::User if m.text.trim_start().starts_with(STOPPED) => {
                 Row::Note { text: "답을 멈췄어요", error: false }
             }
-            Role::User => Row::Mine(&m.text),
+            Role::User => Row::Mine(&m.text, 0),
             _ => Row::Answer { text: &m.text, last: false },
         };
         let cards = std::mem::take(cards);
@@ -113,7 +114,7 @@ fn rows<'a>(past: &'a Past, view: &'a ChatView, cards: &'a [Card]) -> (Vec<&'a C
     for (item, cards) in view.items.iter().zip(&mut slots[messages.len()..]) {
         let cards = std::mem::take(cards);
         let row = match (&item.body, out.last_mut()) {
-            (Body::Sent { text, by_runwick: false, .. }, _) => Some(Row::Mine(text)),
+            (Body::Sent { text, by_runwick: false, images }, _) => Some(Row::Mine(text, *images)),
             (Body::Sent { text, by_runwick: true, .. }, _) => Some(Row::Relayed(text)),
             (Body::Answer { text }, _) if text.trim().is_empty() => None,
             (Body::Answer { text }, _) => Some(Row::Answer { text, last: false }),
@@ -150,7 +151,7 @@ fn rows<'a>(past: &'a Past, view: &'a ChatView, cards: &'a [Card]) -> (Vec<&'a C
     }
     let idle = view.turn == Turn::Idle;
     for i in 0..out.len() {
-        let ends = out.get(i + 1).map_or(idle, |next| matches!(next.row, Row::Mine(_) | Row::Relayed(_)));
+        let ends = out.get(i + 1).map_or(idle, |next| matches!(next.row, Row::Mine(..) | Row::Relayed(_)));
         if let Row::Answer { last, .. } = &mut out[i].row {
             *last = ends;
         }
@@ -164,7 +165,8 @@ impl Placed<'_> {
         let mut h = DefaultHasher::new();
         (width.to_bits(), open).hash(&mut h);
         match &self.row {
-            Row::Mine(t) | Row::Relayed(t) => t.len().hash(&mut h),
+            Row::Mine(t, images) => (t.len(), images).hash(&mut h),
+            Row::Relayed(t) => t.len().hash(&mut h),
             Row::Answer { text, last } => (text.len(), last).hash(&mut h),
             Row::Steps(steps) => {
                 for s in steps {
@@ -242,7 +244,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, conv: &SessionInfo, al
                 inline::show(app, ui, &placed.cards, all);
             }
             if let Some(sending) = sending.as_ref() {
-                mine(ui, &sending.text, true);
+                mine(ui, &sending.text, sending.images.len() as u32, true);
             }
             let doing = match (view.turn, sending.is_some()) {
                 (_, true) if !view.running => format!("{}를 시작하는 중…", conv.session.tool.label()),
@@ -345,7 +347,7 @@ fn older(ui: &mut egui::Ui, past: &Past) -> bool {
 fn row(app: &mut App, ui: &mut egui::Ui, conv: &SessionInfo, placed: &Placed, open: bool) -> bool {
     let mut toggled = false;
     match &placed.row {
-        Row::Mine(text) => mine(ui, text, false),
+        Row::Mine(text, images) => mine(ui, text, *images, false),
         Row::Relayed(text) => {
             toggled = fold(ui, open, None, "Runwick이 전한 메시지", "");
             if open {
@@ -372,7 +374,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, conv: &SessionInfo, placed: &Placed, op
 }
 
 /// What the person said. `faint`: it is on its way.
-fn mine(ui: &mut egui::Ui, text: &str, faint: bool) {
+fn mine(ui: &mut egui::Ui, text: &str, images: u32, faint: bool) {
     let pad = vec2(14.0, 9.0);
     let width = ui.available_width();
     let color = if faint { c::TEXT_3 } else { c::TEXT_STRONG };
@@ -380,6 +382,15 @@ fn mine(ui: &mut egui::Ui, text: &str, faint: bool) {
     let galley = ui.painter().layout(text.trim_end().to_string(), font(14.0), color, room);
     let size = galley.size() + 2.0 * pad;
     ui.add_space(10.0);
+    if images > 0 {
+        let (line, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
+        let words = format!("이미지 {images}장");
+        ui.painter().text(line.right_top() - vec2(4.0, 0.0), Align2::RIGHT_TOP, words, font(ty::SMALL), c::TEXT_3);
+        if text.trim().is_empty() {
+            ui.add_space(8.0);
+            return;
+        }
+    }
     let (row, _) = ui.allocate_exact_size(vec2(width, size.y), Sense::hover());
     let bubble = Align2::RIGHT_TOP.anchor_size(row.right_top(), size);
     ui.painter().rect_filled(bubble, CornerRadius::same(13), c::CONTROL);
@@ -552,7 +563,7 @@ fn asked(ui: &mut egui::Ui, tool: Tool, ask: &Ask) {
             1 => chosen.join(", "),
             _ => format!("{} — {}", question.text, chosen.join(", ")),
         };
-        mine(ui, &text, false);
+        mine(ui, &text, 0, false);
     }
 }
 

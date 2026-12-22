@@ -106,7 +106,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
     app.feat.history.title_drawn = false;
     keys::handle(app, &ctx);
     crate::views::lifecycle::tick(app, &ctx, app.shell.keys.composing);
-    dropped_folders(app, &ctx);
+    dropped(app, &ctx);
     layout::validate(app);
     crate::presence::apply_open_request(app);
     crate::views::assistant::frame(app, &ctx);
@@ -244,20 +244,20 @@ pub(crate) fn resize_handle(ui: &mut egui::Ui, rect: Rect, id: &str) -> Option<f
     resp.dragged().then(|| resp.drag_delta().x).filter(|d| *d != 0.0)
 }
 
-/// Folders dropped on the window open as projects.
-fn dropped_folders(app: &mut App, ctx: &egui::Context) {
+/// Folders dropped on the window open as projects, files go to a chat.
+fn dropped(app: &mut App, ctx: &egui::Context) {
     let (hover, dropped) = ctx.input(|i| {
         let hover = i.raw.hovered_files.iter().any(|f| f.path.as_ref().is_some_and(|p| p.is_dir()));
         let dropped: Vec<std::path::PathBuf> = i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect();
         (hover, dropped)
     });
     app.shell.drop_hover = hover;
-    for path in dropped {
-        if path.is_dir() {
-            actions::open_folder(app, path.to_string_lossy().to_string());
-        } else {
-            app.toast_info("폴더만 열 수 있어요. 파일이 있는 폴더를 끌어다 놓으세요");
-        }
+    let (folders, files): (Vec<_>, Vec<_>) = dropped.into_iter().partition(|path| path.is_dir());
+    for path in folders {
+        actions::open_folder(app, path.to_string_lossy().to_string());
+    }
+    if !files.is_empty() && !crate::views::assistant::chat::images::drop_files(app, ctx, files) {
+        app.toast_info("폴더만 열 수 있어요. 파일이 있는 폴더를 끌어다 놓으세요");
     }
 }
 

@@ -29,6 +29,7 @@ alacritty_terminal.workspace = true
 similar.workspace = true
 tracing.workspace = true
 memmap2 = "0.9"
+base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 # Route the native Quit menu item and its shortcut through the session-aware quit flow.

@@ -7,6 +7,7 @@
 
 mod choose;
 mod composer;
+pub mod images;
 mod past;
 mod rows;
 
@@ -67,10 +68,17 @@ struct Chat {
     failed: Option<(String, Instant)>,
     /// What the person writes.
     draft: String,
+    /// The pictures that go with it.
+    images: Vec<images::Attached>,
+    /// Pastes and drops that are being read.
+    preparing: usize,
     sending: Option<Sending>,
     changing: bool,
     /// The keyboard is for the box to write in: the person did not go elsewhere.
     typing: bool,
+    /// The box had the keyboard when it was last drawn, in the frame `drawn`.
+    focused: bool,
+    drawn: Option<u64>,
     /// Give the box the keyboard when it is next drawn.
     wants_focus: bool,
     /// It was drawn before.
@@ -89,6 +97,7 @@ struct Chat {
 /// A message on its way. It is shown until the conversation has it.
 struct Sending {
     text: String,
+    images: Vec<images::Attached>,
     epoch: uuid::Uuid,
     /// The newest item before it.
     after: u64,
@@ -155,7 +164,15 @@ impl Chat {
     }
 
     fn can_send(&self) -> bool {
-        !self.draft.trim().is_empty() && self.sending.is_none() && !self.changing && self.turn() == Turn::Idle
+        self.has_message()
+            && self.preparing == 0
+            && self.sending.is_none()
+            && !self.changing
+            && self.turn() == Turn::Idle
+    }
+
+    fn has_message(&self) -> bool {
+        !self.draft.trim().is_empty() || !self.images.is_empty()
     }
 }
 
@@ -282,11 +299,16 @@ fn send(app: &mut App, session_id: SessionId, chat: &mut Chat) {
     if !chat.can_send() {
         return;
     }
+    let images: Vec<ChatImage> = chat.images.iter().map(|a| a.image.clone()).collect();
+    if let Err(e) = check_images(&images) {
+        return app.toast_info(e);
+    }
     let text = std::mem::take(&mut chat.draft).trim().to_string();
     let (epoch, after) = chat.view.as_ref().map(|v| (v.epoch, v.items.last().map_or(0, |i| i.id))).unwrap_or_default();
-    chat.sending = Some(Sending { text: text.clone(), epoch, after, taken: false });
+    chat.sending =
+        Some(Sending { text: text.clone(), images: std::mem::take(&mut chat.images), epoch, after, taken: false });
     chat.to_end = true;
-    app.hub.call::<ChatSend>(HostKey::Local, ChatMessage { session_id, text, images: Vec::new() }, move |app, res| {
+    app.hub.call::<ChatSend>(HostKey::Local, ChatMessage { session_id, text, images }, move |app, res| {
         let Some(chat) = app.feat.assistant.chat.chats.get_mut(&session_id) else { return };
         match res {
             // Its item comes as an event; after this read it is shown in any case.
@@ -297,10 +319,16 @@ fn send(app: &mut App, session_id: SessionId, chat: &mut Chat) {
                 }
             }
             Err(e) => {
-                // It is the person's text: back into the box, before what was written since.
-                if let Some(sending) = chat.sending.take() {
+                // It is the person's: back into the box, before what was put there since.
+                if let Some(mut sending) = chat.sending.take() {
+                    sending.images.append(&mut chat.images);
+                    chat.images = sending.images;
                     let since = std::mem::take(&mut chat.draft);
-                    chat.draft = if since.is_empty() { sending.text } else { format!("{}\n{since}", sending.text) };
+                    chat.draft = if since.is_empty() || sending.text.is_empty() {
+                        sending.text + &since
+                    } else {
+                        format!("{}\n{since}", sending.text)
+                    };
                 }
                 let text = format!("보내지 못했어요: {}", e.message);
                 if e.code == codes::BUSY { app.toast_info(&text) } else { app.toast_error(&text) }
@@ -366,7 +394,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, conv: &SessionInfo, al
     if session {
         std::mem::swap(&mut app.feat.assistant.strip, &mut chat.strip);
     }
+    let pasted = if chat.focused { images::take_pasted(ui) } else { Vec::new() };
     app.feat.assistant.chat.chats.insert(id, chat);
+    images::paste(app, id, pasted);
     seen(app, ui, conv);
 }
 
@@ -382,7 +412,7 @@ fn show_chat(app: &mut App, ui: &mut egui::Ui, rect: Rect, conv: &SessionInfo, a
     cards::begin(app, all, permission.map(|a| a.id));
     let waiting: Vec<Card> = all.iter().filter(|c| c.status == CardStatus::Waiting).cloned().collect();
 
-    let box_h = composer::height(ui, rect.width(), &chat.draft).min(rect.height());
+    let box_h = composer::height(ui, rect.width(), &chat.draft, !chat.images.is_empty()).min(rect.height());
     let (above, write) = cut(rect, box_h);
     let choice = ask.as_ref().filter(|a| !a.questions.is_empty());
     let (above, choice_at) = cut(above, choice.map_or(0.0, |a| chat.choose.height(a)).min(above.height() * 0.65));
@@ -397,6 +427,7 @@ fn show_chat(app: &mut App, ui: &mut egui::Ui, rect: Rect, conv: &SessionInfo, a
     if let Some(ask) = choice {
         chat.choose.show(app, ui, choice_at, id, conv.session.tool, ask);
     }
+    chat.drawn = Some(ui.ctx().cumulative_frame_nr());
     match composer::show(app, ui, rect, write, chat, conv.session.tool, ask.is_some()) {
         Some(composer::Press::Send) => send(app, id, chat),
         Some(composer::Press::Stop) => stop(app, id),
