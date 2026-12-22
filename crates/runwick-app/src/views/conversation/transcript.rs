@@ -150,7 +150,7 @@ fn messages(app: &mut App, ui: &mut Ui, origin: &Origin, id: Id, reader: &mut Re
             _ if info.session.ended_at.is_some() || info.session.origin_device.is_some() => {
                 "이 세션에 저장된 대화가 없어요."
             }
-            _ => "아직 저장된 대화가 없어요. 아래 CLI에 입력하면 대화가 여기에 나타나요.",
+            _ => "아직 저장된 대화가 없어요. CLI와 대화하면 여기에 나타나요.",
         };
         Frame::new().inner_margin(12).show(ui, |ui| {
             ui.weak(text);

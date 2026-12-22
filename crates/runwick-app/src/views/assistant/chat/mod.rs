@@ -68,6 +68,8 @@ struct Chat {
     failed: Option<(String, Instant)>,
     /// What the person writes.
     draft: String,
+    /// Something else than typing changed it: go on writing at its end.
+    at_end: bool,
     /// The pictures that go with it.
     images: Vec<images::Attached>,
     /// Pastes and drops that are being read.
@@ -249,7 +251,7 @@ pub fn insert(app: &mut App, session: SessionId, text: &str) {
         chat.draft.push('\n');
     }
     chat.draft.push_str(text);
-    chat.wants_focus = true;
+    (chat.at_end, chat.wants_focus) = (true, true);
 }
 
 fn read(app: &mut App, session_id: SessionId) {
@@ -324,6 +326,7 @@ fn send(app: &mut App, session_id: SessionId, chat: &mut Chat) {
                     sending.images.append(&mut chat.images);
                     chat.images = sending.images;
                     let since = std::mem::take(&mut chat.draft);
+                    chat.at_end = true;
                     chat.draft = if since.is_empty() || sending.text.is_empty() {
                         sending.text + &since
                     } else {

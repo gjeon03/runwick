@@ -11,7 +11,7 @@ use crate::mcp::config::Files;
 use crate::store::Store;
 use runwick_core::api::sessions::{Session, Tool};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const ASK_FIRST: &str =
     "Claude Code에 이 폴더를 믿어도 된다고 아직 답하지 않았어요. 터미널에서 먼저 답한 뒤 채팅으로 바꿔 주세요";
@@ -29,9 +29,22 @@ fn trusted(config: &Path, cwd: &Path) -> bool {
     let (Some(saved), Ok(cwd)) = (saved, cwd.canonicalize()) else { return false };
     let accepted = |dir: &Path| saved["projects"][dir.to_string_lossy().as_ref()]["hasTrustDialogAccepted"] == true;
     match git::find_repo_root(&cwd) {
-        Some(root) => accepted(&git::main_worktree_root(&root).unwrap_or(root)),
+        Some(root) => accepted(&root) || owner(&root).is_some_and(|main| accepted(&main)),
         None => cwd.ancestors().any(accepted),
     }
+}
+
+/// The main folder of the repository a worktree belongs to. What the worktree says is not enough,
+/// since anybody can write it into a folder they give away: the repository has to know it too.
+fn owner(root: &Path) -> Option<PathBuf> {
+    let main = git::main_worktree_root(root)?;
+    let known = git::git_dir(root)?.canonicalize().ok()?;
+    if known.parent()? != main.join(".git/worktrees") {
+        return None;
+    }
+    let back = std::fs::read_to_string(known.join("gitdir")).ok()?;
+    let back = known.join(back.trim()).canonicalize().ok()?;
+    (back == root.join(".git").canonicalize().ok()?).then_some(main)
 }
 
 #[cfg(test)]
@@ -51,6 +64,7 @@ mod tests {
         let tree = base.join("repo/.git/worktrees/tree");
         fs::write(base.join("tree/.git"), format!("gitdir: {}\n", tree.display())).unwrap();
         fs::write(tree.join("commondir"), "../..\n").unwrap();
+        fs::write(tree.join("gitdir"), format!("{}\n", base.join("tree/.git").display())).unwrap();
         let config = base.join("claude.json");
         let ok = |dir: &str| trusted(&config, &base.join(dir));
         assert!(!ok("repo"), "no file yet");
@@ -63,6 +77,23 @@ mod tests {
             assert!(ok(dir), "{dir}");
         }
         for dir in ["other", "plain/nested", "gone"] {
+            assert!(!ok(dir), "{dir}");
+        }
+        // A folder cannot say by itself that it belongs to a trusted repository.
+        let repo = base.join("repo/.git");
+        let claims = |dir: &str, text: String| {
+            fs::create_dir_all(base.join(dir)).unwrap();
+            fs::write(base.join(dir).join(".git"), format!("gitdir: {text}\n")).unwrap();
+        };
+        claims("fake/direct", repo.display().to_string());
+        claims("fake/worktree", tree.display().to_string());
+        let own = base.join("fake/own/.git");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("commondir"), repo.display().to_string()).unwrap();
+        fs::write(own.join("gitdir"), own.display().to_string()).unwrap();
+        fs::create_dir_all(base.join("fake/link")).unwrap();
+        std::os::unix::fs::symlink(&repo, base.join("fake/link/.git")).unwrap();
+        for dir in ["fake/direct", "fake/worktree", "fake/own", "fake/link"] {
             assert!(!ok(dir), "{dir}");
         }
         fs::write(&config, "{").unwrap();

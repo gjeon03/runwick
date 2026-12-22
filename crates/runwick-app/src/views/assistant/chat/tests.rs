@@ -611,6 +611,11 @@ fn a_failed_send_gives_everything_back() {
     tab.pump();
     let chat = tab.chat();
     assert_eq!((chat.draft.as_str(), chat.images.len()), ("봐 줘\n그 뒤", 3));
+    tab.write("!");
+    assert_eq!(tab.chat().draft, "봐 줘\n그 뒤!", "writing goes on at the end");
+    insert(&mut tab.app, tab.conv.session.id, "노트");
+    tab.write("?");
+    assert_eq!(tab.chat().draft, "봐 줘\n그 뒤!\n노트?");
 }
 
 #[test]

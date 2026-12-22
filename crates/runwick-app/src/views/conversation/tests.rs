@@ -464,3 +464,20 @@ fn two_chats_keep_their_questions_apart() {
     both(&mut app, vec![]);
     assert_eq!(app.hub.pump().1.len(), 1, "one answer, although the other chat is drawn after it");
 }
+
+/// The bar says that it waits and leads there; a refusal over it would cover its button.
+#[test]
+fn a_press_on_the_dialogue_leaves_a_question_in_the_terminal() {
+    use crate::views::assistant::chat::tests::open;
+    use runwick_core::api::chat::Turn;
+    let ctx = egui::Context::default();
+    let mut app = App::offline(&ctx);
+    let id = run(&mut app, Tool::Claude, None, true, false);
+    open(&mut app, id, Mode::Terminal, true, Turn::Idle, vec![]);
+    let output = frame(&ctx, &mut app, HOST, id, vec![]);
+    let output = click(&ctx, &mut app, HOST, id, label(&output, "대화").unwrap());
+    assert_eq!(changing(&app, &[id]), [false]);
+    assert!(label(&output, "터미널에서 확인을 기다리고 있어요").is_some());
+    click(&ctx, &mut app, HOST, id, label(&output, "터미널 보기").unwrap());
+    assert!(!app.ui.shows_conversation((HOST, id)));
+}

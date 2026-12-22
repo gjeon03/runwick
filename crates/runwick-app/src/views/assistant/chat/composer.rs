@@ -6,6 +6,8 @@ use crate::App;
 use crate::icons;
 use crate::terminal::verify;
 use crate::theme::{self, c, font, icon_font, ty};
+use egui::text::{CCursor, CCursorRange};
+use egui::text_edit::TextEditState;
 use egui::{
     Align2, CornerRadius, Event, ImeEvent, Key, KeyboardShortcut, Margin, Modifiers, Rect, RichText, Sense, Stroke,
     StrokeKind, UiBuilder, Vec2, pos2, vec2,
@@ -119,6 +121,12 @@ pub fn show(
         top.y += images::ROW;
     }
     let text = Rect::from_min_max(top, pos2(inner.right(), inner.bottom() - BUTTON - GAP + 2.0));
+    if std::mem::take(&mut chat.at_end) {
+        let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
+        let end = CCursor::new(chat.draft.chars().count());
+        state.cursor.set_char_range(Some(CCursorRange::one(end)));
+        state.store(ui.ctx(), id);
+    }
     ui.scope_builder(UiBuilder::new().max_rect(text).id_salt("text"), |ui| {
         egui::ScrollArea::vertical().max_height(text.height()).auto_shrink([false, false]).show(ui, |ui| {
             egui::TextEdit::multiline(&mut chat.draft)

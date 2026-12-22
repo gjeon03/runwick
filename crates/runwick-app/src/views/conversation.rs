@@ -135,7 +135,8 @@ fn draw(
     let needs_answer = live.as_ref().is_some_and(asks);
     if let Some(face) = face {
         let grid = crate::terminal::grid_for(ui.ctx(), body.size());
-        if let Some(mode) = pressed {
+        // A question that waits is not cut off; the bar leads to it.
+        if let Some(mode) = pressed.filter(|_| !needs_answer) {
             chat::set_mode(app, session, mode, grid);
             chat::focus(app, session);
         }

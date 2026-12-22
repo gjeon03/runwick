@@ -174,7 +174,8 @@ impl Codex {
                         "thread/resume"
                     }
                     // Not told the folder, which is where it runs: when it is told one in which it
-                    // may write, it saves that the person trusts the project (0.179.0).
+                    // may write, it saves that the person trusts the project (0.179.0;
+                    // resuming does not).
                     None => "thread/start",
                 };
                 out.send.push(json!({"id": THREAD, "method": method, "params": params}));
