@@ -387,7 +387,12 @@ impl Codex {
                 (steps::command(&run, None), whole.trim_start().to_string(), Kind::Decision(rule))
             }
             "item/fileChange/requestApproval" => {
-                let mut whole = self.changes.get(&text("itemId")).cloned().unwrap_or_default();
+                // Never ask to allow a change the person cannot see.
+                let Some(mut whole) = self.changes.get(&text("itemId")).filter(|w| !w.trim().is_empty()).cloned()
+                else {
+                    t.note("Codex가 무엇을 고칠지 알 수 없는 파일 수정을 요청해서 거절했어요. 다시 시켜 보세요.", true);
+                    return vec![json!({"id": request, "result": {"decision": "decline"}})];
+                };
                 if let Some(root) = p["grantRoot"].as_str() {
                     whole.push_str(&format!("\n\n앞으로 쓸 수 있게 되는 폴더: {root}"));
                 }
@@ -639,6 +644,22 @@ mod tests {
         assert_eq!(t.open_ask().unwrap().0.text, format!("새 파일 /w/a.rs\n{diff}"));
         c.line(&mut t, &json!({"method": "serverRequest/resolved", "params": {"threadId": ID, "requestId": "r"}}));
         assert!(t.open_ask().is_none());
+    }
+
+    #[test]
+    fn a_file_change_not_seen_is_declined_instead_of_asked_blank() {
+        let (mut c, mut t) = open();
+        // Never announced, and announced with nothing in it: there is nothing to show.
+        event(&mut c, &mut t, "item/started", json!({"item": {"type": "fileChange", "id": "e", "changes": []}}));
+        for (n, item) in [(1, "unknown"), (2, "e")] {
+            let params = json!({"threadId": ID, "itemId": item, "grantRoot": "/"});
+            let sent =
+                c.line(&mut t, &json!({"id": n, "method": "item/fileChange/requestApproval", "params": params})).send;
+            assert_eq!(sent, [json!({"id": n, "result": {"decision": "decline"}})]);
+            assert!(t.open_ask().is_none());
+            let last = t.items().last().map(|i| i.body.clone());
+            assert!(matches!(last, Some(Body::Note { error: true, .. })), "{last:?}");
+        }
     }
 
     #[test]
