@@ -230,6 +230,7 @@ fn start_shell(c: &mut Conn, dir: &Path, cols: u16, rows: u16) -> SessionInfo {
         role: None,
         cols,
         rows,
+        chat: false,
     })
     .unwrap()
 }
@@ -720,6 +721,7 @@ fn missing_workspace_folder_is_a_visible_start_error() {
             role: None,
             cols: 80,
             rows: 24,
+            chat: false,
         })
         .unwrap();
     assert_eq!(info.session.title, "빌드");

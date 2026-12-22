@@ -367,11 +367,109 @@ async fn codex_without_a_login_says_so_and_notices_one() {
     until(&t, id, "an answer", |v| idle(v) && answers(v) == ["echo: hello"]).await;
 }
 
+/// A session of a project, as a window starts it.
+async fn project(t: &T, ws: uuid::Uuid, tool: Tool, parent_id: Option<SessionId>, chat: bool) -> SessionId {
+    let p = StartSession {
+        workspace_id: ws,
+        tool,
+        title: None,
+        initial_prompt: None,
+        parent_id,
+        role: None,
+        cols: 100,
+        rows: 30,
+        chat,
+    };
+    let info = t.call::<SessionsStart>(p).await.unwrap();
+    assert_eq!(info.live.as_ref().and_then(|l| l.error.clone()), None);
+    info.session.id
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn other_sessions_have_no_chat() {
+async fn a_project_session_chats() {
     let t = T::new();
     let (ws, _dir) = t.repo();
-    let other = common::assistant::window_start(&t, ws).await.session.id;
-    assert_eq!(t.call::<ChatGet>(ChatRef { session_id: other }).await.unwrap_err().code, codes::UNSUPPORTED);
-    assert_eq!(say(&t, other, "x").await.unwrap_err().code, codes::UNSUPPORTED);
+    for tool in [Tool::Claude, Tool::Codex] {
+        let id = project(&t, ws, tool, None, true).await;
+        let v = view(&t, id).await;
+        assert_eq!((v.mode, v.running), (Mode::Chat, true), "{tool:?}");
+        say(&t, id, "hello").await.unwrap();
+        until(&t, id, "an answer", |v| idle(v) && answers(v) == ["echo: hello"]).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workers_and_shells_have_no_chat() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let parent = project(&t, ws, Tool::Claude, None, false).await;
+    for (tool, parent) in [(Tool::Claude, Some(parent)), (Tool::Shell, None)] {
+        let id = project(&t, ws, tool, parent, true).await;
+        assert_eq!(t.call::<ChatGet>(ChatRef { session_id: id }).await.unwrap_err().code, codes::UNSUPPORTED);
+        assert_eq!(say(&t, id, "x").await.unwrap_err().code, codes::UNSUPPORTED);
+        assert!(set(&t, id, Mode::Chat).await.is_err());
+        assert!(t.host.sessions.type_into(id, b" "), "{tool:?} has its terminal");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_project_session_moves_between_chat_and_terminal() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let id = project(&t, ws, Tool::Claude, None, false).await;
+    let v = view(&t, id).await;
+    assert_eq!((v.mode, v.running), (Mode::Terminal, true));
+    let v = set(&t, id, Mode::Chat).await.unwrap();
+    assert_eq!((v.mode, v.running), (Mode::Chat, false));
+    say(&t, id, "hi").await.unwrap();
+    until(&t, id, "an answer", |v| idle(v) && answers(v) == ["echo: hi"]).await;
+    let v = set(&t, id, Mode::Terminal).await.unwrap();
+    assert_eq!((v.mode, v.running), (Mode::Terminal, true));
+    t.call::<SessionsStop>(Stop { id, force: true }).await.unwrap();
+    assert!(!set(&t, id, Mode::Chat).await.unwrap().running);
+    // Nothing runs: only what the next run is to be is kept.
+    let v = set(&t, id, Mode::Terminal).await.unwrap();
+    assert_eq!((v.mode, v.running), (Mode::Terminal, false));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_assistant_gets_ctl_rules() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    std::fs::create_dir_all(dir.join(".claude")).unwrap();
+    let rules = r#"{"permissions":{"allow":["Bash(runwick ctl where)"]}}"#;
+    std::fs::write(dir.join(".claude/settings.json"), rules).unwrap();
+    let id = project(&t, ws, Tool::Claude, None, true).await;
+    say(&t, id, "hi").await.unwrap();
+    until(&t, id, "an answer", |v| idle(v) && !answers(v).is_empty()).await;
+    let started = std::fs::read_to_string(dir.join("started.txt")).unwrap();
+    assert!(started.contains("stream-json") && !started.contains("--allowedTools"), "{started}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_that_chats_gives_work_and_gets_the_result() {
+    use runwick_core::api::collab::*;
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let parent = project(&t, ws, Tool::Claude, None, true).await;
+    let pid = t.pid_of(parent);
+    let work = Delegate {
+        parent_id: None,
+        workspace_id: None,
+        tool: Tool::Claude,
+        role: None,
+        title: None,
+        prompt: "review".into(),
+        split: None,
+        key: None,
+        source: Source::Agent,
+        cols: 100,
+        rows: 30,
+    };
+    let given = t.call_from_pid::<CollabDelegate>(pid, None, work).await.unwrap();
+    assert_eq!(given.worker.session.parent_id, Some(parent));
+    let wait = WaitFor { id: given.worker.session.id, timeout_secs: 30 };
+    let done = t.call_from_pid::<CollabWait>(pid, None, wait).await.unwrap();
+    assert_eq!(done.request.status, ReqStatus::Done, "{:?}", done.request.reason);
+    assert!(done.answer.unwrap_or_default().contains("ANSWER: review"));
 }

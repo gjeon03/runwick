@@ -91,6 +91,8 @@ pub fn insert(store: &Store, s: &Session, origin: &super::Origin) -> Result<(), 
             )?;
             if origin.assistant {
                 crate::assistant::mark(c, s.id)?;
+            }
+            if origin.assistant || origin.chat {
                 let mode = if origin.chat { Mode::Chat } else { Mode::Terminal };
                 crate::chat::save(c, s.id, mode)?;
             }

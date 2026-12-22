@@ -263,6 +263,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
             role: None,
             cols,
             rows,
+            chat: false,
         };
         app.hub.call::<SessionsStart>(HostKey::Local, params, move |app, res| match res {
             Ok(info) => {

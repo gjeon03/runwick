@@ -347,6 +347,7 @@ impl T {
             role: None,
             cols: 100,
             rows: 30,
+            chat: false,
         };
         runwick_host::sessions::start_session(self.host.clone(), p).await.unwrap().session.id
     }

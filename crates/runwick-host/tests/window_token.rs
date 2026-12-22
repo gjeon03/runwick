@@ -116,6 +116,7 @@ fn start_params() -> StartSession {
         role: None,
         cols: 80,
         rows: 24,
+        chat: false,
     }
 }
 

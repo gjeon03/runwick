@@ -137,6 +137,7 @@ async fn lifecycle_start_record_precedes_exec_and_failed_restarts_preserve_the_p
         initial_prompt: None,
         cols: 80,
         rows: 24,
+        chat: false,
     };
     let restart = |id| Restart { id, resume: false, cols: 80, rows: 24 };
     let unlaunched = |info: &SessionInfo| {

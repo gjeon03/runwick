@@ -1,7 +1,7 @@
-//! Chat with the assistant (docs/assistant-chat.md). The CLI runs like any other run of a session
+//! Chat with an AI CLI (docs/assistant-chat.md). The CLI runs like any other run of a session
 //! (`sessions::run`), with pipes for its input and output, and talks in structured messages; this
-//! module turns them into the items a window draws, and what the person does into messages. Only
-//! conversations of the assistant of this computer can be run this way.
+//! module turns them into the items a window draws, and what the person does into messages. The
+//! assistant and the sessions of projects can be run this way ([`can`]).
 
 mod claude;
 mod codex;
@@ -295,10 +295,18 @@ pub(crate) fn save(c: &Connection, id: SessionId, mode: Mode) -> rusqlite::Resul
     Ok(())
 }
 
+/// Whether a session can be run as a chat: one of this computer that the person talks to. A worker
+/// keeps its terminal, which its parent and the person look at.
+pub(crate) fn can(store: &Store, s: &Session) -> bool {
+    s.tool.is_agent()
+        && s.origin_device.is_none()
+        && (s.parent_id.is_none() || crate::assistant::is_assistant(store, s))
+}
+
 /// Whether the next run of a session is a chat. A conversation from before there was a chat runs
 /// in its terminal until the person writes in the chat.
 pub fn wanted(store: &Store, s: &Session) -> bool {
-    s.tool.is_agent() && saved(store, s.id) == Some(Mode::Chat) && crate::assistant::is_assistant(store, s)
+    saved(store, s.id) == Some(Mode::Chat) && can(store, s)
 }
 
 pub fn register(r: &mut Router) {
@@ -320,11 +328,11 @@ pub fn register(r: &mut Router) {
     );
 }
 
-/// An assistant conversation of this computer.
+/// A session that can chat.
 fn own(host: &Host, id: SessionId) -> Result<Session, RpcError> {
     let s = sessions::session_record(&host.store, id)?;
-    if s.origin_device.is_some() || !s.tool.is_agent() || !crate::assistant::is_assistant(&host.store, &s) {
-        return Err(RpcError::new(codes::UNSUPPORTED, "이 컴퓨터의 비서 대화에서만 채팅할 수 있어요"));
+    if !can(&host.store, &s) {
+        return Err(RpcError::new(codes::UNSUPPORTED, "이 세션은 채팅으로 쓸 수 없어요"));
     }
     Ok(s)
 }
@@ -514,6 +522,8 @@ async fn set_mode(host: &Arc<Host>, p: SetMode) -> Result<ChatView, RpcError> {
         _ if same => {}
         // It starts with the next message.
         (Mode::Chat, None) => {}
+        // A session of a project is started again by the person, as from any ended terminal.
+        (Mode::Terminal, None) if !crate::assistant::is_assistant(&host.store, &session) => {}
         (Mode::Chat, Some(run)) => sessions::stop_expected(host, session.id, false, Some(run), AfterStop::Keep).await?,
         (Mode::Terminal, run) => {
             let seen = run.map_or_else(|| ExpectedRun::ended(&info), ExpectedRun::Running);

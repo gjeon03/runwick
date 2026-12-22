@@ -637,6 +637,7 @@ async fn delegate_attempt(
         role: req.role.clone(),
         cols: p.cols,
         rows: p.rows,
+        chat: false,
     };
     let worker = crate::sessions::start_session(host.clone(), start).await?;
     req.worker_id = worker.session.id;

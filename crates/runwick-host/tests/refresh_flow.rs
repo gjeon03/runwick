@@ -120,6 +120,7 @@ impl T {
             role: None,
             cols: 100,
             rows: 30,
+            chat: false,
         };
         let id = self.call::<SessionsStart>(p).await.unwrap().session.id;
         self.call::<SessionsAttach>(Attach { id, cols: 100, rows: 30, interactive: true }).await.unwrap();

@@ -659,7 +659,7 @@ pub(crate) struct Origin {
     pub source: Option<SessionId>,
     /// The new session is the assistant (`assistant::is_assistant`) and may operate Runwick.
     pub assistant: bool,
-    /// An assistant that runs as a chat.
+    /// It runs as a chat; for a session of a project the request says so.
     pub chat: bool,
     /// The assistant that starts it for the person.
     pub owner: Option<SessionId>,
@@ -668,7 +668,7 @@ pub(crate) struct Origin {
 pub(crate) async fn start_session_from(
     host: Arc<Host>,
     p: StartSession,
-    origin: Origin,
+    mut origin: Origin,
 ) -> Result<SessionInfo, RpcError> {
     let ws = crate::projects::get_workspace(&host.store, p.workspace_id)?;
     if ws.remote.is_some() {
@@ -697,6 +697,7 @@ pub(crate) async fn start_session_from(
         interrupted: false,
         origin_device: None,
     };
+    origin.chat = origin.chat || p.chat && crate::chat::can(&host.store, &session);
     // Before the launch, which already asks whether this is the assistant.
     let change = host.sessions.begin_change(session.id)?;
     record::insert(&host.store, &session, &origin)?;

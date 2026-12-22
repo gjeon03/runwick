@@ -277,6 +277,7 @@ async fn start(host: &Arc<Host>, me: SessionId, p: StartIn) -> Result<SessionRow
         role: None,
         cols: COLS,
         rows: ROWS,
+        chat: false,
     });
     let begun = begin(host, me, order, card).await?;
     row_of(host, me, begun.session)

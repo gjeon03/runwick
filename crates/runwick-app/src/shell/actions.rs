@@ -290,6 +290,7 @@ pub(super) fn start_session_in_pane(
         role: None,
         cols,
         rows,
+        chat: false,
     };
     app.hub.call::<SessionsStart>(ws.host, params, move |app, res| {
         app.shell.center.starting = None;

@@ -739,6 +739,7 @@ async fn agents_only_instruct_and_report_for_their_own_workers() {
         role: None,
         cols: 100,
         rows: 30,
+        chat: false,
     };
     let main = runwick_host::sessions::start_session(t.host.clone(), start).await.unwrap().session.id;
     let a = t.call::<CollabDelegate>(delegate(main, Tool::Claude, "a")).await.unwrap().worker.session.id;

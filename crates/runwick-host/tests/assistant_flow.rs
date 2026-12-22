@@ -101,6 +101,7 @@ async fn starting_the_assistant_runs_in_its_folder_with_its_guidance() {
             role: None,
             cols: 100,
             rows: 30,
+            chat: false,
         },
     )
     .await
@@ -2396,6 +2397,7 @@ async fn lists_never_carry_what_a_session_printed() {
         role: None,
         cols: 100,
         rows: 30,
+        chat: false,
     };
     let shell = t.call::<SessionsStart>(shell).await.unwrap().session.id;
     assert!(t.host.sessions.type_into(shell, b"printf '\\033]0;SCREEN-WORDS say so\\007'\r"));
@@ -2613,6 +2615,7 @@ async fn window_start_tool(t: &T, workspace_id: uuid::Uuid, tool: Tool) -> Sessi
         role: None,
         cols: 100,
         rows: 30,
+        chat: false,
     };
     t.call::<SessionsStart>(p).await.unwrap().session.id
 }

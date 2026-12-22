@@ -287,6 +287,7 @@ pub async fn create(host: &Arc<Host>, p: Create) -> Result<Created, RpcError> {
             role: None,
             cols: if p.cols == 0 { 120 } else { p.cols },
             rows: if p.rows == 0 { 32 } else { p.rows },
+            chat: false,
         };
         match crate::sessions::start_session(host.clone(), start).await {
             Ok(info) => {

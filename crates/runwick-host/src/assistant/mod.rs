@@ -297,6 +297,7 @@ async fn start(host: &Arc<Host>, p: StartAssistant) -> Result<SessionInfo, RpcEr
             role: None,
             cols: p.cols,
             rows: p.rows,
+            chat: false,
         },
         sessions::Origin { assistant: true, chat: p.chat, ..Default::default() },
     )

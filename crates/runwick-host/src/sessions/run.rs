@@ -64,7 +64,14 @@ pub fn start(host: &Arc<Host>, rt: &Arc<Rt>, launch: Launch<'_>, overlay: &EnvOv
     let path = vars.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.as_str()).unwrap_or("");
     let guidance = host.sessions.guidance(host, s);
     let chat = launch.chat;
-    let (program, args) = command(s, &launch, &login.shell(), path, guidance.as_deref(), &vars)?;
+    let (program, mut args) = command(s, &launch, &login.shell(), path, guidance.as_deref(), &vars)?;
+    if chat && s.tool == Tool::Claude && crate::assistant::is_assistant(&host.store, s) {
+        let rules = crate::assistant::kept_rules(&cwd);
+        if !rules.is_empty() {
+            args.push("--allowedTools".into());
+            args.extend(rules.into_iter().map(Into::into));
+        }
+    }
     let mut spec = pty::Spec { program, args, env: vars, cwd: cwd.clone(), piped: chat };
 
     let mut st = rt.lock();
@@ -263,13 +270,6 @@ fn command(
                 && let Some(g) = guidance
             {
                 args.extend(["--append-system-prompt".into(), g.into()]);
-            }
-            if chat && s.tool == Tool::Claude {
-                let rules = crate::assistant::kept_rules(Path::new(&s.cwd));
-                if !rules.is_empty() {
-                    args.push("--allowedTools".into());
-                    args.extend(rules.into_iter().map(Into::into));
-                }
             }
             if !chat
                 && !launch.resume

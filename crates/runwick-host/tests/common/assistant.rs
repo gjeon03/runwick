@@ -49,6 +49,7 @@ pub async fn window_start(t: &T, workspace_id: uuid::Uuid) -> SessionInfo {
         role: None,
         cols: 100,
         rows: 30,
+        chat: false,
     };
     t.call::<SessionsStart>(p).await.unwrap()
 }

@@ -365,6 +365,10 @@ pub struct StartSession {
     pub role: Option<String>,
     pub cols: u16,
     pub rows: u16,
+    /// Run an agent CLI as a chat instead of in a terminal. A worker (`parent_id`) and a shell
+    /// always get their terminal.
+    #[serde(default)]
+    pub chat: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
