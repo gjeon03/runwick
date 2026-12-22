@@ -245,6 +245,13 @@ pub fn in_pane(app: &App, host: HostKey, session: SessionId) -> bool {
         && view.is_some_and(|v| v.mode == Mode::Chat || !v.running)
 }
 
+impl Chat {
+    /// It is drawn in the frame `now`, or was in the one before.
+    fn on_screen(&self, now: u64) -> bool {
+        self.drawn.is_some_and(|n| n + 1 >= now)
+    }
+}
+
 /// Give the box of a chat the keyboard when it is next drawn.
 pub fn focus(app: &mut App, session: SessionId) {
     if let Some(chat) = app.feat.assistant.chat.chats.get_mut(&session) {

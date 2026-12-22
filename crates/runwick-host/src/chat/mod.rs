@@ -530,6 +530,10 @@ async fn set_mode(host: &Arc<Host>, p: SetMode) -> Result<ChatView, RpcError> {
             _ => {}
         }
     }
+    if running.is_some() && !same && !chats && host.sessions.typed_line(session.id) {
+        let text = "터미널에 보내지 않은 글이 있어요. 보내거나 Ctrl-U로 지운 뒤에 바꿔 주세요";
+        return Err(RpcError::new(codes::BUSY, text));
+    }
     host.store.with(|c| save(c, session.id, p.mode)).map_err(db_err)?;
     match (p.mode, running) {
         _ if same => {}

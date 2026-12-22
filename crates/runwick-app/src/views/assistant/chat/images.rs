@@ -182,9 +182,8 @@ pub fn paste(app: &mut App, session: SessionId, pasted: Vec<Arc<ColorImage>>) {
 /// screen: where they were dropped is not known. False when there is no chat to take them.
 pub fn drop_files(app: &mut App, ctx: &Context, files: Vec<PathBuf>) -> bool {
     let now = ctx.cumulative_frame_nr();
-    let shown = |drawn: Option<u64>| drawn.is_some_and(|n| n + 1 >= now);
     let chats = &app.feat.assistant.chat.chats;
-    let mut on_screen = chats.iter().filter(|(_, chat)| shown(chat.drawn));
+    let mut on_screen = chats.iter().filter(|(_, chat)| chat.on_screen(now));
     let session = match on_screen.clone().find(|(_, chat)| chat.focused) {
         Some((id, _)) => *id,
         None => match (on_screen.next(), on_screen.next()) {

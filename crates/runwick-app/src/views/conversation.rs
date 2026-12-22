@@ -8,7 +8,7 @@ mod transcript;
 
 use crate::App;
 use crate::client::HostKey;
-use crate::state::WsKey;
+use crate::state::{TabKind, WsKey};
 use crate::theme::{self, c, font};
 use crate::views::assistant::chat::{self, Face, Place};
 use egui::{Align, Layout, Rect, RichText, Ui, UiBuilder, pos2};
@@ -127,6 +127,7 @@ fn draw(
         });
     });
     if clicked_view {
+        select_pane(app, ui, key);
         if chat::in_pane(app, host, session) {
             chat::focus(app, session);
         } else {
@@ -259,6 +260,7 @@ fn run_bar(
                     let other = if mode == Mode::Chat { Mode::Terminal } else { Mode::Chat };
                     chat::set_mode(app, id, other, grid);
                 }
+                select_pane(app, ui, (HostKey::Local, id));
                 crate::terminal::focus(app, HostKey::Local, id);
             }
         }
@@ -267,6 +269,21 @@ fn run_bar(
             ui.add(egui::Label::new(RichText::new(text).font(font(12.5)).color(color)).truncate());
         });
     });
+}
+
+/// Go to the pane of a session in which something was pressed. A field elsewhere would give the
+/// keyboard up only when it is drawn, which may be later in this frame.
+fn select_pane(app: &mut App, ui: &Ui, (host, session): (HostKey, SessionId)) {
+    ui.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
+    let Some(ws) = app.ui.selected_ws else { return };
+    let set = app.ui.tabset_mut(&ws);
+    let shown = set
+        .panes()
+        .into_iter()
+        .find(|(_, tab)| set.tabs.iter().any(|t| t.id == *tab && t.kind == TabKind::Terminal { host, session }));
+    if let Some((_, tab)) = shown {
+        set.select_tab(tab);
+    }
 }
 
 #[cfg(test)]

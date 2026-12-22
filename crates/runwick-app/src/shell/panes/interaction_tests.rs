@@ -624,3 +624,54 @@ fn the_box_of_a_chat_gets_the_keyboard_of_its_pane() {
         assert!(draft(&app, id).ends_with(word), "after its tab was chosen");
     }
 }
+
+/// A switch takes a while; what the person types meanwhile stays where they went to type it.
+#[test]
+fn a_chat_that_gets_ready_leaves_the_keyboard_where_the_person_went() {
+    use crate::views::assistant::chat::{self, tests::draft, tests::open};
+    use runwick_core::api::chat::{Mode, Turn};
+    use runwick_core::api::sessions::Tool;
+    let ctx = egui::Context::default();
+    let mut app = App::offline(&ctx);
+    app.ui.conversation_default = true;
+    let ws = workspace(&mut app);
+    let ids = [0, 1].map(|_| crate::views::conversation::tests::run(&mut app, Tool::Claude, None, false, false));
+    for (tab, session) in app.ui.tabset_mut(&ws).tabs.iter_mut().zip(ids) {
+        tab.kind = TabKind::Terminal { host: ws.host, session };
+    }
+    ids.iter().for_each(|id| open(&mut app, *id, Mode::Chat, true, Turn::Idle, vec![]));
+    let size = Vec2::new(1400.0, 800.0);
+    frame(&ctx, &mut app, ws, size, vec![]);
+    let (body, min) = dimensions(&app);
+    let first = app.ui.tabset(&ws).unwrap().focused_pane.unwrap();
+    let second = app.ui.tabset_mut(&ws).split_tab(2, first, Direction::Right, body, min).unwrap();
+    app.ui.tabset_mut(&ws).focused_pane = Some(second);
+    let settle = |app: &mut App| (0..4).for_each(|_| _ = frame(&ctx, app, ws, size, vec![]));
+    app.shell.center.focus_content = true;
+    ctx.memory_mut(|m| m.request_focus(egui::Id::unique("center-pane-focus")));
+    settle(&mut app);
+    frame(&ctx, &mut app, ws, size, vec![Event::Text("a".into())]);
+    // The other one is ready now.
+    chat::focus(&mut app, ids[0]);
+    settle(&mut app);
+    frame(&ctx, &mut app, ws, size, vec![Event::Text("b".into())]);
+    assert_eq!((draft(&app, ids[0]), draft(&app, ids[1])), ("", "ab"));
+    // A press on its view goes to its pane, and so does the keyboard.
+    let shown = frame(&ctx, &mut app, ws, size, vec![]);
+    let views = labels(&shown, "대화");
+    let left = views.iter().min_by(|a, b| a.left().total_cmp(&b.left())).unwrap().center();
+    frame(&ctx, &mut app, ws, size, vec![Event::PointerMoved(left), pointer_button(left, true)]);
+    frame(&ctx, &mut app, ws, size, vec![pointer_button(left, false)]);
+    settle(&mut app);
+    assert_eq!(app.ui.tabset(&ws).unwrap().focused_pane, Some(first));
+    frame(&ctx, &mut app, ws, size, vec![Event::Text("c".into())]);
+    assert_eq!((draft(&app, ids[0]), draft(&app, ids[1])), ("c", "ab"));
+    // Another field, as that of a note beside it, keeps it too.
+    crate::views::assistant::chat::tests::left_behind(&mut app, uuid::Uuid::from_u128(77));
+    let note = egui::Id::unique("a note");
+    egui::text_edit::TextEditState::default().store(&ctx, note);
+    ctx.memory_mut(|m| m.request_focus(note));
+    chat::focus(&mut app, ids[0]);
+    frame(&ctx, &mut app, ws, size, vec![Event::Text("d".into())]);
+    assert_eq!(draft(&app, ids[0]), "c");
+}

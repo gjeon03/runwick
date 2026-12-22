@@ -273,13 +273,43 @@ async fn a_conversation_from_before_there_was_a_chat_goes_on_in_it() {
     until(&t, id, "an answer", |v| answers(v) == ["echo: hi"]).await;
 }
 
+/// The line lives only in the CLI that would be stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_line_not_sent_in_the_terminal_is_not_thrown_away() {
+    let t = T::new();
+    let (ws, _dir) = t.repo();
+    let id = project(&t, ws, Tool::Claude, None, false).await;
+    let l = t.call::<SessionsAttachObserved>(Attach { id, cols: 80, rows: 24, interactive: true }).await.unwrap();
+    let run = l.run.unwrap();
+    let write = |b: &[u8]| runwick_host::sessions::on_run_input(&t.host, &t.ctx.client, id, run, b.to_vec());
+    write(b"a long question");
+    for _ in 0..100 {
+        if !live(&t, id).await.busy {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let refused = set(&t, id, Mode::Chat).await.unwrap_err();
+    assert_eq!(refused.code, codes::BUSY);
+    assert!(refused.message.contains("보내지 않은 글"), "{}", refused.message);
+    assert_eq!(live(&t, id).await.run, Some(run), "it goes on");
+    write(b"\x15");
+    for _ in 0..100 {
+        if !live(&t, id).await.busy {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(set(&t, id, Mode::Chat).await.unwrap().mode, Mode::Chat);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn terminal_input_never_reaches_a_chat() {
     let t = T::new();
     let id = begin(&t, Tool::Claude).await;
     until(&t, id, "the start", |v| v.running).await;
     assert!(!t.host.sessions.type_into(id, b"\x1b"));
-    let l = t.call::<SessionsAttach>(Attach { id, cols: 80, rows: 24, interactive: true }).await.unwrap();
+    let l = t.call::<SessionsAttachObserved>(Attach { id, cols: 80, rows: 24, interactive: true }).await.unwrap();
     runwick_host::sessions::on_run_input(&t.host, &t.ctx.client, id, l.run.unwrap(), b"raw\r".to_vec());
     // What Runwick hands over arrives as a message of its own.
     let pasted = t.host.sessions.paste_whole(id, "line 1\nline 2").unwrap();

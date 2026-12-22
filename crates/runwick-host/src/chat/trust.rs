@@ -42,9 +42,13 @@ fn owner(root: &Path) -> Option<PathBuf> {
     if known.parent()? != main.join(".git/worktrees") {
         return None;
     }
+    // A link would be the file of the real worktree, which the repository knows.
+    let own = root.join(".git");
+    if !std::fs::symlink_metadata(&own).ok()?.is_file() {
+        return None;
+    }
     let back = std::fs::read_to_string(known.join("gitdir")).ok()?;
-    let back = known.join(back.trim()).canonicalize().ok()?;
-    (back == root.join(".git").canonicalize().ok()?).then_some(main)
+    (known.join(back.trim()).canonicalize().ok()? == own.canonicalize().ok()?).then_some(main)
 }
 
 #[cfg(test)]
@@ -93,7 +97,9 @@ mod tests {
         fs::write(own.join("gitdir"), own.display().to_string()).unwrap();
         fs::create_dir_all(base.join("fake/link")).unwrap();
         std::os::unix::fs::symlink(&repo, base.join("fake/link/.git")).unwrap();
-        for dir in ["fake/direct", "fake/worktree", "fake/own", "fake/link"] {
+        fs::create_dir_all(base.join("fake/file")).unwrap();
+        std::os::unix::fs::symlink(base.join("tree/.git"), base.join("fake/file/.git")).unwrap();
+        for dir in ["fake/direct", "fake/worktree", "fake/own", "fake/link", "fake/file"] {
             assert!(!ok(dir), "{dir}");
         }
         fs::write(&config, "{").unwrap();

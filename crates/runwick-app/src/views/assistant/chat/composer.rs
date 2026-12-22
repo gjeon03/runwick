@@ -66,6 +66,23 @@ fn give_back_enter(events: &mut [Event], committed: &mut bool) {
 /// text in it; not after a press elsewhere, or Escape.
 fn keep_keyboard(app: &mut App, ui: &egui::Ui, id: egui::Id, area: Rect, chat: &mut Chat) {
     let over = app.ui.modal.is_some() || app.ui.palette_open;
+    // It may have taken a while until the box could be drawn. The person who went on in another
+    // pane or field meanwhile keeps the keyboard there.
+    if chat.wants_focus && !over && chat.place == Place::Session {
+        let here = app.ui.focused_session().is_some_and(|(_, s)| chat.view.as_ref().is_some_and(|v| v.session_id == s));
+        let frame = ui.ctx().cumulative_frame_nr();
+        // The box of another pane only has not heard yet that the person left it.
+        let pane = app
+            .feat
+            .assistant
+            .chat
+            .chats
+            .values()
+            .any(|c| c.focused && c.place == Place::Session && c.on_screen(frame));
+        let field = ui.memory(|m| m.focused()).filter(|f| *f != id && !pane);
+        let elsewhere = field.is_some_and(|f| TextEditState::load(ui.ctx(), f).is_some());
+        chat.wants_focus = here && !elsewhere;
+    }
     if chat.wants_focus && !over {
         (chat.typing, chat.wants_focus) = (true, false);
         ui.memory_mut(|m| m.request_focus(id));

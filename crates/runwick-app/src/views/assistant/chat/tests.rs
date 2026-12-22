@@ -25,6 +25,13 @@ pub(crate) fn open(app: &mut App, session_id: SessionId, mode: Mode, running: bo
     app.feat.assistant.chat.chats.insert(session_id, Chat { view: Some(view), ..Chat::default() });
 }
 
+/// A chat that had the keyboard when its tab was left.
+pub(crate) fn left_behind(app: &mut App, session: SessionId) {
+    open(app, session, Mode::Chat, true, Turn::Idle, vec![]);
+    let chat = app.feat.assistant.chat.chats.get_mut(&session).unwrap();
+    (chat.place, chat.focused, chat.drawn) = (Place::Session, true, Some(0));
+}
+
 pub(crate) fn draft(app: &App, session: SessionId) -> &str {
     &app.feat.assistant.chat.chats[&session].draft
 }

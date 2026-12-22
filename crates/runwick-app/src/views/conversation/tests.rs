@@ -410,7 +410,10 @@ fn the_keyboard_goes_to_the_chat_that_was_asked_for() {
     let output = both(&mut app, vec![]);
     assert!(label(&output, "Claude Code에게 메시지 보내기").is_some());
     assert!(label(&output, "하던 작업을 찾아줘").is_none(), "that is for the assistant");
+    let ws = WsKey { host: HOST, id: uuid::Uuid::nil() };
+    app.ui.selected_ws = Some(ws);
     for (n, word) in [(1, "둘"), (0, "하나")] {
+        app.ui.open_tab(ws, TabKind::Terminal { host: HOST, session: ids[n] });
         crate::terminal::focus(&mut app, HOST, ids[n]);
         both(&mut app, vec![]);
         both(&mut app, vec![Event::Text(word.into())]);
