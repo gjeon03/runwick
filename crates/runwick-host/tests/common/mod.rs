@@ -166,6 +166,7 @@ done
 
 pub struct Env {
     pub bin: PathBuf,
+    pub claude: PathBuf,
 }
 
 pub fn env() -> &'static Env {
@@ -178,6 +179,8 @@ pub fn env() -> &'static Env {
         let dir = scratch::process_dir(&root, "p");
         let home = dir.join("home");
         std::fs::create_dir_all(&home).unwrap();
+        let claude = dir.join("claude");
+        std::fs::create_dir_all(&claude).unwrap();
         let bin = dir.join("fakebin");
         std::fs::create_dir_all(&bin).unwrap();
         for (name, body) in
@@ -188,14 +191,32 @@ pub fn env() -> &'static Env {
             std::fs::write(&p, with_next_input(body)).unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // The login shell of the person, whose Claude Code keeps its files in a folder of the test.
+        let shell = dir.join("sh");
+        let body = format!("#!/bin/sh\nexport CLAUDE_CONFIG_DIR='{}'\nexec /bin/sh \"$@\"\n", claude.display());
+        std::fs::write(&shell, body).unwrap();
+        std::fs::set_permissions(&shell, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         // Set before any host thread starts; every test goes through here first.
         unsafe {
             std::env::set_var("RUNWICK_HOME", &home);
             std::env::set_var("RUNWICK_SOCKET", dir.join("h.sock"));
-            std::env::set_var("SHELL", "/bin/sh");
+            std::env::set_var("SHELL", &shell);
         }
-        Env { bin }
+        Env { bin, claude }
     })
+}
+
+/// What Claude Code saves when the person trusts a folder.
+pub fn trust(dir: &std::path::Path) {
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let file = env().claude.join(".claude.json");
+    let saved = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let mut config: serde_json::Value = saved.unwrap_or_else(|| serde_json::json!({ "projects": {} }));
+    config["projects"][dir.to_string_lossy().as_ref()] = serde_json::json!({ "hasTrustDialogAccepted": true });
+    let next = file.with_extension("next");
+    std::fs::write(&next, config.to_string()).unwrap();
+    std::fs::rename(next, file).unwrap();
 }
 
 pub fn fast() -> Timing {
@@ -324,8 +345,16 @@ impl T {
         self.host.sessions.live(&self.host, session).and_then(|l| l.pid).expect("a running session")
     }
 
-    /// A project on a fresh git repository with one commit; returns (workspace, folder).
+    /// A project on a fresh git repository with one commit; returns (workspace, folder). Claude
+    /// Code was told to trust it.
     pub fn repo(&self) -> (uuid::Uuid, PathBuf) {
+        let (ws, dir) = self.new_repo();
+        trust(&dir);
+        (ws, dir)
+    }
+
+    /// As [`T::repo`], but nobody has said yet that it can be trusted.
+    pub fn new_repo(&self) -> (uuid::Uuid, PathBuf) {
         let d = scratch::dir();
         git(&d, &["init", "-q", "-b", "main"]);
         git(&d, &["config", "user.email", "t@example.com"]);

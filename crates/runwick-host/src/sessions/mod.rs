@@ -697,7 +697,11 @@ pub(crate) async fn start_session_from(
         interrupted: false,
         origin_device: None,
     };
-    origin.chat = origin.chat || p.chat && crate::chat::can(&host.store, &session);
+    if p.chat && !origin.chat && crate::chat::can(&host.store, &session) {
+        let (h, s) = (host.clone(), session.clone());
+        let asks = tokio::task::spawn_blocking(move || crate::chat::trust::asks_first(&h.store, &s)).await;
+        origin.chat = !asks.unwrap_or(true);
+    }
     // Before the launch, which already asks whether this is the assistant.
     let change = host.sessions.begin_change(session.id)?;
     record::insert(&host.store, &session, &origin)?;

@@ -7,6 +7,7 @@ mod claude;
 mod codex;
 mod steps;
 mod timeline;
+pub(crate) mod trust;
 
 use crate::host::{Ctx, Host};
 use crate::router::Router;
@@ -448,6 +449,7 @@ async fn send(host: &Arc<Host>, p: ChatMessage) -> Result<(), RpcError> {
     if !renew && deliver(host, session.id, text, &p.images)? {
         return Ok(());
     }
+    may_chat(host, &session).await?;
     let info = sessions::session_info(host, session.id)?;
     let seen = match info.live.as_ref().and_then(|l| l.run) {
         Some(run) if renew => ExpectedRun::Running(run),
@@ -462,6 +464,13 @@ async fn send(host: &Arc<Host>, p: ChatMessage) -> Result<(), RpcError> {
         true => Ok(()),
         false => Err(RpcError::internal(format!("{}가 시작하자마자 끝났어요", session.tool.label()))),
     }
+}
+
+/// See [`trust`].
+async fn may_chat(host: &Arc<Host>, s: &Session) -> Result<(), RpcError> {
+    let (h, session) = (host.clone(), s.clone());
+    let asks = tokio::task::spawn_blocking(move || trust::asks_first(&h.store, &session)).await.unwrap_or(true);
+    if asks { Err(RpcError::new(codes::DENIED, trust::ASK_FIRST)) } else { Ok(()) }
 }
 
 /// Run a conversation again, with what was said in it if any of it was saved.
@@ -498,6 +507,9 @@ async fn set_mode(host: &Arc<Host>, p: SetMode) -> Result<ChatView, RpcError> {
     let session = own(host, p.session_id)?;
     if session.archived {
         return Err(RpcError::new(codes::BUSY, "보관한 대화예요"));
+    }
+    if p.mode == Mode::Chat {
+        may_chat(host, &session).await?;
     }
     let info = sessions::session_info(host, session.id)?;
     let running = info.live.as_ref().and_then(|l| l.run);

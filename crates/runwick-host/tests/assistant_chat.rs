@@ -432,6 +432,30 @@ async fn a_project_session_moves_between_chat_and_terminal() {
     assert_eq!((v.mode, v.running), (Mode::Terminal, false));
 }
 
+/// As a chat Claude Code never asks whether a folder can be trusted, and runs its hooks and servers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_is_trusted_in_the_terminal_before_a_chat_runs_in_it() {
+    let t = T::new();
+    let (ws, dir) = t.new_repo();
+    let id = project(&t, ws, Tool::Claude, None, true).await;
+    let v = view(&t, id).await;
+    assert_eq!((v.mode, v.running), (Mode::Terminal, true), "the terminal asks");
+    let refused = |e: RpcError| assert!(e.code == codes::DENIED && e.message.contains("믿"), "{e:?}");
+    refused(set(&t, id, Mode::Chat).await.unwrap_err());
+    assert!(view(&t, id).await.running, "and is not cut off");
+    t.call::<SessionsStop>(Stop { id, force: true }).await.unwrap();
+    refused(say(&t, id, "hi").await.unwrap_err());
+    assert!(!view(&t, id).await.running);
+
+    let codex = project(&t, ws, Tool::Codex, None, true).await;
+    assert_eq!(view(&t, codex).await.mode, Mode::Chat, "Codex leaves out what such a folder brings");
+
+    trust(&dir);
+    assert_eq!(set(&t, id, Mode::Chat).await.unwrap().mode, Mode::Chat);
+    say(&t, id, "hi").await.unwrap();
+    until(&t, id, "an answer", |v| idle(v) && answers(v) == ["echo: hi"]).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn only_the_assistant_gets_ctl_rules() {
     let t = T::new();

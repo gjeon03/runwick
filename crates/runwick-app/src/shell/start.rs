@@ -137,6 +137,7 @@ fn tool_card(
     let enabled = line.startable && !any_busy;
     let resp =
         ui.interact(r, ui.scope_id().with(("tool-card", tool)), if enabled { Sense::click() } else { Sense::hover() });
+    crate::terminal::verify::target(&format!("start:{}", tool.label()), r);
     let label = format!("{name} 시작 — {}", line.text);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
     let bg = if enabled && resp.hovered() { c::CONTROL } else { c::ROW };

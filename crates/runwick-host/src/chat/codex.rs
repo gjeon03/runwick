@@ -162,16 +162,19 @@ impl Codex {
                     json!({"method": "initialized"}),
                     json!({"id": ACCOUNT, "method": "account/read", "params": {}}),
                 ];
-                let mut params = json!({"cwd": self.cwd});
+                let mut params = json!({});
                 if let Some(text) = &self.guidance {
                     params["developerInstructions"] = text.as_str().into();
                 }
                 let method = match &self.resume {
                     Some(thread) => {
+                        params["cwd"] = self.cwd.as_str().into();
                         params["threadId"] = thread.as_str().into();
                         params["excludeTurns"] = true.into();
                         "thread/resume"
                     }
+                    // Not told the folder, which is where it runs: when it is told one in which it
+                    // may write, it saves that the person trusts the project (0.179.0).
                     None => "thread/start",
                 };
                 out.send.push(json!({"id": THREAD, "method": method, "params": params}));
@@ -493,7 +496,7 @@ mod tests {
         let out = c.line(&mut t, &json!({"id": "start", "result": {"userAgent": "x"}}));
         let methods: Vec<&str> = out.send.iter().map(|m| m["method"].as_str().unwrap()).collect();
         assert_eq!((out.ready, methods), (true, vec!["initialized", "account/read", "thread/start"]));
-        assert_eq!(out.send[2]["params"], json!({"cwd": "/w", "developerInstructions": "guide"}));
+        assert_eq!(out.send[2]["params"], json!({"developerInstructions": "guide"}));
         let out = c.line(&mut t, &json!({"id": "thread", "result": {"thread": {"id": ID}}}));
         assert_eq!(out.thread, None, "nothing is saved yet");
         assert_eq!(out.send[0]["params"]["input"][0]["text"], "안녕");

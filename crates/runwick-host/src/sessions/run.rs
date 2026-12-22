@@ -64,6 +64,9 @@ pub fn start(host: &Arc<Host>, rt: &Arc<Rt>, launch: Launch<'_>, overlay: &EnvOv
     let path = vars.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.as_str()).unwrap_or("");
     let guidance = host.sessions.guidance(host, s);
     let chat = launch.chat;
+    if chat && crate::chat::trust::asks_first(&host.store, s) {
+        return Err((StartErrorKind::SpawnFailed, crate::chat::trust::ASK_FIRST.into()));
+    }
     let (program, mut args) = command(s, &launch, &login.shell(), path, guidance.as_deref(), &vars)?;
     if chat && s.tool == Tool::Claude && crate::assistant::is_assistant(&host.store, s) {
         let rules = crate::assistant::kept_rules(&cwd);

@@ -12,6 +12,8 @@
 //!   menu item with that label). `rclick:` uses the secondary button; `shift-`/`ctrl-`/`cmd-`
 //!   prefixes hold modifiers through the release (`shift-rclick:terminal`, `ctrl-click:terminal`)
 //! - `text:<s>` — typed text; `paste:<s>` — Cmd+V with `<s>` on the clipboard; `copy` — Cmd+C
+//! - `paste-image:<path>` — Cmd+V with the picture of a PNG file on the clipboard; `drop:<path>` —
+//!   a file or folder dropped on the window (several with `+` in one drop)
 //! - `ime-preedit:<s>` (empty clears the composition), `ime-commit:<s>`
 //! - `key:<name>` with optional `cmd-`, `ctrl-`, `alt-`, `shift-` prefixes (egui key names)
 //! - `scroll:<points>` — mouse wheel over the middle of the window (positive scrolls down)
@@ -106,11 +108,26 @@ enum Input {
     Click(ClickTarget, PointerButton, Modifiers),
     Text(String),
     Paste(String),
+    PasteImage(PathBuf),
+    Drop(PathBuf),
     Copy,
     Preedit(String),
     Commit(String),
     Key(Key, Modifiers),
     Scroll(f32),
+}
+
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -253,6 +270,16 @@ impl Script {
             }
             Input::Text(t) => raw.events.push(Event::Text(t)),
             Input::Paste(t) => raw.events.push(Event::Paste(t)),
+            Input::PasteImage(path) => match image::open(&path) {
+                Ok(image) => {
+                    let image = image.into_rgba8();
+                    let size = [image.width() as usize, image.height() as usize];
+                    let pixels = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+                    raw.events.push(Event::PasteImage(std::sync::Arc::new(pixels)));
+                }
+                Err(e) => eprintln!("verify: {}: {e}", path.display()),
+            },
+            Input::Drop(path) => raw.dropped_files.push(std::sync::Arc::new(Dropped(path))),
             Input::Copy => raw.events.push(Event::Copy),
             Input::Preedit(text) => raw.events.push(Event::Ime(ImeEvent::Preedit { text, active_range_chars: None })),
             Input::Commit(t) => raw.events.push(Event::Ime(ImeEvent::Commit(t))),
@@ -331,6 +358,8 @@ fn parse_input(s: &str) -> Result<Input, String> {
         "click" | "rclick" => click(cmd, arg, Modifiers::NONE)?,
         "text" => Input::Text(arg.to_string()),
         "paste" => Input::Paste(arg.to_string()),
+        "paste-image" => Input::PasteImage(arg.into()),
+        "drop" => Input::Drop(arg.into()),
         "copy" => Input::Copy,
         "scroll" => Input::Scroll(arg.parse().map_err(|_| format!("bad scroll: {arg}"))?),
         "ime-preedit" => Input::Preedit(arg.to_string()),
@@ -423,6 +452,9 @@ mod tests {
         assert!(matches!(&steps[4], Step::Frame(v) if matches!(v[0], Input::Key(Key::A, m) if m.command)));
         assert_eq!(steps[5], Step::Shot("x".into()));
         assert!(parse("key:hyper-A").is_err());
+        let drop = |p: &str| Input::Drop(p.into());
+        assert_eq!(parse("drop:/a b+drop:/c").unwrap()[0], Step::Frame(vec![drop("/a b"), drop("/c")]));
+        assert_eq!(parse("paste-image:/a.png").unwrap()[0], Step::Frame(vec![Input::PasteImage("/a.png".into())]));
         let steps = parse("text:a\\;b\\+c '\\e';shot:y").unwrap();
         assert_eq!(steps[0], Step::Frame(vec![Input::Text("a;b+c '\\e'".into())]));
     }
