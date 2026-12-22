@@ -14,6 +14,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+#[path = "common/scratch.rs"]
+mod scratch;
+
 /// A Claude Code stand-in: `mcp list` answers like the real CLI (linear needs authentication
 /// until an `authed` file exists in the folder); a run records its arguments and stays alive.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
@@ -102,7 +105,7 @@ impl T {
     }
 
     async fn shell(&self) -> SessionId {
-        let d = tempfile::tempdir().unwrap().keep();
+        let d = scratch::dir();
         self.start(Tool::Shell, &d).await
     }
 
@@ -307,7 +310,7 @@ async fn claude_refresh_resumes_the_same_conversation_and_reports_mcp_auth() {
     let claude_json = home().join(".claude.json");
     std::fs::write(&claude_json, r#"{"mcpServers":{"github":{"type":"http","url":"https://gh.example/mcp"}}}"#)
         .unwrap();
-    let folder = tempfile::tempdir().unwrap().keep();
+    let folder = scratch::dir();
     let id = t.start(Tool::Claude, &folder).await;
     t.screen_until(id, "fake claude ready").await;
     let conv = t.call::<SessionsGet>(ById { id }).await.unwrap().session.provider_conv_id.unwrap();

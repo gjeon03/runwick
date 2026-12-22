@@ -145,7 +145,7 @@ pub fn nobody_answers(t: &T) {
 }
 
 pub fn folder() -> std::path::PathBuf {
-    std::fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap()
+    std::fs::canonicalize(super::scratch::dir()).unwrap()
 }
 
 /// Runs started from now on find their CLIs in `path`.

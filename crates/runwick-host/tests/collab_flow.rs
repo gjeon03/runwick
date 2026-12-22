@@ -580,7 +580,7 @@ async fn direct_conversation_holds_automatic_instructions() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_new_host_holds_queued_work_and_fails_runs_it_lost() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = common::scratch::dir();
     let db = dir.join("runwick.db");
     let t1 = T::with_store(Store::open(&db).unwrap());
     let (ws, repo) = t1.repo();

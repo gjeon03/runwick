@@ -1,10 +1,11 @@
 //! Harness shared by the host's end-to-end tests: fake agent CLIs (shell scripts on the run's
 //! PATH), a temporary `RUNWICK_HOME` set once per test binary, and an in-process host driven
-//! through the router like a client.
+//! through the router like a client. Every folder a test makes is removed when the binary exits.
 
 #![allow(dead_code)]
 
 pub mod assistant;
+pub mod scratch;
 
 use runwick_core::api::collab::{CollabGet, CollabIdentify, Identify, Request, RequestId};
 use runwick_core::api::host::HostInfo;
@@ -52,8 +53,8 @@ pub fn with_next_input(script: &str) -> String {
 /// `ANSWER: …`. An input starting with `approve` first shows a Claude-style permission prompt
 /// (cleared once answered, like the real dialog).
 const FAKE_AGENT: &str = r#"#!/bin/sh
-stty -echo 2>/dev/null
 case " $* " in *" stream-json "*) exec "$0-chat" "$@";; esac
+stty -echo 2>/dev/null
 printf '\033[?2004h'
 NEXT_INPUT
 n=0
@@ -172,9 +173,9 @@ pub fn env() -> &'static Env {
     ENV.get_or_init(|| {
         let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(env!("CARGO_CRATE_NAME"));
         // Each run gets its own folder below; never clear the shared root (another test run of
-        // this binary may be using it at the same time).
+        // this binary may be using it at the same time). Kept short: the socket path has a limit.
         std::fs::create_dir_all(&root).unwrap();
-        let dir = tempfile::Builder::new().prefix("rw").tempdir_in(&root).unwrap().keep();
+        let dir = scratch::process_dir(&root, "p");
         let home = dir.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let bin = dir.join("fakebin");
@@ -325,7 +326,7 @@ impl T {
 
     /// A project on a fresh git repository with one commit; returns (workspace, folder).
     pub fn repo(&self) -> (uuid::Uuid, PathBuf) {
-        let d = tempfile::tempdir().unwrap().keep();
+        let d = scratch::dir();
         git(&d, &["init", "-q", "-b", "main"]);
         git(&d, &["config", "user.email", "t@example.com"]);
         git(&d, &["config", "user.name", "t"]);
