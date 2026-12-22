@@ -142,7 +142,8 @@ pub fn start(host: &Arc<Host>, rt: &Arc<Rt>, launch: Launch<'_>, overlay: &EnvOv
     st.scanner = Default::default();
     st.has_input = initial_input(&launch);
     let old = st.chat.take();
-    let reread = old.is_some() != chat;
+    // Windows ask how a session runs also when it never was a chat.
+    let reread = old.is_some() != chat || !chat && s.tool.is_agent();
     if chat {
         let mut next = crate::chat::Chat::begin(old, s, launch.resume, guidance);
         let mut first = next.greeting();

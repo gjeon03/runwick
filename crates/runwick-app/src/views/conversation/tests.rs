@@ -273,3 +273,194 @@ fn the_whole_of_a_cut_answer_keeps_its_formatting() {
     assert!((at(&whole, "가").center().y - at(&whole, "나").center().y).abs() < 4.0, "{whole:?}");
     assert!(!whole.iter().any(|(t, _)| t.contains('|')), "{whole:?}");
 }
+
+#[test]
+fn a_view_shows_how_the_session_runs() {
+    use PaneFace::*;
+    let (chat, terminal) = (Some(Mode::Chat), Some(Mode::Terminal));
+    for running in [true, false] {
+        assert_eq!(pane_face(true, running, chat), Chat);
+        assert_eq!(pane_face(true, running, None), DialogueOverTerminal);
+        assert_eq!(pane_face(false, running, terminal), Terminal);
+        assert_eq!(pane_face(false, running, None), Terminal);
+    }
+    assert_eq!(pane_face(true, false, terminal), Chat, "it starts with the next message");
+    assert_eq!(pane_face(true, true, terminal), DialogueOverTerminal);
+    assert_eq!(pane_face(false, true, chat), TerminalOverChat);
+    assert_eq!(pane_face(false, false, chat), Terminal);
+}
+
+/// A running session, which waits for an answer (`asks`) or gives one (`busy`).
+fn run(app: &mut App, tool: Tool, parent: Option<Uuid>, asks: bool, busy: bool) -> Uuid {
+    let id = Uuid::new_v4();
+    let host = HostKey::Local;
+    seed(app, host, id, tool, "saved");
+    let mut info = (*app.hub.query::<SessionsGet>(host, &ById { id }).data.unwrap()).clone();
+    info.session.parent_id = parent;
+    let attention = asks.then(|| serde_json::json!({"kind": "approval", "text": "?", "since": "2026-01-01T00:00:00Z"}));
+    info.live = serde_json::from_value(serde_json::json!({
+        "id": id, "phase": "running", "busy": busy, "attention": attention, "last_output_at": null, "cols": 80,
+        "rows": 24, "pid": 1, "input_owner": null, "unread": false
+    }))
+    .unwrap();
+    app.hub.seed::<SessionsGet>(host, &ById { id }, info);
+    id
+}
+
+fn changing(app: &App, ids: &[Uuid]) -> Vec<bool> {
+    ids.iter().map(|id| chat::changing(app, *id)).collect()
+}
+
+const HOST: HostKey = HostKey::Local;
+
+#[test]
+fn a_press_on_a_view_changes_the_run_and_the_default_does_not() {
+    use crate::views::assistant::chat::tests::open;
+    use runwick_core::api::chat::Turn;
+    let ctx = egui::Context::default();
+    let mut app = App::offline(&ctx);
+    let ids: Vec<Uuid> = (0..3).map(|_| run(&mut app, Tool::Claude, None, false, false)).collect();
+    ids.iter().for_each(|id| open(&mut app, *id, Mode::Terminal, true, Turn::Idle, vec![]));
+    let output = frame(&ctx, &mut app, HOST, ids[0], vec![]);
+    let output = click(&ctx, &mut app, HOST, ids[0], label(&output, "대화").unwrap());
+    assert_eq!(changing(&app, &ids), [true, false, false]);
+    click(&ctx, &mut app, HOST, ids[0], label(&output, "모든 세션에 적용").unwrap());
+    for id in &ids[1..] {
+        let output = frame(&ctx, &mut app, HOST, *id, vec![]);
+        assert!(label(&output, "saved").is_some() && label(&output, "터미널로 실행 중이에요").is_some());
+        assert!(label(&output, "CLI 입력").is_none());
+    }
+    assert_eq!(changing(&app, &ids), [true, false, false]);
+    let output = frame(&ctx, &mut app, HOST, ids[1], vec![]);
+    click(&ctx, &mut app, HOST, ids[1], label(&output, "채팅으로 바꾸기").unwrap());
+    assert_eq!(changing(&app, &ids), [true, true, false]);
+}
+
+#[test]
+fn the_bar_cuts_off_no_answer_and_no_question() {
+    use crate::views::assistant::chat::tests::open;
+    use runwick_core::api::chat::Turn;
+    for (mode, words, back) in [
+        (Mode::Terminal, ["터미널로 실행 중이에요 · 답이 끝나면 바꿀 수 있어요", "채팅으로 바꾸기"], "터미널 보기"),
+        (Mode::Chat, ["채팅으로 실행 중이에요 · 답이 끝나면 바꿀 수 있어요", "터미널로 바꾸기"], "대화 보기"),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        app.ui.conversation_default = mode == Mode::Terminal;
+        let busy = run(&mut app, Tool::Codex, None, false, true);
+        let asks = run(&mut app, Tool::Codex, None, true, true);
+        [busy, asks].iter().for_each(|id| open(&mut app, *id, mode, true, Turn::Idle, vec![]));
+        let output = frame(&ctx, &mut app, HOST, busy, vec![]);
+        assert!(label(&output, words[0]).is_some());
+        click(&ctx, &mut app, HOST, busy, label(&output, words[1]).unwrap());
+        let output = frame(&ctx, &mut app, HOST, asks, vec![]);
+        click(&ctx, &mut app, HOST, asks, label(&output, back).unwrap());
+        assert_eq!(changing(&app, &[busy, asks]), [false, false]);
+        assert_eq!(app.ui.shows_conversation((HOST, asks)), mode == Mode::Chat);
+    }
+}
+
+#[test]
+fn workers_and_devices_keep_the_strip_of_the_terminal() {
+    let ctx = egui::Context::default();
+    let mut app = App::offline(&ctx);
+    app.ui.conversation_default = true;
+    let worker = run(&mut app, Tool::Claude, Some(Uuid::new_v4()), false, false);
+    assert!(label(&frame(&ctx, &mut app, HOST, worker, vec![]), "CLI 입력").is_some());
+    let device = HostKey::Device(Uuid::new_v4());
+    let id = Uuid::new_v4();
+    seed(&mut app, device, id, Tool::Claude, "saved");
+    assert!(label(&frame(&ctx, &mut app, device, id, vec![]), "세션 상태").is_some());
+}
+
+#[test]
+fn new_sessions_follow_the_usual_view() {
+    let mut app = App::offline(&egui::Context::default());
+    let device = HostKey::Device(Uuid::new_v4());
+    assert!(!chat::for_new(&app, HOST, Tool::Claude));
+    app.ui.conversation_default = true;
+    assert!(chat::for_new(&app, HOST, Tool::Claude) && chat::for_new(&app, HOST, Tool::Codex));
+    assert!(!chat::for_new(&app, HOST, Tool::Shell) && !chat::for_new(&app, device, Tool::Claude));
+}
+
+#[test]
+fn the_keyboard_goes_to_the_chat_that_was_asked_for() {
+    use crate::views::assistant::chat::tests::{draft, open};
+    use runwick_core::api::chat::Turn;
+    let ctx = egui::Context::default();
+    let mut app = App::offline(&ctx);
+    app.ui.conversation_default = true;
+    let ids = [0, 1].map(|_| run(&mut app, Tool::Claude, None, false, false));
+    ids.iter().for_each(|id| open(&mut app, *id, Mode::Chat, true, Turn::Idle, vec![]));
+    let both = |app: &mut App, events: Vec<Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 440.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let (left, right) = ui.max_rect().split_left_right_at_fraction(0.5);
+            for (id, rect) in ids.iter().zip([left, right]) {
+                ui.scope_builder(UiBuilder::new().max_rect(rect).id_salt(id), |ui| show(app, ui, HOST, *id, true));
+            }
+        });
+        output.textures_delta.clear();
+        output
+    };
+    let output = both(&mut app, vec![]);
+    assert!(label(&output, "Claude Code에게 메시지 보내기").is_some());
+    assert!(label(&output, "하던 작업을 찾아줘").is_none(), "that is for the assistant");
+    for (n, word) in [(1, "둘"), (0, "하나")] {
+        crate::terminal::focus(&mut app, HOST, ids[n]);
+        both(&mut app, vec![]);
+        both(&mut app, vec![Event::Text(word.into())]);
+        assert_eq!(draft(&app, ids[n]), word);
+    }
+    assert_eq!(draft(&app, ids[1]), "둘");
+}
+
+/// Two questions on screen: reading and answering one leaves the other as it was.
+#[test]
+fn two_chats_keep_their_questions_apart() {
+    use crate::views::assistant::chat::tests::{open, permission};
+    use runwick_core::api::chat::Turn;
+    let ctx = egui::Context::default();
+    let mut app = App::offline(&ctx);
+    app.ui.conversation_default = true;
+    let ids = [0, 1].map(|_| run(&mut app, Tool::Claude, None, true, true));
+    for (n, id) in ids.iter().enumerate() {
+        open(&mut app, *id, Mode::Chat, true, Turn::Working, vec![permission(n as u128 + 1)]);
+    }
+    let mut time = 0.0;
+    let mut both = |app: &mut App, events: Vec<Event>| {
+        time += 0.2;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 700.0))),
+            time: Some(time),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let (left, right) = ui.max_rect().split_left_right_at_fraction(0.5);
+            for (id, rect) in ids.iter().zip([left, right]) {
+                ui.scope_builder(UiBuilder::new().max_rect(rect).id_salt(id), |ui| show(app, ui, HOST, *id, true));
+            }
+        });
+        output.textures_delta.clear();
+        output
+    };
+    let mut output = both(&mut app, vec![]);
+    for _ in 0..15 {
+        output = both(&mut app, vec![]);
+    }
+    app.hub.pump();
+    let button = texts(&output).into_iter().filter(|(t, _)| t == "허용").map(|(_, r)| r.center()).next().unwrap();
+    for pressed in [true, false] {
+        let modifiers = Default::default();
+        let event = Event::PointerButton { pos: button, button: PointerButton::Primary, pressed, modifiers };
+        both(&mut app, vec![Event::PointerMoved(button), event]);
+    }
+    both(&mut app, vec![]);
+    assert_eq!(app.hub.pump().1.len(), 1, "one answer, although the other chat is drawn after it");
+}

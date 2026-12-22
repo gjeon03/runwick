@@ -79,7 +79,7 @@ impl Codex {
             return Vec::new();
         };
         (self.turn, self.stop) = (None, false);
-        let text = Some(json!({"type": "text", "text": text, "text_elements": []})).filter(|_| !text.is_empty());
+        let text = (!text.is_empty()).then(|| json!({"type": "text", "text": text, "text_elements": []}));
         // In the message itself, so that no file of it stays on the disk.
         let image = |i: &ChatImage| json!({"type": "image", "url": format!("data:{};base64,{}", i.media_type, i.data)});
         let input: Vec<Value> = text.into_iter().chain(images.iter().map(image)).collect();

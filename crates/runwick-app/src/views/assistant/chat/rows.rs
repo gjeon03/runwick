@@ -2,7 +2,7 @@
 //! said stands in a box at the right, an answer as text, and what the AI did in between in one
 //! line that opens. A row out of sight is not laid out again while nothing in it changed.
 
-use super::{Chat, chip, composer, past::Past};
+use super::{Chat, Place, chip, composer, past::Past};
 use crate::App;
 use crate::client::HostKey;
 use crate::icons;
@@ -181,7 +181,7 @@ impl Placed<'_> {
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, conv: &SessionInfo, all: &[Card], chat: &mut Chat) {
     let id = conv.session.id;
-    let Chat { view, past, rows: memory, sending, to_end, draft, .. } = chat;
+    let Chat { view, past, rows: memory, sending, to_end, draft, place, wants_focus, .. } = chat;
     let Some(view) = view.as_ref() else { return };
     past.update(app, id, view.since);
     if memory.epoch != view.epoch {
@@ -198,7 +198,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, conv: &SessionInfo, al
         } else if let Some(failed) = &past.failed {
             note(ui, rect, &format!("이전 대화를 불러오지 못했어요: {failed}"));
         } else {
-            greet(app, ui, rect, draft);
+            *wants_focus |= greet(ui, rect, *place, draft);
         }
         return;
     }
@@ -304,21 +304,25 @@ fn note(ui: &mut egui::Ui, rect: Rect, text: &str) {
     });
 }
 
-/// A conversation in which nothing was said yet.
-fn greet(app: &mut App, ui: &mut egui::Ui, rect: Rect, draft: &mut String) {
+/// A conversation in which nothing was said yet. True when an idea was put into the box.
+fn greet(ui: &mut egui::Ui, rect: Rect, place: Place, draft: &mut String) -> bool {
+    let mut taken = false;
     let at = Rect::from_center_size(rect.center(), vec2(rect.width() - 2.0 * SIDE, 190.0_f32.min(rect.height())));
     ui.scope_builder(UiBuilder::new().max_rect(at).layout(egui::Layout::top_down(Align::Center)), |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         ui.label(icon(icons::BOT, 26.0, c::TEXT_3));
         ui.label(RichText::new("무엇을 도와드릴까요?").font(semibold(18.0)).color(c::TEXT_STRONG));
         ui.add_space(6.0);
-        for idea in IDEAS {
+        // They are about operating Runwick.
+        let ideas = if place == Place::Assistant { &IDEAS[..] } else { &[] };
+        for idea in ideas {
             if chip(ui, idea).clicked() {
-                *draft = idea.into();
-                app.feat.assistant.focus = true;
+                *draft = (*idea).into();
+                taken = true;
             }
         }
     });
+    taken
 }
 
 /// The line above the oldest message. True to read again after a failure.

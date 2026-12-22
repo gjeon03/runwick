@@ -1,6 +1,7 @@
 use crate::App;
 use crate::client::HostKey;
 use crate::state::{TabId, TabKind, WsKey};
+use crate::views::assistant::chat;
 use runwick_core::api::sessions::{Phase, RunIdentity, SessionId};
 use std::time::{Duration, Instant};
 
@@ -70,7 +71,8 @@ pub(super) fn resolve(app: &mut App, text: &str) -> Option<Target> {
         candidates.push(Candidate {
             tab: *tab,
             running: live.as_ref().is_some_and(|l| l.phase == Phase::Running),
-            allowed: live.as_ref().is_some_and(|l| crate::terminal::note_target_allowed(app, *host, l, text)),
+            allowed: chat::runs(app, *host, *session)
+                || live.as_ref().is_some_and(|l| crate::terminal::note_target_allowed(app, *host, l, text)),
         });
     }
     let history = app.feat.notes.last_terminal.get(&ws).map(Vec::as_slice).unwrap_or_default();
@@ -97,7 +99,21 @@ fn focus(app: &mut App, ctx: &egui::Context, target: &Target) {
     ctx.request_repaint();
 }
 
+/// A chat gets the note into its box, and the person sends it.
+fn into_chat(app: &mut App, ctx: &egui::Context, target: &Target, text: &str) -> bool {
+    if !chat::runs(app, target.host, target.session) {
+        return false;
+    }
+    app.ui.set_conversation((target.host, target.session), true);
+    chat::insert(app, target.session, text);
+    focus(app, ctx, target);
+    true
+}
+
 pub(super) fn send(app: &mut App, ctx: &egui::Context, target: Target, text: &str) {
+    if into_chat(app, ctx, &target, text) {
+        return;
+    }
     if crate::terminal::can_paste_note(app, target.host, target.session, target.run, text) {
         if crate::terminal::paste_note(app, target.host, target.session, target.run, text) {
             focus(app, ctx, &target);
@@ -145,5 +161,25 @@ mod tests {
         assert_eq!(pick(Some(1), &[2], &denied), None);
         let ended = [Candidate { running: false, ..candidates[0] }, candidates[1]];
         assert_eq!(pick(Some(1), &[1, 2], &ended), Some(2));
+    }
+
+    #[test]
+    fn a_note_goes_into_the_box_of_a_chat() {
+        use crate::views::assistant::chat::tests::{draft, open};
+        use runwick_core::api::chat::{Mode, Turn};
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        let ws = WsKey { host: HostKey::Local, id: uuid::Uuid::new_v4() };
+        let session = uuid::Uuid::new_v4();
+        let tab = app.ui.open_tab(ws, TabKind::Terminal { host: ws.host, session });
+        let run = RunIdentity { instance: uuid::Uuid::new_v4(), seq: 1 };
+        let target = || Target { ws, tab, host: ws.host, session, run, label: String::new() };
+        open(&mut app, session, Mode::Chat, true, Turn::Working, vec![]);
+        app.hub.pump();
+        send(&mut app, &ctx, target(), "note");
+        send(&mut app, &ctx, target(), "more");
+        assert_eq!(draft(&app, session), "note\nmore");
+        assert!(app.ui.shows_conversation((ws.host, session)));
+        assert!(app.feat.notes.pending_send.is_none() && app.hub.pump().1.is_empty(), "the person sends it");
     }
 }

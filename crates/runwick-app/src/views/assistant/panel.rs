@@ -94,7 +94,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let cards = super::cards::of(app, &conv);
     match face {
         Face::Waiting => return chat::show_waiting(app, ui, rest, conv.session.id),
-        Face::Chat => return chat::show(app, ui, rest, &conv, &cards),
+        Face::Chat => {
+            if std::mem::take(&mut app.feat.assistant.focus) {
+                chat::focus(app, conv.session.id);
+            }
+            return chat::show(app, ui, rest, &conv, &cards, chat::Place::Assistant);
+        }
         Face::Terminal | Face::Saved => {}
     }
     super::cards::begin(app, &cards, None);
@@ -215,7 +220,8 @@ fn mode_switch(app: &mut App, ui: &mut egui::Ui, rect: Rect, shown: &SessionInfo
     verify::target("assistant:mode:terminal", terminal);
     if let Some(i) = clicked {
         let mode = if i == 0 { Mode::Chat } else { Mode::Terminal };
-        chat::set_mode(app, shown.session.id, mode);
+        let grid = app.feat.assistant.grid.unwrap_or(super::FALLBACK_GRID);
+        chat::set_mode(app, shown.session.id, mode, grid);
     }
 }
 

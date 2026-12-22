@@ -290,7 +290,7 @@ pub(super) fn start_session_in_pane(
         role: None,
         cols,
         rows,
-        chat: false,
+        chat: crate::views::assistant::chat::for_new(app, ws.host, tool),
     };
     app.hub.call::<SessionsStart>(ws.host, params, move |app, res| {
         app.shell.center.starting = None;

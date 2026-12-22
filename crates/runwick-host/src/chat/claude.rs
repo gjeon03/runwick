@@ -50,7 +50,7 @@ impl Claude {
         let content = if images.is_empty() {
             json!(text)
         } else {
-            let text = Some(json!({"type": "text", "text": text})).filter(|_| !text.is_empty());
+            let text = (!text.is_empty()).then(|| json!({"type": "text", "text": text}));
             let image = |i: &ChatImage| {
                 json!({"type": "image",
                     "source": {"type": "base64", "media_type": i.media_type, "data": i.data}})

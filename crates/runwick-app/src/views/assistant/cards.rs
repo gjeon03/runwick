@@ -291,8 +291,8 @@ pub fn strip_height(cards: &[Card], expanded: bool) -> f32 {
 }
 
 /// The answer to a question did not reach the host: its buttons work again.
-pub fn not_sent(app: &mut App, ask: Uuid) {
-    app.feat.assistant.strip.busy.remove(&ask);
+pub fn not_sent(strip: &mut Strip, ask: Uuid) {
+    strip.busy.remove(&ask);
 }
 
 /// [`strip_height`] with the CLI's question on top.

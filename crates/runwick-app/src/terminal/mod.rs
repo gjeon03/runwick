@@ -156,10 +156,13 @@ pub(crate) fn input_update_needed(app: &App, host: HostKey, session: SessionId) 
     app.terms.views.get(&(host, session)).is_some_and(|v| v.legacy_host)
 }
 
-/// Give keyboard focus to a session's terminal the next time it is drawn.
+/// Give keyboard focus to a session's terminal, or to the box of its chat, the next time it is drawn.
 pub fn focus(app: &mut App, host: HostKey, session: SessionId) {
     if let Some(v) = app.terms.views.get_mut(&(host, session)) {
         v.want_focus = true;
+    }
+    if host == HostKey::Local {
+        crate::views::assistant::chat::focus(app, session);
     }
 }
 

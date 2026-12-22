@@ -686,7 +686,7 @@ fn retry_cli(app: &mut App) {
         role: None,
         cols,
         rows,
-        chat: false,
+        chat: crate::views::assistant::chat::for_new(app, HostKey::Local, tool),
     };
     app.hub.call::<SessionsStart>(HostKey::Local, p, move |app, res| {
         if let Some(f) = app.feat.split.form.as_mut() {

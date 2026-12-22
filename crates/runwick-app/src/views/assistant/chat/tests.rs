@@ -17,6 +17,23 @@ pub(crate) fn before_chat(app: &mut App) {
     app.feat.assistant.chat.old_host = true;
 }
 
+/// A session whose chat the window has read.
+pub(crate) fn open(app: &mut App, session_id: SessionId, mode: Mode, running: bool, turn: Turn, bodies: Vec<Body>) {
+    let items: Vec<ChatItem> = bodies.into_iter().zip(1..).map(|(body, id)| item(id, body)).collect();
+    let (since, epoch) = (Some(minutes_ago(100)), Uuid::from_u128(1));
+    let view = ChatView { session_id, mode, running, turn, epoch, rev: 1, since, items };
+    app.feat.assistant.chat.chats.insert(session_id, Chat { view: Some(view), ..Chat::default() });
+}
+
+pub(crate) fn draft(app: &App, session: SessionId) -> &str {
+    &app.feat.assistant.chat.chats[&session].draft
+}
+
+/// A question for permission that waits.
+pub(crate) fn permission(id: u128) -> Body {
+    Body::Ask(Ask { id: Uuid::from_u128(id), ..ask(Vec::new()) })
+}
+
 fn minutes_ago(minutes: i64) -> runwick_core::Ts {
     runwick_core::now() - chrono::Duration::minutes(minutes)
 }

@@ -1,7 +1,7 @@
 //! The box to write in. Enter sends, Shift+Enter starts a new line; while the AI answers, the
 //! button stops it and what is written stays.
 
-use super::Chat;
+use super::{Chat, Place};
 use crate::App;
 use crate::icons;
 use crate::terminal::verify;
@@ -11,6 +11,7 @@ use egui::{
     StrokeKind, UiBuilder, Vec2, pos2, vec2,
 };
 use runwick_core::api::chat::Turn;
+use runwick_core::api::sessions::Tool;
 
 const SIDE: f32 = 12.0;
 const TOP: f32 = 6.0;
@@ -61,8 +62,9 @@ fn give_back_enter(events: &mut [Event], committed: &mut bool) {
 /// What is typed goes into the box also after the person pressed a button of the chat or marked a
 /// text in it; not after a press elsewhere, or Escape.
 fn keep_keyboard(app: &mut App, ui: &egui::Ui, id: egui::Id, area: Rect, chat: &mut Chat) {
-    if std::mem::take(&mut app.feat.assistant.focus) {
-        chat.typing = true;
+    let over = app.ui.modal.is_some() || app.ui.palette_open;
+    if chat.wants_focus && !over {
+        (chat.typing, chat.wants_focus) = (true, false);
         ui.memory_mut(|m| m.request_focus(id));
         return;
     }
@@ -74,7 +76,6 @@ fn keep_keyboard(app: &mut App, ui: &egui::Ui, id: egui::Id, area: Rect, chat: &
         chat.typing = area.contains(at);
     }
     chat.typing &= !escape;
-    let over = app.ui.modal.is_some() || app.ui.palette_open;
     if chat.typing && !down && !over && ui.memory(|m| m.focused().is_none()) {
         ui.memory_mut(|m| m.request_focus(id));
     }
@@ -82,7 +83,15 @@ fn keep_keyboard(app: &mut App, ui: &egui::Ui, id: egui::Id, area: Rect, chat: &
 
 /// Draw the box in `rect` and say what was pressed. `area` is the whole chat; `asks`: something
 /// above the box waits for the person.
-pub fn show(app: &mut App, ui: &mut egui::Ui, area: Rect, rect: Rect, chat: &mut Chat, asks: bool) -> Option<Press> {
+pub fn show(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    area: Rect,
+    rect: Rect,
+    chat: &mut Chat,
+    tool: Tool,
+    asks: bool,
+) -> Option<Press> {
     let id = ui.scope_id().with("write");
     let frame = Rect::from_min_max(pos2(rect.left() + SIDE, rect.top() + TOP), rect.max - Vec2::splat(SIDE));
     keep_keyboard(app, ui, id, area, chat);
@@ -97,6 +106,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, area: Rect, rect: Rect, chat: &mut
         ui.data_mut(|d| d.insert_temp(id, committed));
         enter = !app.shell.keys.composing && crate::shell::keys::take(ui.ctx(), Modifiers::NONE, Key::Enter);
     }
+    let hint = match chat.place {
+        Place::Assistant => "비서에게 부탁하기".to_string(),
+        Place::Session => format!("{}에게 메시지 보내기", tool.label()),
+    };
     let inner = frame.shrink2(PAD);
     let text = Rect::from_min_max(inner.min, pos2(inner.right(), inner.bottom() - BUTTON - GAP + 2.0));
     ui.scope_builder(UiBuilder::new().max_rect(text).id_salt("text"), |ui| {
@@ -110,7 +123,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, area: Rect, rect: Rect, chat: &mut
                 .desired_rows(1)
                 .desired_width(f32::INFINITY)
                 .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
-                .hint_text(RichText::new("비서에게 부탁하기").font(text_font()).color(c::TEXT_OFF))
+                .hint_text(RichText::new(hint).font(text_font()).color(c::TEXT_OFF))
                 .show(ui);
         });
     });

@@ -1,4 +1,4 @@
-//! The chat of the assistant's tab (docs/assistant-chat.md): the conversation, what the CLI asks,
+//! The chat of the assistant's tab and of a session's pane (docs/assistant-chat.md): the conversation, what the CLI asks,
 //! and the box to write in. The host runs the CLI and turns what it does into items; the window
 //! reads them once (`chat.get`) and follows their changes ([`EVENT_CHAT`]).
 //!
@@ -17,7 +17,7 @@ use crate::views::assistant::cards::{self, Asked};
 use egui::{Pos2, Rect, RichText, UiBuilder, Vec2};
 use runwick_core::api::assistant::{Card, CardStatus};
 use runwick_core::api::chat::*;
-use runwick_core::api::sessions::{SessionId, SessionInfo, SessionsView, View};
+use runwick_core::api::sessions::{Session, SessionId, SessionInfo, SessionsView, Tool, View};
 use runwick_core::rpc::{RpcError, codes};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -25,6 +25,15 @@ use std::time::{Duration, Instant};
 
 /// After a failed read, the next one waits this long.
 const RETRY: Duration = Duration::from_secs(3);
+
+/// Where a chat is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Place {
+    #[default]
+    Assistant,
+    /// The pane of a session of a project.
+    Session,
+}
 
 /// What the tab shows of a conversation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +71,14 @@ struct Chat {
     changing: bool,
     /// The keyboard is for the box to write in: the person did not go elsewhere.
     typing: bool,
+    /// Give the box the keyboard when it is next drawn.
+    wants_focus: bool,
+    /// It was drawn before.
+    known: bool,
+    place: Place,
+    /// Of a session's pane: how far its question was read, and so on. The assistant's is kept with
+    /// its cards; one state for two chats on screen would be cleared by each for the other.
+    strip: cards::Strip,
     /// Go to the end of the conversation.
     to_end: bool,
     past: past::Past,
@@ -185,6 +202,39 @@ pub fn face(app: &mut App, conv: &SessionInfo) -> Face {
     }
 }
 
+/// Whether the pane of a session offers the chat, by the same rule as the host.
+pub fn eligible(host: HostKey, s: &Session) -> bool {
+    host == HostKey::Local && s.tool.is_agent() && s.parent_id.is_none() && s.origin_device.is_none()
+}
+
+/// Whether a session the person starts now runs as a chat: when the dialogue is the usual view.
+pub fn for_new(app: &App, host: HostKey, tool: Tool) -> bool {
+    app.ui.conversation_default && host == HostKey::Local && tool.is_agent()
+}
+
+/// Whether the session runs as a chat right now.
+pub fn runs(app: &App, host: HostKey, session: SessionId) -> bool {
+    let view = app.feat.assistant.chat.chats.get(&session).and_then(|c| c.view.as_ref());
+    host == HostKey::Local && view.is_some_and(|v| v.running && v.mode == Mode::Chat)
+}
+
+/// Give the box of a chat the keyboard when it is next drawn.
+pub fn focus(app: &mut App, session: SessionId) {
+    if let Some(chat) = app.feat.assistant.chat.chats.get_mut(&session) {
+        chat.wants_focus = true;
+    }
+}
+
+/// Put `text` behind what is written in the box, on a line of its own. The person sends it.
+pub fn insert(app: &mut App, session: SessionId, text: &str) {
+    let chat = app.feat.assistant.chat.chats.entry(session).or_default();
+    if !chat.draft.is_empty() && !chat.draft.ends_with('\n') {
+        chat.draft.push('\n');
+    }
+    chat.draft.push_str(text);
+    chat.wants_focus = true;
+}
+
 fn read(app: &mut App, session_id: SessionId) {
     let chat = app.feat.assistant.chat.chats.entry(session_id).or_default();
     (chat.reading, chat.stale) = (true, false);
@@ -200,8 +250,7 @@ fn read(app: &mut App, session_id: SessionId) {
 }
 
 /// Run the conversation the other way from now on.
-pub fn set_mode(app: &mut App, session_id: SessionId, mode: Mode) {
-    let (cols, rows) = app.feat.assistant.grid.unwrap_or(super::FALLBACK_GRID);
+pub fn set_mode(app: &mut App, session_id: SessionId, mode: Mode, (cols, rows): (u16, u16)) {
     let Some(chat) = app.feat.assistant.chat.chats.get_mut(&session_id) else { return };
     if chat.changing || chat.view.as_ref().is_none_or(|v| v.mode == mode) {
         return;
@@ -216,7 +265,7 @@ pub fn set_mode(app: &mut App, session_id: SessionId, mode: Mode) {
                 // The same items, run another way: not older than what is known.
                 chat.view = Some(view);
                 chat.to_end = true;
-                app.feat.assistant.focus = true;
+                chat.wants_focus = true;
             }
             Err(e) if e.code == codes::BUSY => app.toast_info(&e.message),
             Err(e) => app.toast_error(&format!("바꾸지 못했어요: {}", e.message)),
@@ -265,8 +314,9 @@ pub(super) fn answer(app: &mut App, params: ChatAnswer) {
     let (session, ask) = (params.session_id, params.ask);
     app.hub.call::<ChatAnswerAsk>(HostKey::Local, params, move |app, res| {
         let Err(e) = res else { return };
-        cards::not_sent(app, ask);
+        cards::not_sent(&mut app.feat.assistant.strip, ask);
         if let Some(chat) = app.feat.assistant.chat.chats.get_mut(&session) {
+            cards::not_sent(&mut chat.strip, ask);
             chat.choose.sent = false;
         }
         if e.code == codes::CONFLICT {
@@ -301,10 +351,21 @@ pub fn show_waiting(app: &mut App, ui: &mut egui::Ui, rect: Rect, session: Sessi
 }
 
 /// The conversation, what waits for the person, and the box to write in, from top to bottom.
-pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, conv: &SessionInfo, all: &[Card]) {
+pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, conv: &SessionInfo, all: &[Card], place: Place) {
     let id = conv.session.id;
     let mut chat = app.feat.assistant.chat.chats.remove(&id).unwrap_or_default();
+    chat.place = place;
+    let session = place == Place::Session;
+    if !std::mem::replace(&mut chat.known, true) && session {
+        chat.wants_focus |= app.ui.focused_session() == Some((HostKey::Local, id));
+    }
+    if session {
+        std::mem::swap(&mut app.feat.assistant.strip, &mut chat.strip);
+    }
     ui.push_id(("assistant-chat", id), |ui| show_chat(app, ui, rect, conv, all, &mut chat));
+    if session {
+        std::mem::swap(&mut app.feat.assistant.strip, &mut chat.strip);
+    }
     app.feat.assistant.chat.chats.insert(id, chat);
     seen(app, ui, conv);
 }
@@ -336,7 +397,7 @@ fn show_chat(app: &mut App, ui: &mut egui::Ui, rect: Rect, conv: &SessionInfo, a
     if let Some(ask) = choice {
         chat.choose.show(app, ui, choice_at, id, conv.session.tool, ask);
     }
-    match composer::show(app, ui, rect, write, chat, ask.is_some()) {
+    match composer::show(app, ui, rect, write, chat, conv.session.tool, ask.is_some()) {
         Some(composer::Press::Send) => send(app, id, chat),
         Some(composer::Press::Stop) => stop(app, id),
         None => {}
