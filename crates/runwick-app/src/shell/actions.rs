@@ -5,7 +5,7 @@ use crate::App;
 use crate::client::HostKey;
 use crate::state::{Modal, Page, RightPanel, TabId, TabKind, WsKey};
 use runwick_core::api::projects::{
-    OpenFolder, ProjectId, ProjectUpdate, ProjectsOpen, ProjectsUpdate, WorkspaceUpdate, WorkspacesUpdate,
+    OpenFolder, Opened, ProjectId, ProjectUpdate, ProjectsOpen, ProjectsUpdate, WorkspaceUpdate, WorkspacesUpdate,
 };
 use runwick_core::api::sessions::{
     AfterStop, CloseIdleShell, CloseShellResult, ExpectedRun, HandoffSession, Phase, Restart, RestartObserved,
@@ -49,7 +49,8 @@ fn data_project(app: &mut App, ws: WsKey) -> Option<ProjectId> {
 
 /// Ask for a folder with the system dialog and open it as a project.
 pub fn open_folder_dialog(app: &mut App) {
-    if let Some(dir) = rfd::FileDialog::new().set_title("폴더 열기").pick_folder() {
+    let picker = rfd::FileDialog::new().set_title("폴더 열기").set_can_create_directories(true);
+    if let Some(dir) = picker.pick_folder() {
         open_folder(app, dir.to_string_lossy().to_string());
     }
 }
@@ -57,18 +58,26 @@ pub fn open_folder_dialog(app: &mut App) {
 /// Open a folder as a project (or move to it when already known) and select its workspace.
 pub fn open_folder(app: &mut App, path: String) {
     app.hub.call::<ProjectsOpen>(HostKey::Local, OpenFolder { path }, |app, res| match res {
-        Ok(o) => {
-            let ws = WsKey { host: HostKey::Local, id: o.workspace.id };
-            if app.ui.page == Page::Welcome {
-                app.ui.page = Page::Work;
-            }
-            select_workspace(app, o.project.id, ws);
-            if !o.created {
-                app.toast_info(&format!("이미 열려 있는 {} 이동했어요", josa::euro_ro(&o.project.name)));
-            }
-        }
+        Ok(o) => opened(app, &o),
         Err(e) => app.toast_error(&e.message),
     });
+}
+
+/// After 폴더 열기: show the project, and say so when it was already open.
+pub fn opened(app: &mut App, o: &Opened) {
+    select_opened(app, o);
+    if !o.created {
+        app.toast_info(&format!("이미 열려 있는 {} 이동했어요", josa::euro_ro(&o.project.name)));
+    }
+}
+
+/// Show the workspace a folder was opened as.
+pub fn select_opened(app: &mut App, o: &Opened) {
+    let ws = WsKey { host: HostKey::Local, id: o.workspace.id };
+    if app.ui.page == Page::Welcome {
+        app.ui.page = Page::Work;
+    }
+    select_workspace(app, o.project.id, ws);
 }
 
 /// Select a workspace: its tabs and files replace the center (other workspaces keep running).

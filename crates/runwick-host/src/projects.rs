@@ -1,6 +1,8 @@
 //! Projects and workspaces.
 
+mod create;
 mod organization;
+pub use create::create_folder;
 pub use organization::*;
 
 use crate::git;
@@ -72,6 +74,11 @@ pub fn register(r: &mut Router) {
     r.add::<ProjectsList, _, _>(|ctx: Ctx, _: ()| async move { list_projects(&ctx.host.store).map_err(db_err) });
     r.add::<ProjectsOpen, _, _>(|ctx: Ctx, p: OpenFolder| async move {
         let out = open_folder(&ctx.host.store, &p.path)?;
+        ctx.host.bus.changed(&[topic::PROJECTS, topic::WORKSPACES]);
+        Ok(out)
+    });
+    r.add::<ProjectsCreate, _, _>(|ctx: Ctx, p: CreateFolder| async move {
+        let out = create_folder(&ctx.host.store, &p).await?;
         ctx.host.bus.changed(&[topic::PROJECTS, topic::WORKSPACES]);
         Ok(out)
     });

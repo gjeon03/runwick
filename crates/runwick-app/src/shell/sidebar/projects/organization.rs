@@ -260,6 +260,9 @@ pub fn add_row(app: &mut App, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
     ui.add_space(4.0);
     let mut create = false;
     ui.menu_button(egui::RichText::new("＋ 추가").font(font(12.5)).color(c::TEXT_3), |ui| {
+        if widgets::menu_item(ui, icons::FOLDER_GIT_2, "새 프로젝트…").clicked() {
+            crate::shell::new_project::open(app);
+        }
         if widgets::menu_item(ui, icons::FOLDER_OPEN, "폴더 열기…").clicked() {
             acts.push(Act::OpenFolder);
         }

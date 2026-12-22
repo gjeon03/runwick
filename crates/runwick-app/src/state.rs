@@ -279,6 +279,8 @@ pub enum Modal {
     Update,
     /// Add a device (S13 devices).
     AddDevice,
+    /// Make a new folder and add it as a project.
+    NewProject,
     /// Rename something inline-confirmed.
     Rename { target: RenameTarget },
 }

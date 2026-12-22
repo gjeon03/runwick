@@ -7,6 +7,7 @@ pub mod data;
 pub(crate) mod keys;
 pub mod layout;
 pub mod modal;
+pub mod new_project;
 mod palette;
 pub mod panes;
 mod right;
@@ -34,13 +35,14 @@ pub struct State {
     pub keys: keys::State,
     pub palette: palette::State,
     pub modal: modal::State,
+    pub new_project: new_project::State,
     pub sidebar: sidebar::State,
     pub center: center::State,
     pub right: right::State,
     drop_hover: bool,
     /// This computer's host answered at least once (a later loss is "연결 끊김").
     pub ever_connected: bool,
-    /// Verification aid: `RUNWICK_UI_OVERLAY=palette|new-session|rename|flyout|workers|stop` (and the
+    /// Verification aid: `RUNWICK_UI_OVERLAY=palette|new-session|new-project|rename|flyout|workers|stop` (and the
     /// collaboration ones in `views::collab::verify_overlay`) opens that overlay once the data it
     /// needs is loaded (overlays are not part of `RUNWICK_UI_STATE`).
     overlay_request: Option<String>,
@@ -55,6 +57,7 @@ impl Default for State {
             keys: keys::State::default(),
             palette: palette::State::default(),
             modal: modal::State::default(),
+            new_project: new_project::State::default(),
             sidebar: sidebar::State::default(),
             center: center::State::default(),
             right: right::State::default(),
@@ -193,6 +196,12 @@ fn work(app: &mut App, ui: &mut egui::Ui) {
 
 fn open_requested_overlay(app: &mut App, ctx: &egui::Context) {
     let Some(req) = app.shell.overlay_request.clone() else { return };
+    // Needs no project: it is also how the first one is made.
+    if req == "new-project" {
+        new_project::open(app);
+        app.shell.overlay_request = None;
+        return;
+    }
     let (Some(ws), Some(project)) = (app.ui.selected_ws, app.ui.selected_project) else { return };
     if data::workspaces(app).data.is_none() || data::projects(app).data.is_none() {
         return;

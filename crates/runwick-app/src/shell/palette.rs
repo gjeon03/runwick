@@ -45,6 +45,7 @@ enum Action {
     Assistant,
     Note(uuid::Uuid),
     OpenFolder,
+    NewProject,
     Settings,
     History,
     Timeline,
@@ -121,6 +122,7 @@ fn commands(app: &App) -> Vec<Entry> {
         cmd("비서 열기", "Runwick을 대신 다루는 CLI 대화를 열고 닫아요", icons::BOT, "⌘J", Action::Assistant),
         cmd("새 세션", "선택한 작업 공간에서 CLI 시작", icons::PLUS, "⌘T", Action::NewSession),
         cmd("폴더 열기", "폴더를 프로젝트로 열기", icons::FOLDER_PLUS, "⌘O", Action::OpenFolder),
+        cmd("새 프로젝트", "새 폴더를 만들어 프로젝트로 추가", icons::FOLDER_GIT_2, "", Action::NewProject),
         cmd("대화 검색", "기록과 핀", icons::HISTORY, "⌘⇧F", Action::History),
         cmd("전체 활동", "확인할 일과 실행 중인 작업", icons::ACTIVITY, "", Action::Activity),
         cmd("타임라인", "선택한 프로젝트의 타임라인", icons::CHART_GANTT, "", Action::Timeline),
@@ -436,6 +438,7 @@ fn perform(app: &mut App, a: Action) {
         Action::Note(id) => crate::views::notes::open(app, id),
         Action::NewSession => actions::new_session(app),
         Action::OpenFolder => actions::open_folder_dialog(app),
+        Action::NewProject => super::new_project::open(app),
         Action::Settings => actions::open_settings(app, None),
         Action::History => {
             app.ui.page = crate::state::Page::Work;
@@ -476,6 +479,21 @@ fn perform(app: &mut App, a: Action) {
 #[cfg(test)]
 mod tests {
     use super::fuzzy;
+    use super::{Action, commands, perform};
+    use crate::App;
+    use crate::state::Modal;
+
+    #[test]
+    fn new_project_is_a_command_that_opens_its_dialog() {
+        let mut app = App::offline(&egui::Context::default());
+        let list = commands(&app);
+        let at = |t: &str| list.iter().position(|e| e.title == t).unwrap();
+        assert_eq!(at("새 프로젝트"), at("폴더 열기") + 1);
+        let e = list.into_iter().find(|e| e.title == "새 프로젝트").unwrap();
+        assert!(matches!(e.action, Action::NewProject));
+        perform(&mut app, e.action);
+        assert_eq!(app.ui.modal, Some(Modal::NewProject));
+    }
 
     #[test]
     fn fuzzy_matches_in_order_and_prefers_word_starts() {

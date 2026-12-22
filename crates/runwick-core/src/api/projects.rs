@@ -128,6 +128,40 @@ pub struct OpenFolder {
     pub path: String,
 }
 
+/// A new folder `name` in `parent`, opened as a project; with `git`, a repository with one empty
+/// commit.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CreateFolder {
+    pub parent: String,
+    pub name: String,
+    #[serde(default)]
+    pub git: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Created {
+    pub opened: Opened,
+    /// What of the git setup did not happen, and why (the folder and project are there).
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Why `name` (surrounding spaces aside) cannot be a new folder's name, if it cannot.
+pub fn folder_name_problem(name: &str) -> Option<&'static str> {
+    let name = name.trim();
+    if name.is_empty() {
+        Some("이름을 적어 주세요")
+    } else if name.contains(['/', '\0']) {
+        Some("이름에 /는 쓸 수 없어요")
+    } else if name == "." || name == ".." {
+        Some("쓸 수 없는 이름이에요")
+    } else if name.len() > 255 {
+        Some("이름이 너무 길어요")
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Opened {
     pub project: Project,
@@ -178,6 +212,7 @@ pub struct ById {
 
 method!(ProjectsList, "projects.list", () => Vec<Project>, [topic::PROJECTS]);
 method!(ProjectsOpen, "projects.open", OpenFolder => Opened);
+method!(ProjectsCreate, "projects.create", CreateFolder => Created);
 method!(ProjectsUpdate, "projects.update", ProjectUpdate => Project);
 method!(ProjectsMove, "projects.move", ProjectMove => ());
 method!(ProjectGroupsList, "project_groups.list", () => Vec<ProjectGroup>, [topic::PROJECTS]);
@@ -187,3 +222,27 @@ method!(ProjectGroupsDelete, "project_groups.delete", ById => ());
 method!(ProjectGroupsMove, "project_groups.move", ProjectGroupMove => ());
 method!(WorkspacesList, "workspaces.list", WorkspaceQuery => Vec<Workspace>, [topic::WORKSPACES, topic::PROJECTS]);
 method!(WorkspacesUpdate, "workspaces.update", WorkspaceUpdate => Workspace);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_trimmed_and_unicode_is_fine() {
+        for ok in ["new-api", "  새 프로젝트  ", ".hidden", "a b", &"x".repeat(255)] {
+            assert_eq!(folder_name_problem(ok), None, "{ok}");
+        }
+    }
+
+    #[test]
+    fn bad_names_say_why() {
+        assert_eq!(folder_name_problem(""), Some("이름을 적어 주세요"));
+        assert_eq!(folder_name_problem("   "), Some("이름을 적어 주세요"));
+        assert_eq!(folder_name_problem("a/b"), Some("이름에 /는 쓸 수 없어요"));
+        assert_eq!(folder_name_problem("a\0b"), Some("이름에 /는 쓸 수 없어요"));
+        assert_eq!(folder_name_problem("."), Some("쓸 수 없는 이름이에요"));
+        assert_eq!(folder_name_problem(".."), Some("쓸 수 없는 이름이에요"));
+        // 86 × 3 bytes = 258 bytes.
+        assert_eq!(folder_name_problem(&"가".repeat(86)), Some("이름이 너무 길어요"));
+    }
+}

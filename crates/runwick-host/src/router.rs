@@ -214,6 +214,7 @@ mod window_tests {
             KvPut::NAME,
             "devices.list",
             "backup.restore_activate",
+            runwick_core::api::projects::ProjectsCreate::NAME,
         ] {
             assert!(!allowed_without_window(m), "{m}");
             assert!(r.has(m), "window-only method does not exist: {m}");

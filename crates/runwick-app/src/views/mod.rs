@@ -88,6 +88,7 @@ pub fn show_modal(app: &mut App, ctx: &egui::Context, modal: &Modal) -> bool {
         Modal::Resume(target) => lifecycle::show_resume_modal(app, ctx, *target),
         Modal::Update => update::show_modal(app, ctx),
         Modal::AddDevice => devices::show_add_modal(app, ctx),
+        Modal::NewProject => crate::shell::new_project::show(app, ctx),
         Modal::Rename { target } => crate::shell::show_rename_modal(app, ctx, target),
     }
 }

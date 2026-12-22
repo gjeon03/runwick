@@ -281,6 +281,15 @@ fn welcome_intro(app: &mut App, ui: &mut egui::Ui) {
         if r.clicked() {
             actions::open_folder_dialog(app);
         }
+        let new = egui::Button::new(RichText::new("새 프로젝트").font(font(14.0)).color(c::TEXT_STRONG))
+            .fill(c::ROW)
+            .corner_radius(CornerRadius::same(8))
+            .min_size(Vec2::new(0.0, 40.0));
+        let r = ui.add(new).on_hover_text("새 폴더를 만들어 프로젝트로 추가해요");
+        theme::focus_ring(ui, &r, CornerRadius::same(8));
+        if r.clicked() {
+            crate::shell::new_project::open(app);
+        }
         let import =
             egui::Button::new(RichText::new("다른 컴퓨터의 기록 가져오기").font(font(14.0)).color(c::TEXT_STRONG))
                 .fill(c::ROW)
