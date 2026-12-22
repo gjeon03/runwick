@@ -265,6 +265,9 @@ pub struct ConversationMessage {
     pub text: String,
     /// More UTF-8 bytes are available through records.message_text_page.
     pub truncated: bool,
+    /// When it was written. A host older than this field does not say.
+    #[serde(default)]
+    pub at: Option<Ts>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -272,6 +275,9 @@ pub struct ConversationPage {
     /// Main user and assistant messages, oldest first within the page.
     pub messages: Vec<ConversationMessage>,
     pub has_older: bool,
+    /// When the first message after this page was written; none while the page ends the dialogue.
+    #[serde(default)]
+    pub next_at: Option<Ts>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]

@@ -94,6 +94,15 @@ fn shutdown_waits_for_the_latest_drafts_and_layout_and_propagates_write_failure(
         on_connected(&mut app);
         let (layout_read, _) = host.next(&mut app, "kv.get");
         host.reply(layout_read, ResBody::Ok(Value::Null));
+        // Handled before the drafts are asked for, so the next callback is the one of the drafts.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.shell.layout.restored {
+            for task in app.hub.pump().1 {
+                task(&mut app);
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
         crate::views::docs::on_event(&mut app, HostKey::Local, crate::client::EVENT_CONN_READY, &Value::Null);
         let (draft_read, _) = host.next(&mut app, "kv.get");
         host.reply(draft_read, ResBody::Ok(Value::Null));

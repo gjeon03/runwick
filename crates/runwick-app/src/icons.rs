@@ -48,6 +48,7 @@ pub const LOADER_CIRCLE: &str = "\u{e10a}";
 pub const PLAY: &str = "\u{e13c}";
 pub const PAUSE: &str = "\u{e12e}";
 pub const SQUARE: &str = "\u{e167}";
+pub const SQUARE_CHECK: &str = "\u{e559}";
 pub const POWER: &str = "\u{e140}";
 pub const LOG_OUT: &str = "\u{e10e}";
 pub const LAPTOP: &str = "\u{e1cd}";

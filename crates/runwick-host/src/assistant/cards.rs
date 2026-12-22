@@ -51,6 +51,8 @@ const SAME_MOMENT: Duration = Duration::from_secs(2);
 
 const MAX_LISTED: u32 = 100;
 const MAX_ITEMS: usize = 20;
+/// Lists of places a conversation keeps.
+const MAX_RESULTS: u32 = 20;
 /// How long to wait before saving again how an action ended, when the store refused it.
 const SAVE_AGAIN: Duration = Duration::from_secs(1);
 
@@ -195,19 +197,21 @@ pub fn record_failed(
     add(host, Card { error: Some(error_line(error)), ..card })
 }
 
-/// Leave a card with the first places the assistant found. A conversation keeps only its newest
-/// one: lists are no work, and would push the cards of work out of [`list`].
+/// Leave a card with the first places the assistant found. The window shows it with the answer it
+/// belongs to, so a conversation keeps more than its newest one, but only [`MAX_RESULTS`]: lists
+/// are no work, and would push the cards of work out of [`list`].
 pub fn record_results(host: &Host, me: SessionId, summary: String, mut items: Vec<CardItem>) -> Result<Card, RpcError> {
     items.truncate(MAX_ITEMS);
     let card = new_card(me, CardKind::Results, CardStatus::Done, summary, None, CardTarget::default(), items);
     let card = shortened(card);
     host.store
         .tx(|tx| {
+            insert(tx, &card)?;
             tx.execute(
-                "DELETE FROM assistant_cards WHERE assistant_id = ?1 AND kind = ?2",
-                params![me, name(CardKind::Results)],
-            )?;
-            insert(tx, &card)
+                "DELETE FROM assistant_cards WHERE id IN (SELECT id FROM assistant_cards
+                     WHERE assistant_id = ?1 AND kind = ?2 ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?3)",
+                params![me, name(CardKind::Results), MAX_RESULTS],
+            )
         })
         .map_err(db_err)?;
     changed(host);

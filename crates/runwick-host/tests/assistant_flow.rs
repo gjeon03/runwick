@@ -2326,7 +2326,7 @@ async fn renaming_a_session_stores_the_title_its_card_shows() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn session_lists_leave_out_the_assistant_and_leave_one_results_card() {
+async fn session_lists_leave_out_the_assistant_and_each_leaves_a_results_card() {
     let t = T::new();
     let (ws, _dir) = t.repo();
     let (other, _dir) = t.repo();
@@ -2371,12 +2371,12 @@ async fn session_lists_leave_out_the_assistant_and_leave_one_results_card() {
 
     let cards = cards_of(&t, me).await;
     let results: Vec<&Card> = cards.iter().filter(|c| c.kind == CardKind::Results).collect();
-    assert_eq!(results.len(), 1, "only the newest list keeps its card");
-    assert_eq!(results[0].summary, "세션 2개");
+    let summaries: Vec<&str> = results.iter().map(|c| c.summary.as_str()).collect();
+    assert_eq!(summaries, ["세션 2개", "세션 2개", "세션 3개"], "newest first, none for an empty list");
     let want: Vec<CardItem> =
         one.iter().map(|r| CardItem { label: r.place.label.clone(), target: target_of(&session_of(&t, r)) }).collect();
     assert_eq!(results[0].items, want);
-    assert_eq!(cards.len(), 3, "the start, the delegation and one list");
+    assert_eq!(cards.len(), 5, "the start, the delegation and three lists");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2424,7 +2424,7 @@ async fn lists_never_carry_what_a_session_printed() {
     assert!(looked_at.session.is_some());
     let shown = ctl::<CtlShow>(&t, me, to(&refs::session_ref(shell))).await.unwrap();
     let cards = cards_of(&t, me).await;
-    assert_eq!(cards.len(), 1);
+    assert_eq!(cards.len(), 2, "one for each list");
     let said = serde_json::to_string(&(all, waiting, looked_at, shown, cards)).unwrap();
     assert!(!said.contains("SCREEN-WORDS"), "{said}");
 }

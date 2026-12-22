@@ -1,10 +1,13 @@
 use super::artifacts;
 use crate::App;
+use crate::client::HostKey;
 use crate::state::WsKey;
 use crate::theme::{self, c};
+use crate::views::assistant::cards::inline;
 use egui::{Frame, Id, Margin, RichText, ScrollArea, Ui};
+use runwick_core::api::assistant::Card;
 use runwick_core::api::records::*;
-use runwick_core::api::sessions::{SessionInfo, Tool};
+use runwick_core::api::sessions::{SessionId, SessionInfo, Tool};
 use runwick_core::rpc::codes;
 use std::collections::VecDeque;
 
@@ -46,7 +49,7 @@ impl Origin<'_> {
     }
 }
 
-pub(super) fn show(app: &mut App, ui: &mut Ui, ws: WsKey, info: &SessionInfo, input_id: Id) {
+pub(super) fn show(app: &mut App, ui: &mut Ui, ws: WsKey, info: &SessionInfo, input_id: Id, cards: &[Card]) {
     let id = ui.scope_id().with(("reader", ws.host, info.session.id));
     let saved = ui.data(|d| d.get_temp::<Reader>(id)).unwrap_or_default();
     let mut reader = saved.clone();
@@ -60,7 +63,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, ws: WsKey, info: &SessionInfo, in
     if let Some((message, role)) = reader.full {
         full_message(app, ui, &origin, &mut reader, message, role);
     } else {
-        messages(app, ui, &origin, id, &mut reader);
+        messages(app, ui, &origin, id, &mut reader, cards);
     }
     if reader != saved {
         ui.data_mut(|d| d.insert_temp(id, reader));
@@ -68,13 +71,31 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, ws: WsKey, info: &SessionInfo, in
     }
 }
 
-fn messages(app: &mut App, ui: &mut Ui, origin: &Origin, id: Id, reader: &mut Reader) {
+/// Where the view keeps that the last page it drew of a dialogue has no place for cards: no
+/// message, or a host that does not say when they were written.
+fn placeless(host: HostKey, session: SessionId) -> Id {
+    Id::unique(("conversation-without-cards", host, session))
+}
+
+pub(super) fn places_cards(ctx: &egui::Context, host: HostKey, session: SessionId) -> bool {
+    !ctx.data(|d| d.get_temp::<bool>(placeless(host, session))).unwrap_or_default()
+}
+
+fn set_placeless(ui: &Ui, host: HostKey, session: SessionId, none: bool) {
+    if places_cards(ui.ctx(), host, session) == none {
+        ui.data_mut(|d| d.insert_temp(placeless(host, session), none));
+        ui.ctx().request_repaint();
+    }
+}
+
+fn messages(app: &mut App, ui: &mut Ui, origin: &Origin, id: Id, reader: &mut Reader, cards: &[Card]) {
     let (ws, info) = (origin.workspace, origin.session);
     let session_id = info.session.id;
     let before = reader.before.back().copied();
     let upper = before.or(reader.frozen);
     let q = app.hub.reading_page::<RecordsConversationPage>(ws.host, &ConversationQuery { session_id, before: upper });
     if q.error.as_ref().is_some_and(|e| e.code == codes::UNKNOWN_METHOD) {
+        set_placeless(ui, ws.host, session_id, true);
         compatibility(app, ui, ws, info);
         return;
     }
@@ -94,6 +115,10 @@ fn messages(app: &mut App, ui: &mut Ui, origin: &Origin, id: Id, reader: &mut Re
         }
         return;
     };
+    let dated = !page.messages.is_empty() && page.messages.iter().all(|m| m.at.is_some());
+    set_placeless(ui, ws.host, session_id, !dated);
+    let cards = if dated { cards } else { &[] };
+    let placed = inline::placed(&page, cards);
     if page.has_older || upper.is_some() {
         ui.horizontal(|ui| {
             if ui.add_enabled(page.has_older, egui::Button::new("이전 대화")).clicked()
@@ -133,13 +158,20 @@ fn messages(app: &mut App, ui: &mut Ui, origin: &Origin, id: Id, reader: &mut Re
         ScrollArea::vertical().id_salt((id, before)).stick_to_bottom(before.is_none()).auto_shrink([false, false]);
     let jump_to_end = upper.is_none() && std::mem::take(&mut reader.follow_latest);
     let drawn = scroll.show(ui, |ui| {
-        for m in &page.messages {
+        inline::show(app, ui, &placed[0], cards);
+        for (m, below) in page.messages.iter().zip(&placed[1..]) {
             ui.push_id(m.id, |ui| {
                 message(app, ui, origin, m.role, &m.text);
-                if m.truncated && ui.button("메시지 전문 읽기").clicked() {
-                    reader.full = Some((m.id, m.role));
-                    reader.offsets.clear();
+                if m.truncated {
+                    Frame::new().inner_margin(Margin { left: 12, right: 12, top: 0, bottom: 8 }).show(ui, |ui| {
+                        if ui.button("메시지 전문 읽기").clicked() {
+                            reader.full = Some((m.id, m.role));
+                            reader.offsets.clear();
+                        }
+                    });
                 }
+                inline::show(app, ui, below, cards);
+                ui.separator();
             });
         }
         if jump_to_end {
@@ -203,7 +235,7 @@ fn full_message(app: &mut App, ui: &mut Ui, origin: &Origin, reader: &mut Reader
                     RichText::new(if role == Role::User { "나" } else { info.session.tool.label() })
                         .font(theme::semibold(12.0)),
                 );
-                ui.add(egui::Label::new(RichText::new(&page.text).font(theme::mono(13.0))).selectable(true).wrap());
+                body(ui, role, &page.text, theme::mono(13.0));
                 origin.artifacts(app, ui, &page.text);
             });
         });
@@ -213,6 +245,15 @@ fn full_message(app: &mut App, ui: &mut Ui, origin: &Origin, reader: &mut Reader
         } else {
             "연결되면 전문을 불러와요"
         });
+    }
+}
+
+/// An answer with its formatting; what the person sent as it was written, in `font`.
+fn body(ui: &mut Ui, role: Role, text: &str, font: egui::FontId) {
+    if role == Role::Assistant {
+        ui.scope(|ui| super::markdown::show(ui, text));
+    } else {
+        ui.add(egui::Label::new(RichText::new(text).font(font).color(c::TEXT)).selectable(true).wrap());
     }
 }
 
@@ -226,16 +267,9 @@ fn message(app: &mut App, ui: &mut Ui, origin: &Origin, role: Role, text: &str) 
     Frame::new().inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(name).font(theme::semibold(12.0)).color(color));
-        if role == Role::Assistant {
-            super::markdown::label(ui, text);
-        } else {
-            ui.add(
-                egui::Label::new(RichText::new(text).font(theme::font(14.0)).color(c::TEXT)).selectable(true).wrap(),
-            );
-        }
+        body(ui, role, text, theme::font(14.0));
         origin.artifacts(app, ui, text);
     });
-    ui.separator();
 }
 
 // A new window can be attached to an older host with live runs. Leave upgrading to the
@@ -243,7 +277,7 @@ fn message(app: &mut App, ui: &mut Ui, origin: &Origin, role: Role, text: &str) 
 fn compatibility(app: &mut App, ui: &mut Ui, ws: WsKey, info: &SessionInfo) {
     Frame::new().inner_margin(12).show(ui, |ui| {
         ui.label("이 실행 관리자는 대화 보기를 지원하기 전 버전이에요.");
-        ui.weak(if ws.host == crate::client::HostKey::Local {
+        ui.weak(if ws.host == HostKey::Local {
             "상단의 업데이트 적용에서 실행 중인 작업을 확인할 수 있어요."
         } else {
             "해당 기기의 실행 관리자를 업데이트하면 대화 보기를 쓸 수 있어요."

@@ -1,5 +1,6 @@
 //! Drawing of the assistant tab: a head (the conversation's CLI, `이전 대화 ▾`, `새 대화`), the
-//! conversation's terminal, and under it the strip for the assistant's cards ([`card_area`]).
+//! conversation's terminal or dialogue, and under it the strip for the assistant's cards
+//! ([`card_area`]).
 //! Without a conversation of this computer, the tab offers to start one.
 
 use super::{CHOICES, inherit_from, pick};
@@ -10,6 +11,7 @@ use crate::shell::{data, widgets};
 use crate::terminal::verify;
 use crate::theme::{self, Seg, c, font, icon, icon_font, medium, semibold, ty};
 use egui::{Align2, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, UiBuilder, Vec2};
+use runwick_core::api::assistant::{Card, CardStatus};
 use runwick_core::api::sessions::{SessionId, SessionInfo, Tool};
 
 const HEAD: f32 = 40.0;
@@ -88,11 +90,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         top = line.bottom();
     }
     let cards = super::cards::of(app, &conv);
-    let strip = super::cards::strip_height(&cards, super::cards::expanded(app));
+    super::cards::begin(app, &cards);
+    // In the dialogue the others stand with their answers.
+    let mut below = cards.clone();
+    if crate::views::conversation::places_cards(app, ui.ctx(), HostKey::Local, conv.session.id) {
+        std::sync::Arc::make_mut(&mut below).retain(|c| c.status == CardStatus::Waiting);
+    }
+    let strip = super::cards::strip_height(&below, super::cards::expanded(app));
     let (terminal, strip) = card_area(Rect::from_min_max(Pos2::new(area.left(), top), area.max), strip);
-    show_terminal(app, ui, terminal, conv.session.id);
+    show_terminal(app, ui, terminal, conv.session.id, &cards);
     if strip.height() > 0.0 {
-        super::cards::show(app, ui, strip, &cards);
+        super::cards::show(app, ui, strip, &below);
     }
 }
 
@@ -107,7 +115,7 @@ pub fn card_area(rect: Rect, strip: f32) -> (Rect, Rect) {
     )
 }
 
-fn show_terminal(app: &mut App, ui: &mut egui::Ui, rect: Rect, session: SessionId) {
+fn show_terminal(app: &mut App, ui: &mut egui::Ui, rect: Rect, session: SessionId, cards: &[Card]) {
     if std::mem::take(&mut app.feat.assistant.focus) {
         // The panel head (or a center terminal) holds focus now; the terminal takes it when drawn.
         ui.ctx().memory_mut(|m| {
@@ -119,7 +127,7 @@ fn show_terminal(app: &mut App, ui: &mut egui::Ui, rect: Rect, session: SessionI
     }
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(("assistant-term", session)));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
-    crate::views::conversation::show(app, &mut child, HostKey::Local, session, true);
+    crate::views::conversation::show_with_cards(app, &mut child, HostKey::Local, session, true, cards);
 }
 
 fn head(app: &mut App, ui: &mut egui::Ui, rect: Rect, list: &[SessionInfo], shown: Option<&SessionInfo>) {
@@ -322,8 +330,15 @@ fn tool_note(app: &mut App, ui: &mut egui::Ui, first: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::views::assistant::cards::tests::card;
     use crate::views::assistant::tests::{conversation, seed};
     use egui::{Pos2, Vec2};
+    use runwick_core::api::assistant::{AssistantCards, CardItem, CardKind, CardTarget};
+    use runwick_core::api::projects::ById;
+    use runwick_core::api::records::{
+        ConversationMessage, ConversationPage, ConversationQuery, RecordsConversationPage, Role,
+    };
+    use runwick_core::api::sessions::SessionsGet;
 
     fn text_rect(shape: &egui::Shape, text: &str) -> Option<Rect> {
         match shape {
@@ -340,8 +355,12 @@ mod tests {
     }
 
     fn frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) -> egui::FullOutput {
+        frame_in(ctx, app, 700.0, events)
+    }
+
+    fn frame_in(ctx: &egui::Context, app: &mut App, height: f32, events: Vec<egui::Event>) -> egui::FullOutput {
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(560.0, 700.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(560.0, height))),
             events,
             ..Default::default()
         };
@@ -445,8 +464,6 @@ mod tests {
 
     #[test]
     fn the_conversation_list_marks_one_that_waits_for_an_answer() {
-        use runwick_core::api::assistant::{AssistantCards, CardKind, CardStatus};
-        use runwick_core::api::projects::ById;
         let ctx = egui::Context::default();
         let mut app = App::offline(&ctx);
         let newest = conversation(Tool::Claude, 1, None);
@@ -454,7 +471,7 @@ mod tests {
         older.session.title = "어제 대화".into();
         crate::views::assistant::cards::tests::running(&mut older);
         seed(&mut app, vec![newest.clone(), older.clone()]);
-        let ask = crate::views::assistant::cards::tests::card(CardKind::SessionStop, CardStatus::Waiting, "멈춰요");
+        let ask = card(CardKind::SessionStop, CardStatus::Waiting, "멈춰요");
         app.hub.seed::<AssistantCards>(HostKey::Local, &ById { id: newest.session.id }, vec![]);
         app.hub.seed::<AssistantCards>(HostKey::Local, &ById { id: older.session.id }, vec![ask]);
         crate::views::assistant::open(&mut app, None);
@@ -483,5 +500,107 @@ mod tests {
             ember_dots(&output)
         );
         assert_eq!(app.ui.assistant_session, None, "opening the list switches nothing");
+    }
+
+    /// A conversation in the tab with two questions and their answers, 10 to 4 minutes ago, and
+    /// `cards` made so many minutes ago. `dated`: the host says when messages were written.
+    fn talk(cards: Vec<(f64, Card)>, dated: bool) -> (egui::Context, App, SessionInfo) {
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        let conv = conversation(Tool::Claude, 11, None);
+        seed(&mut app, vec![conv.clone()]);
+        app.hub.seed::<SessionsGet>(HostKey::Local, &ById { id: conv.session.id }, conv.clone());
+        let ago = |minutes: f64| runwick_core::now() - chrono::Duration::seconds((minutes * 60.0) as i64);
+        let said = [
+            (Role::User, "세션 찾아줘", 10.0),
+            (Role::Assistant, "찾았어요", 9.0),
+            (Role::User, "하나 시작해 줘", 5.0),
+            (Role::Assistant, "시작했어요", 4.0),
+        ];
+        let message = |(seq, (role, text, minutes)): (usize, (Role, &str, f64))| ConversationMessage {
+            seq: seq as i64,
+            id: uuid::Uuid::now_v7(),
+            role,
+            text: text.into(),
+            truncated: false,
+            at: dated.then(|| ago(minutes)),
+        };
+        let messages = said.into_iter().enumerate().map(message).collect();
+        app.hub.seed::<RecordsConversationPage>(
+            HostKey::Local,
+            &ConversationQuery { session_id: conv.session.id, before: None },
+            ConversationPage { messages, has_older: false, next_at: None },
+        );
+        let mut cards: Vec<Card> =
+            cards.into_iter().map(|(minutes, card)| Card { created_at: ago(minutes), ..card }).collect();
+        cards.sort_by_key(|c| std::cmp::Reverse(c.created_at));
+        app.hub.seed::<AssistantCards>(HostKey::Local, &ById { id: conv.session.id }, cards);
+        crate::views::assistant::open(&mut app, None);
+        (ctx, app, conv)
+    }
+
+    /// Where the tab shows each of `texts`, after a few frames at `height`.
+    fn tops<const N: usize>(ctx: &egui::Context, app: &mut App, texts: [&str; N]) -> [f32; N] {
+        (0..3).for_each(|_| _ = frame_in(ctx, app, 1100.0, Vec::new()));
+        let output = frame_in(ctx, app, 1100.0, Vec::new());
+        texts.map(|t| find(&output, t).unwrap_or_else(|| panic!("{t} is shown")).top())
+    }
+
+    fn places(count: usize) -> Card {
+        let item = |n| CardItem { label: format!("찾은 세션 {n}"), target: CardTarget::default() };
+        Card { items: (1..=count).map(item).collect(), ..card(CardKind::Results, CardStatus::Done, "세션 목록") }
+    }
+
+    #[test]
+    fn cards_stand_below_the_answer_they_belong_to() {
+        let cards = vec![
+            (9.5, places(2)),
+            (4.5, card(CardKind::SessionStart, CardStatus::Done, "세션 시작 카드")),
+            (0.1, card(CardKind::SessionStop, CardStatus::Waiting, "멈춰도 될까요")),
+        ];
+        let (ctx, mut app, conv) = talk(cards.clone(), true);
+        app.ui.set_conversation((HostKey::Local, conv.session.id), true);
+        let order = [
+            "찾았어요",
+            "세션 목록",
+            "찾은 세션 2",
+            "하나 시작해 줘",
+            "시작했어요",
+            "세션 시작 카드",
+            "세션 상태",
+            "멈춰도 될까요",
+        ];
+        let found = tops(&ctx, &mut app, order);
+        assert!(found.windows(2).all(|w| w[0] < w[1]), "{order:?}: {found:?}");
+
+        // Without the dialogue, or without its times, the cards stay together below the terminal.
+        app.ui.set_conversation((HostKey::Local, conv.session.id), false);
+        let found = tops(&ctx, &mut app, ["멈춰도 될까요", "세션 시작 카드", "세션 목록"]);
+        assert!(found.windows(2).all(|w| w[0] < w[1]), "{found:?}");
+        let (ctx, mut app, conv) = talk(cards, false);
+        app.ui.set_conversation((HostKey::Local, conv.session.id), true);
+        let found = tops(&ctx, &mut app, ["시작했어요", "세션 상태", "멈춰도 될까요", "세션 시작 카드", "세션 목록"]);
+        assert!(found.windows(2).all(|w| w[0] < w[1]), "{found:?}");
+    }
+
+    #[test]
+    fn a_long_list_of_places_opens_in_its_answer() {
+        let (ctx, mut app, conv) = talk(vec![(9.5, places(8))], true);
+        app.ui.set_conversation((HostKey::Local, conv.session.id), true);
+        let [_, _, more] = tops(&ctx, &mut app, ["세션 목록", "찾은 세션 5", "3개 더 보기"]);
+        let output = frame_in(&ctx, &mut app, 1100.0, Vec::new());
+        assert!(find(&output, "찾은 세션 6").is_none());
+        let at = find(&output, "3개 더 보기").unwrap().center();
+        assert!((at.y - more).abs() < 20.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_in(&ctx, &mut app, 1100.0, vec![egui::Event::PointerMoved(at), press(true)]);
+        frame_in(&ctx, &mut app, 1100.0, vec![press(false)]);
+        let [last, less, next] = tops(&ctx, &mut app, ["찾은 세션 8", "접기", "하나 시작해 줘"]);
+        assert!(last < less && less < next);
     }
 }

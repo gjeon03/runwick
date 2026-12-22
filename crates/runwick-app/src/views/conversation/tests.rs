@@ -17,12 +17,14 @@ fn seed(app: &mut App, host: HostKey, id: Uuid, tool: Tool, text: &str) {
         &ConversationQuery { session_id: id, before: None },
         ConversationPage {
             has_older: false,
+            next_at: None,
             messages: vec![ConversationMessage {
                 id: Uuid::new_v4(),
                 seq: 1,
                 role: Role::Assistant,
                 text: text.into(),
                 truncated: false,
+                at: None,
             }],
         },
     );
@@ -154,4 +156,120 @@ fn a_file_opens_above_an_assistant_with_no_selected_workspace_or_a_worker_peek()
         assert!(app.ui.tabset(&ws).is_none());
         app.ui.modal = None;
     }
+}
+
+/// Every text on screen and where its ink is.
+fn texts(f: &FullOutput) -> Vec<(String, Rect)> {
+    fn walk(shape: &Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
+        match shape {
+            Shape::Text(t) if clip.intersects(t.visual_bounding_rect()) => {
+                out.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+            }
+            Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, clip, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    f.shapes.iter().for_each(|s| walk(&s.shape, s.clip_rect, &mut out));
+    out
+}
+
+/// What the conversation view shows of an answer with this text.
+fn answer(text: &str) -> Vec<(String, Rect)> {
+    let ctx = egui::Context::default();
+    let mut app = App::offline(&ctx);
+    let id = Uuid::new_v4();
+    seed(&mut app, HostKey::Local, id, Tool::Claude, text);
+    app.ui.set_conversation((HostKey::Local, id), true);
+    frame(&ctx, &mut app, HostKey::Local, id, vec![]);
+    texts(&frame(&ctx, &mut app, HostKey::Local, id, vec![]))
+}
+
+fn at(shown: &[(String, Rect)], text: &str) -> Rect {
+    shown.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text:?} is shown: {shown:?}")).1
+}
+
+#[test]
+fn a_table_is_drawn_in_columns_inside_the_panel() {
+    let shown = answer(
+        "할 수 있어요.\n\n| 분야 | 할 수 있는 일 |\n|---|---|\n| **프로젝트** | 목록 보기, 폴더 등록, 이름 변경, 즐겨찾기, 보관, 그리고 한 줄에 다 들어가지 않을 만큼 긴 설명 |\n| 노트 | `쓰기` |\n\n끝",
+    );
+    assert!(!shown.iter().any(|(t, _)| t.contains('|') || t.contains("---") || t.contains("**")), "{shown:?}");
+    let (head, value) = (at(&shown, "분야"), at(&shown, "할 수 있는 일"));
+    let (name, note, write) = (at(&shown, "프로젝트"), at(&shown, "노트"), at(&shown, "쓰기"));
+    let long = shown.iter().find(|(t, _)| t.starts_with("목록 보기")).expect("the long cell").1;
+    assert!((head.center().y - value.center().y).abs() < 4.0, "one row: {head} {value}");
+    for (left, right) in [(head, value), (name, long), (note, write)] {
+        assert!(left.right() < right.left(), "columns stay apart: {left} {right}");
+    }
+    assert!((value.left() - long.left()).abs() < 4.0 && (long.left() - write.left()).abs() < 4.0, "one column");
+    assert!(long.height() > name.height() * 1.8, "a long cell wraps");
+    assert!(long.right() <= 390.0, "{long}");
+    assert!(head.bottom() < name.top() && long.bottom() < note.top() && note.bottom() < at(&shown, "끝").top());
+}
+
+#[test]
+fn code_quotes_and_task_lists_keep_their_text_and_shape() {
+    let code = "fn main() {\n    let a = 1 | 2;\n}";
+    let shown =
+        answer(&format!("앞\n\n```rust\n{code}\n```\n\n> 인용한 글\n\n- [x] 끝난 일\n- [ ] 남은 일\n- 그냥 항목"));
+    let (before, code, quote) = (at(&shown, "앞"), at(&shown, code), at(&shown, "인용한 글"));
+    assert!(before.left() < code.left() && before.left() < quote.left(), "set in: {before} {code} {quote}");
+    for text in ["끝난 일", "남은 일", "그냥 항목"] {
+        at(&shown, text);
+    }
+    let marker = |text: &str| {
+        let item = at(&shown, text);
+        shown
+            .iter()
+            .find(|(t, r)| t != text && (r.center().y - item.center().y).abs() < 6.0 && r.right() < item.left())
+            .unwrap_or_else(|| panic!("a marker before {text}: {shown:?}"))
+            .0
+            .clone()
+    };
+    let marks = [marker("끝난 일"), marker("남은 일"), marker("그냥 항목")];
+    assert!(marks[0] != marks[1] && marks[1] != marks[2] && marks[2] == "•", "{marks:?}");
+}
+
+#[test]
+fn a_wrapped_list_item_keeps_its_indent_and_ranges_keep_their_tildes() {
+    let long = "첫 항목은 좁은 화면에서 여러 줄로 접힐 만큼 길게 써서 둘째 줄이 어디서 시작하는지 볼 수 있게 해요";
+    let shown = answer(&format!("1. {long}\n2. 둘째\n   - 안쪽\n\n12~13일과 14~15일, ~~취소한 말~~"));
+    let (first, second, inner) = (at(&shown, long), at(&shown, "둘째"), at(&shown, "안쪽"));
+    assert!(first.height() > second.height() * 1.8);
+    assert!(at(&shown, "1.").right() < first.left(), "the number stands before every line");
+    assert!((first.left() - second.left()).abs() < 4.0 && second.left() + 8.0 < inner.left());
+    at(&shown, "12~13일과 14~15일, 취소한 말");
+}
+
+#[test]
+fn the_whole_of_a_cut_answer_keeps_its_formatting() {
+    let ctx = egui::Context::default();
+    let mut app = App::offline(&ctx);
+    let (host, id) = (HostKey::Local, Uuid::new_v4());
+    seed(&mut app, host, id, Tool::Claude, "");
+    let message = ConversationMessage {
+        seq: 1,
+        id: Uuid::new_v4(),
+        role: Role::Assistant,
+        text: "앞부분".into(),
+        truncated: true,
+        at: None,
+    };
+    app.hub.seed::<RecordsMessageTextPage>(
+        host,
+        &MessageTextQuery { session_id: id, id: message.id, offset: 0 },
+        MessageTextPage { text: "| 가 | 나 |\n|---|---|\n| 1 | 2 |".into(), next_offset: None },
+    );
+    app.hub.seed::<RecordsConversationPage>(
+        host,
+        &ConversationQuery { session_id: id, before: None },
+        ConversationPage { has_older: false, next_at: None, messages: vec![message] },
+    );
+    app.ui.set_conversation((host, id), true);
+    frame(&ctx, &mut app, host, id, vec![]);
+    let cut = frame(&ctx, &mut app, host, id, vec![]);
+    let whole = texts(&click(&ctx, &mut app, host, id, label(&cut, "메시지 전문 읽기").unwrap()));
+    assert!((at(&whole, "가").center().y - at(&whole, "나").center().y).abs() < 4.0, "{whole:?}");
+    assert!(!whole.iter().any(|(t, _)| t.contains('|')), "{whole:?}");
 }

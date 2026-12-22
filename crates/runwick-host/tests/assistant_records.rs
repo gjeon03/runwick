@@ -135,7 +135,7 @@ async fn read_returns_the_last_lines_in_order_and_search_finds_them() {
     let found = ctl::<CtlSearch>(&t, me, search("needle")).await.unwrap();
     assert_eq!(found.total, 33);
     let results: Vec<Card> = cards_of(&t, me).await.into_iter().filter(|c| c.kind == CardKind::Results).collect();
-    assert_eq!((results.len(), results[0].items.len()), (1, 2));
+    assert_eq!(results.iter().map(|c| c.items.len()).collect::<Vec<_>>(), [2, 1, 1], "one for each search");
     for empty in ["", "  \n"] {
         let e = ctl::<CtlSearch>(&t, me, search(empty)).await.unwrap_err();
         assert_eq!(e.code, codes::INVALID);

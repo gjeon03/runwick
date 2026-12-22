@@ -17,10 +17,15 @@
 //!   answers; the cards are read again whenever the host reports a change of its `assistant`
 //!   topic. [멈추기] on a place goes through the window's own stop confirmation.
 //!
+//! - While the tab shows the dialogue, the strip keeps only the cards that wait; the others
+//!   stand below the answers they belong to ([`inline`]).
+//!
 //! Verification names: `assistant:card:<n>:{allow,deny,move,undo,expand}` for the n-th card from
 //! the top (from 0), `assistant:card:<n>:{move,stop}:<i>` for its i-th place, and
-//! `assistant:cards:all` for `모두 보기` and `접기`.
+//! `assistant:cards:all` for `모두 보기` and `접기`. In the dialogue a card's names start with
+//! `assistant:inline:<id>`, and `:more` is its `더 보기`.
 
+pub mod inline;
 mod text;
 
 use crate::App;
@@ -82,6 +87,8 @@ pub struct Strip {
     /// Cards with an answer or an undo on its way to the host. An answer is kept while the
     /// card waits, an undo while it can be undone (until the card read again shows the change).
     busy: HashMap<Uuid, Pending>,
+    /// Lists in the dialogue that show all their places.
+    open: HashSet<Uuid>,
     texts: text::Memo,
     /// The buttons drawn in the last frame (tests).
     #[cfg(test)]
@@ -173,6 +180,8 @@ enum Act {
     /// Expand the strip; for a waiting card's `펼치기`, that card.
     Expand(Option<Uuid>),
     Collapse,
+    /// Show all places of a list in the dialogue, or only its first ones again.
+    More(Uuid),
 }
 
 /// What the strip shows, top to bottom.
@@ -274,9 +283,8 @@ pub fn unseen(app: &mut App) -> Option<SessionId> {
     asking(app).into_iter().find(|id| !open || Some(*id) != shown)
 }
 
-/// Draw the strip in `rect` (from [`super::card_area`]) and carry out what was pressed.
-pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, cards: &[Card]) {
-    let now = ui.input(|i| i.time);
+/// Once a frame, before any of the conversation's `cards` is drawn: forget what is over.
+pub fn begin(app: &mut App, cards: &[Card]) {
     let st = &mut app.feat.assistant.strip;
     #[cfg(test)]
     st.drawn.clear();
@@ -294,10 +302,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, cards: &[Card]) {
                 }
         })
     });
+    st.open.retain(|id| cards.iter().any(|c| c.id == *id));
     if st.expanded_for.is_some_and(|id| !waiting.contains(&id)) {
         (st.expanded, st.expanded_for) = (false, None);
     }
-    let expanded = st.expanded;
+}
+
+/// Draw the strip in `rect` (from [`super::card_area`]) and carry out what was pressed.
+pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, cards: &[Card]) {
+    let now = ui.input(|i| i.time);
+    let expanded = expanded(app);
     let plan = plan(cards, expanded);
     let mut acts = Vec::new();
     let conversation = cards.first().map(|c| c.assistant_id);
@@ -312,8 +326,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, cards: &[Card]) {
         for (n, entry) in plan.entries.iter().enumerate() {
             match entry {
                 Entry::Waiting(card) => waiting_card(app, ui, n, card, expanded, now, &mut acts),
-                Entry::Row(card) => row(app, ui, n, card, &mut acts),
-                Entry::Places(card, places) => list(app, ui, n, card, *places, &mut acts),
+                Entry::Row(card) => row(app, ui, &format!("assistant:card:{n}"), card, &mut acts),
+                Entry::Places(card, places) => {
+                    list(app, ui, &format!("assistant:card:{n}"), card, *places, &mut acts);
+                }
             }
         }
         if plan.hidden > 0 || expanded {
@@ -351,6 +367,11 @@ fn apply(app: &mut App, cards: &[Card], act: Act) {
         Act::Stop(session) => app.shell.modal.ask_stop(HostKey::Local, session),
         Act::Expand(card) => (st.expanded, st.expanded_for) = (true, card),
         Act::Collapse => (st.expanded, st.expanded_for) = (false, None),
+        Act::More(id) => {
+            if !st.open.remove(&id) {
+                st.open.insert(id);
+            }
+        }
     }
 }
 
@@ -531,8 +552,9 @@ fn waiting_card(
     }
 }
 
-/// A card that asks nothing: what it is, what happened, where it leads.
-fn row(app: &mut App, ui: &mut egui::Ui, n: usize, card: &Card, acts: &mut Vec<Act>) {
+/// A card that asks nothing: what it is, what happened, where it leads. Its buttons are called
+/// `name:<button>`.
+fn row(app: &mut App, ui: &mut egui::Ui, name: &str, card: &Card, acts: &mut Vec<Act>) {
     let ctx = ui.ctx().clone();
     let why = reason(card);
     let width = ui.available_width();
@@ -559,7 +581,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, n: usize, card: &Card, acts: &mut Vec<A
             &mut right,
             buttons,
             (card.id, "move"),
-            format!("assistant:card:{n}:move"),
+            format!("{name}:move"),
             "이동",
             false,
             true,
@@ -577,7 +599,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, n: usize, card: &Card, acts: &mut Vec<A
             &mut right,
             buttons,
             (card.id, "undo"),
-            format!("assistant:card:{n}:undo"),
+            format!("{name}:undo"),
             "취소",
             false,
             !busy,
@@ -603,8 +625,9 @@ fn row(app: &mut App, ui: &mut egui::Ui, n: usize, card: &Card, acts: &mut Vec<A
     }
 }
 
-/// Places the assistant found, each with [이동], and [멈추기] for a session that runs.
-fn list(app: &mut App, ui: &mut egui::Ui, n: usize, card: &Card, places: usize, acts: &mut Vec<Act>) {
+/// Places the assistant found, each with [이동]; a session also with its CLI and what it does or
+/// when it was last used, and [멈추기] while it runs.
+fn list(app: &mut App, ui: &mut egui::Ui, name: &str, card: &Card, places: usize, acts: &mut Vec<Act>) {
     let ctx = ui.ctx().clone();
     let width = ui.available_width();
     let (head, _) = ui.allocate_exact_size(Vec2::new(width, ROW), Sense::hover());
@@ -619,7 +642,7 @@ fn list(app: &mut App, ui: &mut egui::Ui, n: usize, card: &Card, places: usize, 
         Rect::from_min_max(Pos2::new(head.left() + 36.0, head.top()), Pos2::new(head.right() - 12.0, head.bottom()));
     one_line(&mut app.feat.assistant.strip, ui, &ctx, text, &card.summary, font(12.5), c::TEXT);
     for (i, item) in card.items.iter().take(places).enumerate() {
-        let runs = item.target.session_id.filter(|s| runs(app, *s));
+        let session = item.target.session_id.and_then(|id| known(app, id));
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ITEM), Sense::hover());
         let cy = rect.center().y;
         let mut right = rect.right() - 12.0;
@@ -633,7 +656,7 @@ fn list(app: &mut App, ui: &mut egui::Ui, n: usize, card: &Card, places: usize, 
                 &mut right,
                 buttons,
                 key,
-                format!("assistant:card:{n}:move:{i}"),
+                format!("{name}:move:{i}"),
                 "이동",
                 false,
                 true,
@@ -643,14 +666,15 @@ fn list(app: &mut App, ui: &mut egui::Ui, n: usize, card: &Card, places: usize, 
         {
             acts.push(Act::Go(item.target.clone()));
         }
-        if let Some(session) = runs
+        if let Some((id, _, status)) = &session
+            && status.alive
             && button(
                 app,
                 ui,
                 &mut right,
                 buttons,
                 (card.id, "stop", i),
-                format!("assistant:card:{n}:stop:{i}"),
+                format!("{name}:stop:{i}"),
                 "멈추기",
                 false,
                 true,
@@ -658,7 +682,19 @@ fn list(app: &mut App, ui: &mut egui::Ui, n: usize, card: &Card, places: usize, 
                 "",
             )
         {
-            acts.push(Act::Stop(session));
+            acts.push(Act::Stop(*id));
+        }
+        if let Some((_, info, status)) = &session {
+            let badge = Rect::from_center_size(Pos2::new(rect.left() + 22.0, cy), Vec2::splat(18.0));
+            crate::theme::paint_tool_badge(ui.painter(), badge, info.session.tool, c::CONTROL);
+            let state = if status.alive {
+                status.label.clone()
+            } else {
+                data::ago(data::last_activity(&info.session, info.live.as_ref()))
+            };
+            let galley = ui.painter().layout_no_wrap(state, font(11.5), c::TEXT_3);
+            right -= galley.size().x + 4.0;
+            ui.painter().galley(Pos2::new(right, cy - galley.size().y / 2.0), galley, c::TEXT_3);
         }
         let text = Rect::from_min_max(Pos2::new(rect.left() + 36.0, rect.top()), Pos2::new(right - 8.0, rect.bottom()));
         one_line(&mut app.feat.assistant.strip, ui, &ctx, text, &item.label, font(12.0), c::TEXT_2);
@@ -666,26 +702,26 @@ fn list(app: &mut App, ui: &mut egui::Ui, n: usize, card: &Card, places: usize, 
 }
 
 fn foot(app: &mut App, ui: &mut egui::Ui, hidden: usize, expanded: bool, acts: &mut Vec<Act>) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), FOOT), Sense::hover());
     let label = if expanded { "접기".to_string() } else { format!("모두 보기 · {hidden}개 더") };
-    let mut right = rect.right() - 12.0;
-    let area = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), BUTTON_H));
     let tip = if expanded { "띠를 줄여요" } else { "모든 카드를 봐요" };
-    if button(
-        app,
-        ui,
-        &mut right,
-        area,
-        "assistant-cards-all",
-        "assistant:cards:all".into(),
-        &label,
-        false,
-        true,
-        tip,
-        "",
-    ) {
+    if wide_button(app, ui, "assistant-cards-all", "assistant:cards:all".into(), &label, tip) {
         acts.push(if expanded { Act::Collapse } else { Act::Expand(None) });
     }
+}
+
+/// A line with only a button at its right end.
+fn wide_button(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    name: String,
+    label: &str,
+    tip: &str,
+) -> bool {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), FOOT), Sense::hover());
+    let mut right = rect.right() - 12.0;
+    let area = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), BUTTON_H));
+    button(app, ui, &mut right, area, key, name, label, false, true, tip, "")
 }
 
 /// A small button at the right end of `area`, left of `right`, which moves left past it. Its
@@ -834,10 +870,11 @@ fn leads(target: &CardTarget) -> bool {
     target.project_id.is_some() || target.workspace_id.is_some() || target.session_id.is_some()
 }
 
-/// A session of this computer whose process is alive.
-fn runs(app: &mut App, session: SessionId) -> bool {
-    let Some(info) = app.hub.query::<SessionsGet>(HostKey::Local, &ById { id: session }).data else { return false };
-    data::status(&info.session, data::live_of(app, HostKey::Local, &info).as_ref()).alive
+/// A session of this computer and what it does now, once the window knows it.
+fn known(app: &mut App, id: SessionId) -> Option<(SessionId, Arc<SessionInfo>, data::Status)> {
+    let info = app.hub.query::<SessionsGet>(HostKey::Local, &ById { id }).data?;
+    let status = data::status(&info.session, data::live_of(app, HostKey::Local, &info).as_ref());
+    Some((id, info, status))
 }
 
 /// Why nothing, or not all, was done: the dimmed line under a card.
@@ -967,6 +1004,7 @@ pub(crate) mod tests {
             };
             let (app, cards) = (&mut self.app, &self.cards);
             let mut output = self.ctx.run_ui(input, |ui| {
+                begin(app, cards);
                 show(app, ui, strip, cards);
                 crate::shell::toasts::show(app, ui.ctx());
             });

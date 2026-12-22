@@ -434,18 +434,17 @@ async fn results_keep_the_first_twenty_places() {
     assert_eq!(only_card(&host, me), card);
 }
 
-/// Lists are not what the assistant did: they must not push those cards out of the list.
+/// Each answer keeps its list, but lists are not what the assistant did: however many there are,
+/// they must not push those cards out of what is listed.
 #[tokio::test]
-async fn a_conversation_keeps_only_its_newest_results() {
+async fn a_conversation_keeps_its_newest_twenty_results() {
     let (host, me, other) = (test_host(), Uuid::now_v7(), Uuid::now_v7());
     let item = || vec![CardItem { label: "s".into(), target: session_target(Uuid::now_v7()) }];
     let kept = done(&host, me, CardKind::SessionStart, session_target(Uuid::now_v7()));
     let elsewhere = record_results(&host, other, "세션 1개".into(), item()).unwrap();
-    let mut newest = None;
-    for _ in 0..3 {
-        newest = Some(record_results(&host, me, "세션 1개".into(), item()).unwrap());
-    }
-    assert_eq!(list(&host.store, me).unwrap(), vec![newest.unwrap(), kept]);
+    let made: Vec<Card> = (0..123).map(|_| record_results(&host, me, "세션 1개".into(), item()).unwrap()).collect();
+    let want: Vec<Card> = made.into_iter().rev().take(20).chain([kept]).collect();
+    assert_eq!(list(&host.store, me).unwrap(), want);
     assert_eq!(only_card(&host, other), elsewhere);
 }
 

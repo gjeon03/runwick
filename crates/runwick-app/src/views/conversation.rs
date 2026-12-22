@@ -9,6 +9,7 @@ use crate::client::HostKey;
 use crate::state::WsKey;
 use crate::theme::{self, c};
 use egui::{Align, Layout, Rect, RichText, Ui, UiBuilder, pos2};
+use runwick_core::api::assistant::Card;
 use runwick_core::api::projects::ById;
 use runwick_core::api::sessions::{Phase, SessionId, SessionsGet};
 
@@ -19,7 +20,25 @@ fn region(ui: &mut Ui, rect: Rect, name: &'static str) -> Ui {
     child
 }
 
+/// Whether the view draws the cards given to [`show_with_cards`]: it shows the dialogue, and the
+/// host says when its messages were written (known once a page was drawn).
+pub fn places_cards(app: &App, ctx: &egui::Context, host: HostKey, session: SessionId) -> bool {
+    app.ui.shows_conversation((host, session)) && transcript::places_cards(ctx, host, session)
+}
+
 pub fn show(app: &mut App, ui: &mut Ui, host: HostKey, session: SessionId, connection_chip: bool) {
+    show_with_cards(app, ui, host, session, connection_chip, &[]);
+}
+
+/// [`show`] for a conversation with the assistant, whose `cards` stand with the answers.
+pub fn show_with_cards(
+    app: &mut App,
+    ui: &mut Ui,
+    host: HostKey,
+    session: SessionId,
+    connection_chip: bool,
+    cards: &[Card],
+) {
     let area = ui.max_rect();
     let info = app.hub.query::<SessionsGet>(host, &ById { id: session }).data;
     let Some(info) = info.filter(|s| s.session.tool.is_agent()) else {
@@ -92,7 +111,7 @@ pub fn show(app: &mut App, ui: &mut Ui, host: HostKey, session: SessionId, conne
             let mut page = region(ui, history, "session-conversation");
             let ws = WsKey { host, id: info.session.workspace_id };
             let had_modal = app.ui.modal.is_some();
-            transcript::show(app, &mut page, ws, &info, input_id);
+            transcript::show(app, &mut page, ws, &info, input_id, cards);
             if !had_modal && matches!(app.ui.modal, Some(crate::state::Modal::FilePreview { .. })) {
                 app.feat.docs.preview_return_focus = Some(input_id);
             }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::records::conversation::{PREVIEW_BYTES, ROWS, TEXT_BYTES, page, select, text};
+use crate::records::conversation::{ANSWER_BYTES, PREVIEW_BYTES, ROWS, TEXT_BYTES, page, select, text};
 use runwick_core::rpc::codes;
 use rusqlite::params;
 
@@ -133,4 +133,37 @@ async fn a_paste_larger_than_a_wire_frame_is_readable_in_bounded_window_response
     let result = router.dispatch(ctx, RecordsMessageTextPage::NAME, end).await.unwrap();
     let last: MessageTextPage = serde_json::from_value(result).unwrap();
     assert_eq!(last, MessageTextPage { text: "0000000".into(), next_offset: None });
+}
+
+#[test]
+fn a_long_answer_is_read_whole_and_a_long_paste_is_not() {
+    let d = data();
+    let answer = format!("{}끝", "| 표 | 값 |\n".repeat(ANSWER_BYTES / 16));
+    assert!(answer.len() > PREVIEW_BYTES * 4 && answer.len() < ANSWER_BYTES);
+    let set =
+        |id, text: &str| d.store.with(|c| c.execute("UPDATE messages SET text=?1 WHERE id=?2", params![text, id]));
+    set(d.ids[0], &answer).unwrap();
+    set(d.ids[1], &answer).unwrap();
+    set(d.ids[3], &"x".repeat(ANSWER_BYTES + 1)).unwrap();
+    let read = page(&d.store, &ConversationQuery { session_id: d.session, before: None }).unwrap().messages;
+    assert_eq!((read[0].text.len() <= PREVIEW_BYTES, read[0].truncated), (true, true), "what the person pasted");
+    assert_eq!((read[1].text.as_str(), read[1].truncated), (answer.as_str(), false));
+    assert_eq!((read[2].text.len(), read[2].truncated), (ANSWER_BYTES, true));
+}
+
+#[test]
+fn a_page_says_when_its_messages_and_the_next_one_were_written() {
+    let d = data();
+    let ts = |s: &str| Some(crate::store::ts_from_sql(s));
+    let newest = page(&d.store, &ConversationQuery { session_id: d.session, before: None }).unwrap();
+    let written: Vec<_> = newest.messages.iter().map(|m| m.at).collect();
+    let [asked, found, fixed] =
+        ["2026-11-05T02:01:00.000Z", "2026-11-05T02:04:00.000Z", "2026-11-05T02:05:00.000Z"].map(ts);
+    assert_eq!((written, newest.next_at), (vec![asked, found, fixed], None));
+    let last = &newest.messages[2];
+    let before = |seq, id| ConversationQuery { session_id: d.session, before: Some(ConversationCursor { seq, id }) };
+    let older = page(&d.store, &before(last.seq, last.id)).unwrap();
+    assert_eq!((older.messages.len(), older.next_at), (2, fixed), "a tool call between them does not count");
+    // Past the last message, as a reader that stays on a page asks.
+    assert_eq!(page(&d.store, &before(last.seq + 1, Uuid::nil())).unwrap().next_at, None);
 }

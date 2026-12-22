@@ -1,22 +1,29 @@
 //! Read the person's main dialogue in transcript order. SQLite returns bounded byte
 //! slices so a single pasted file cannot fill a wire frame or a Rust message list.
 use super::{Store, db, db_err};
+use crate::store::ts_from_sql;
 use runwick_core::api::records::*;
 use runwick_core::rpc::RpcError;
 use rusqlite::{Connection, MAIN_DB, OptionalExtension, params};
 
 pub(super) const ROWS: usize = 24;
+/// What a page holds of a message the person sent, which may be a whole pasted file.
 pub(super) const PREVIEW_BYTES: usize = 2048;
+/// What a page holds of an answer: enough to draw a usual one whole, its tables and code included.
+pub(super) const ANSWER_BYTES: usize = 16 * 1024;
 pub(super) const TEXT_BYTES: usize = 16 * 1024;
 
 pub(super) fn select(older: bool) -> String {
     let before = if older { "AND (seq,id) < (?3,?4)" } else { "" };
     format!(
-        "SELECT id, seq, role, rid
+        "SELECT id, seq, role, rid, at
          FROM messages WHERE session_id=?1 AND sidechain=0 AND role IN ('user','assistant')
          {before} ORDER BY seq DESC, id DESC LIMIT ?2"
     )
 }
+
+const NEXT: &str = "SELECT at FROM messages WHERE session_id=?1 AND sidechain=0 AND role IN ('user','assistant')
+     AND (seq,id) >= (?2,?3) ORDER BY seq, id LIMIT 1";
 
 pub(super) fn page(store: &Store, q: &ConversationQuery) -> Result<ConversationPage, RpcError> {
     store
@@ -39,19 +46,29 @@ pub(super) fn page(store: &Store, q: &ConversationQuery) -> Result<ConversationP
                     page.has_older = true;
                     break;
                 }
-                let (_, bytes) = read_section(&tx, row.get(3)?, 0, PREVIEW_BYTES)?;
-                let (text, truncated) = utf8_prefix(&bytes, PREVIEW_BYTES).map_err(|error| {
+                let role = db::role_from_sql(&row.get::<_, String>(2)?);
+                let cap = if role == Role::Assistant { ANSWER_BYTES } else { PREVIEW_BYTES };
+                let (_, bytes) = read_section(&tx, row.get(3)?, 0, cap)?;
+                let (text, truncated) = utf8_prefix(&bytes, cap).map_err(|error| {
                     rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Blob, Box::new(error))
                 })?;
                 page.messages.push(ConversationMessage {
                     id: row.get(0)?,
                     seq: row.get(1)?,
-                    role: db::role_from_sql(&row.get::<_, String>(2)?),
+                    role,
                     text,
                     truncated,
+                    at: Some(ts_from_sql(&row.get::<_, String>(4)?)),
                 });
             }
             page.messages.reverse();
+            if let Some(cursor) = q.before {
+                page.next_at = tx
+                    .prepare_cached(NEXT)?
+                    .query_row(params![q.session_id, cursor.seq, cursor.id], |r| r.get::<_, String>(0))
+                    .optional()?
+                    .map(|at| ts_from_sql(&at));
+            }
             Ok(Some(page))
         })
         .map_err(db_err)?
