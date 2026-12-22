@@ -18,6 +18,9 @@ pub struct Spec {
     pub args: Vec<OsString>,
     pub env: Vec<(String, String)>,
     pub cwd: PathBuf,
+    /// Input and output are pipes; only what the program writes to its error output is in the
+    /// terminal, which it still has.
+    pub piped: bool,
 }
 
 pub struct Spawned {
@@ -27,6 +30,8 @@ pub struct Spawned {
     pub reader: File,
     /// Blocking writer of program input.
     pub writer: File,
+    /// What a [`Spec::piped`] program writes.
+    pub output: Option<File>,
 }
 
 /// Owns the child between exec and the commit of its session record. Its launch token has
@@ -80,8 +85,8 @@ pub fn spawn(spec: &Spec, cols: u16, rows: u16) -> io::Result<Spawned> {
         .env_clear()
         .envs(spec.env.iter().map(|(k, v)| (k, v)))
         .current_dir(&spec.cwd)
-        .stdin(Stdio::from(slave.try_clone()?))
-        .stdout(Stdio::from(slave.try_clone()?))
+        .stdin(if spec.piped { Stdio::piped() } else { Stdio::from(slave.try_clone()?) })
+        .stdout(if spec.piped { Stdio::piped() } else { Stdio::from(slave.try_clone()?) })
         .stderr(Stdio::from(slave));
     let end = descriptors_end();
     unsafe {
@@ -90,7 +95,7 @@ pub fn spawn(spec: &Spec, cols: u16, rows: u16) -> io::Result<Spawned> {
             if libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
-            if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+            if libc::ioctl(2, libc::TIOCSCTTY as _, 0) == -1 {
                 return Err(io::Error::last_os_error());
             }
             for sig in [
@@ -123,11 +128,13 @@ pub fn spawn(spec: &Spec, cols: u16, rows: u16) -> io::Result<Spawned> {
     // Once the program exists, returning its handles must not fail and orphan the child.
     let reader = File::from(master.try_clone()?);
     let writer = File::from(master.try_clone()?);
-    let child = cmd.spawn()?;
+    let mut child = cmd.spawn()?;
     // `cmd` still holds the slave descriptors; dropping it closes them in this process so the
     // reader sees end-of-file once the program and its children are gone.
     drop(cmd);
-    Ok(Spawned { child, master, reader, writer })
+    let writer = child.stdin.take().map_or(writer, |pipe| File::from(OwnedFd::from(pipe)));
+    let output = child.stdout.take().map(|pipe| File::from(OwnedFd::from(pipe)));
+    Ok(Spawned { child, master, reader, writer, output })
 }
 
 /// How many descriptors other threads may open between [`descriptors_end`] and the fork.
@@ -393,6 +400,7 @@ mod tests {
             args: vec!["-c".into(), "stty size; echo \"[$FOO]\"; read x; echo got:$x".into()],
             env: vec![("FOO".into(), "bar".into()), ("PATH".into(), "/usr/bin:/bin".into())],
             cwd: std::env::temp_dir(),
+            piped: false,
         };
         let mut s = spawn(&spec, 91, 17).unwrap();
         s.writer.write_all(b"hello\r").unwrap();
@@ -437,8 +445,13 @@ mod tests {
         assert!(descriptors_end() > far);
         let far = unsafe { OwnedFd::from_raw_fd(far) };
 
-        let spec =
-            Spec { program: "/bin/sleep".into(), args: vec!["600".into()], env: Vec::new(), cwd: std::env::temp_dir() };
+        let spec = Spec {
+            program: "/bin/sleep".into(),
+            args: vec!["600".into()],
+            env: Vec::new(),
+            cwd: std::env::temp_dir(),
+            piped: false,
+        };
         let mut s = spawn(&spec, 80, 24).unwrap();
         drop((write, far));
         // Longer than any other process lives that another test may have started just then.
@@ -458,6 +471,7 @@ mod tests {
             args: Vec::new(),
             env: Vec::new(),
             cwd: std::env::temp_dir(),
+            piped: false,
         };
         assert_eq!(spawn(&spec, 80, 24).err().map(|e| e.kind()), Some(io::ErrorKind::NotFound));
     }

@@ -3,6 +3,7 @@
 //! ([`card_area`]).
 //! Without a conversation of this computer, the tab offers to start one.
 
+use super::chat::{self, Face};
 use super::{CHOICES, inherit_from, pick};
 use crate::App;
 use crate::client::HostKey;
@@ -12,6 +13,7 @@ use crate::terminal::verify;
 use crate::theme::{self, Seg, c, font, icon, icon_font, medium, semibold, ty};
 use egui::{Align2, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, UiBuilder, Vec2};
 use runwick_core::api::assistant::{Card, CardStatus};
+use runwick_core::api::chat::Mode;
 use runwick_core::api::sessions::{SessionId, SessionInfo, Tool};
 
 const HEAD: f32 = 40.0;
@@ -61,20 +63,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         top = rect.bottom();
     }
     let Some(conv) = shown else {
-        empty(app, ui, Rect::from_min_max(Pos2::new(area.left(), top), area.max), first);
+        empty(app, ui, Rect::from_min_max(Pos2::new(area.left(), top), area.max));
         return;
     };
     if app.feat.assistant.picking {
         let rect = Rect::from_min_max(Pos2::new(area.left(), top), area.max);
         // Shown from this computer: it hands its work over and the new one is not the first.
         let inherit = inherit_from(Some(&conv)).is_some();
-        let used = ui
-            .scope_builder(UiBuilder::new().max_rect(rect), |ui| picker(app, ui, first && !inherit, inherit))
-            .response;
+        let used = ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| picker(app, ui, inherit)).response;
         ui.painter().hline(area.x_range(), used.rect.bottom() - 0.5, Stroke::new(1.0, c::LINE));
         top = used.rect.bottom();
     }
-    if first && conv.session.tool == Tool::Claude && conv.session.origin_device.is_none() {
+    let face = chat::face(app, &conv);
+    if first && conv.session.tool == Tool::Claude && matches!(face, Face::Terminal | Face::Saved) {
         let line = Rect::from_min_size(Pos2::new(area.left(), top), Vec2::new(area.width(), NOTE_LINE));
         ui.painter().text(
             Pos2::new(line.left() + 20.0, line.center().y),
@@ -89,18 +90,24 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         top = line.bottom();
     }
+    let rest = Rect::from_min_max(Pos2::new(area.left(), top), area.max);
     let cards = super::cards::of(app, &conv);
-    super::cards::begin(app, &cards);
+    match face {
+        Face::Waiting => return chat::show_waiting(app, ui, rest, conv.session.id),
+        Face::Chat => return chat::show(app, ui, rest, &conv, &cards),
+        Face::Terminal | Face::Saved => {}
+    }
+    super::cards::begin(app, &cards, None);
     // In the dialogue the others stand with their answers.
     let mut below = cards.clone();
-    if crate::views::conversation::places_cards(app, ui.ctx(), HostKey::Local, conv.session.id) {
+    if face == Face::Saved && crate::views::conversation::places_cards(app, ui.ctx(), HostKey::Local, conv.session.id) {
         std::sync::Arc::make_mut(&mut below).retain(|c| c.status == CardStatus::Waiting);
     }
     let strip = super::cards::strip_height(&below, super::cards::expanded(app));
-    let (terminal, strip) = card_area(Rect::from_min_max(Pos2::new(area.left(), top), area.max), strip);
-    show_terminal(app, ui, terminal, conv.session.id, &cards);
+    let (terminal, strip) = card_area(rest, strip);
+    show_terminal(app, ui, terminal, conv.session.id, &cards, face);
     if strip.height() > 0.0 {
-        super::cards::show(app, ui, strip, &below);
+        super::cards::show(app, ui, strip, &below, None);
     }
 }
 
@@ -115,7 +122,7 @@ pub fn card_area(rect: Rect, strip: f32) -> (Rect, Rect) {
     )
 }
 
-fn show_terminal(app: &mut App, ui: &mut egui::Ui, rect: Rect, session: SessionId, cards: &[Card]) {
+fn show_terminal(app: &mut App, ui: &mut egui::Ui, rect: Rect, session: SessionId, cards: &[Card], face: Face) {
     if std::mem::take(&mut app.feat.assistant.focus) {
         // The panel head (or a center terminal) holds focus now; the terminal takes it when drawn.
         ui.ctx().memory_mut(|m| {
@@ -127,7 +134,11 @@ fn show_terminal(app: &mut App, ui: &mut egui::Ui, rect: Rect, session: SessionI
     }
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(("assistant-term", session)));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
-    crate::views::conversation::show_with_cards(app, &mut child, HostKey::Local, session, true, cards);
+    if face == Face::Terminal {
+        crate::terminal::show_in_rect(app, &mut child, HostKey::Local, session, rect, true);
+    } else {
+        crate::views::conversation::show_with_cards(app, &mut child, HostKey::Local, session, true, cards);
+    }
 }
 
 fn head(app: &mut App, ui: &mut egui::Ui, rect: Rect, list: &[SessionInfo], shown: Option<&SessionInfo>) {
@@ -147,6 +158,9 @@ fn head(app: &mut App, ui: &mut egui::Ui, rect: Rect, list: &[SessionInfo], show
             ui.interact(r, ui.scope_id().with("assistant-device"), Sense::hover())
                 .on_hover_text(format!("{device}에서 동기화한 기록 · 읽기 전용"));
         }
+    }
+    if let Some(s) = shown {
+        mode_switch(app, ui, rect, s);
     }
     let buttons = rect.shrink2(Vec2::new(10.0, 0.0));
     let layout = egui::Layout::right_to_left(egui::Align::Center);
@@ -179,6 +193,30 @@ fn head(app: &mut App, ui: &mut egui::Ui, rect: Rect, list: &[SessionInfo], show
             app.feat.assistant.picking = false;
         }
     });
+}
+
+/// `채팅 | 터미널`, next to the name of the CLI: how the conversation shown runs.
+fn mode_switch(app: &mut App, ui: &mut egui::Ui, rect: Rect, shown: &SessionInfo) {
+    let selected = match chat::face(app, shown) {
+        Face::Chat => 0,
+        Face::Terminal => 1,
+        Face::Waiting | Face::Saved => return,
+    };
+    let name = widgets::text_width(ui, shown.session.tool.label(), medium(12.5));
+    let at = Rect::from_min_max(Pos2::new(rect.left() + 52.0 + name, rect.top()), rect.max);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let ready = !chat::changing(app, shown.session.id);
+    let mut child = ui.new_child(UiBuilder::new().max_rect(at).id_salt("assistant-mode").layout(layout));
+    let items = [Seg::text("채팅"), Seg::text("터미널")];
+    let clicked = child.add_enabled_ui(ready, |ui| theme::segmented(ui, &items, selected, 22.0)).inner;
+    let used = child.min_rect();
+    let (chat, terminal) = used.split_left_right_at_fraction(0.46);
+    verify::target("assistant:mode:chat", chat);
+    verify::target("assistant:mode:terminal", terminal);
+    if let Some(i) = clicked {
+        let mode = if i == 0 { Mode::Chat } else { Mode::Terminal };
+        chat::set_mode(app, shown.session.id, mode);
+    }
 }
 
 /// `이전 대화 ▾`: a pill with a chevron that opens the list of conversations; with a dot when
@@ -250,7 +288,7 @@ fn history_row(ui: &mut egui::Ui, conv: &SessionInfo, on: bool, asks: bool) -> e
 }
 
 /// No conversation of this computer to show: what the assistant is and how to start it.
-fn empty(app: &mut App, ui: &mut egui::Ui, rect: Rect, first: bool) {
+fn empty(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
     let inner = rect.shrink2(Vec2::new(20.0, 0.0));
     let layout = egui::Layout::top_down(egui::Align::Min);
     ui.scope_builder(UiBuilder::new().max_rect(inner).layout(layout), |ui| {
@@ -265,12 +303,12 @@ fn empty(app: &mut App, ui: &mut egui::Ui, rect: Rect, first: bool) {
         choose_tool(app, ui);
         ui.add_space(4.0);
         start_button(app, ui, "비서 시작");
-        tool_note(app, ui, first);
+        tool_note(app, ui);
     });
 }
 
 /// `새 대화`: pick the CLI and start; the conversation shown hands its open work over.
-fn picker(app: &mut App, ui: &mut egui::Ui, first: bool, inherit: bool) {
+fn picker(app: &mut App, ui: &mut egui::Ui, inherit: bool) {
     egui::Frame::new().fill(c::PANEL_2).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 8.0;
@@ -283,7 +321,7 @@ fn picker(app: &mut App, ui: &mut egui::Ui, first: bool, inherit: bool) {
                 super::forget_choice(app);
             }
         });
-        tool_note(app, ui, first);
+        tool_note(app, ui);
         if inherit {
             ui.add(egui::Label::new(RichText::new(TAKE_OVER).font(font(ty::SMALL)).color(c::TEXT_3)).wrap());
         }
@@ -312,18 +350,15 @@ fn start_button(app: &mut App, ui: &mut egui::Ui, label: &str) {
     }
 }
 
-/// Under the start button: Codex's permission constraint, or the folder question a first
-/// Claude Code conversation may ask.
-fn tool_note(app: &mut App, ui: &mut egui::Ui, first: bool) {
-    let (glyph, text, color) = match super::tool(app) {
-        Tool::Codex => (icons::TRIANGLE_ALERT, CODEX_NOTE, c::TEXT_2),
-        Tool::Claude if first => (icons::INFO, FIRST_RUN, c::TEXT_3),
-        _ => return,
-    };
+/// Under the start button: Codex's permission constraint.
+fn tool_note(app: &mut App, ui: &mut egui::Ui) {
+    if super::tool(app) != Tool::Codex {
+        return;
+    }
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(icon(glyph, 12.0, color));
-        ui.add(egui::Label::new(RichText::new(text).font(font(ty::SMALL)).color(color)).wrap());
+        ui.label(icon(icons::TRIANGLE_ALERT, 12.0, c::TEXT_2));
+        ui.add(egui::Label::new(RichText::new(CODEX_NOTE).font(font(ty::SMALL)).color(c::TEXT_2)).wrap());
     });
 }
 
@@ -379,7 +414,6 @@ mod tests {
         crate::views::assistant::open(&mut app, None);
         let output = frame(&ctx, &mut app, Vec::new());
         assert!(find(&output, "비서 시작").is_some(), "the empty tab offers to start the assistant");
-        assert!(find(&output, FIRST_RUN).is_some(), "the first conversation says the CLI may ask about the folder");
         assert!(find(&output, CODEX_NOTE).is_none(), "Claude Code is the default and needs no note");
         assert_eq!(app.feat.assistant.starting, None, "opening the tab starts nothing by itself");
     }
@@ -415,6 +449,8 @@ mod tests {
         let here = conversation(Tool::Claude, 5, None);
         let synced = conversation(Tool::Codex, 1, Some("MacBook Air"));
         seed(&mut app, vec![synced.clone(), here.clone()]);
+        // In its terminal a conversation of Claude Code may ask about the folder.
+        crate::views::assistant::chat::tests::before_chat(&mut app);
         let output = frame(&ctx, &mut app, Vec::new());
         assert!(find(&output, "Claude Code").is_some(), "the head names the conversation's CLI");
         assert!(find(&output, "이전 대화").is_some() && find(&output, "새 대화").is_some());
@@ -509,6 +545,7 @@ mod tests {
         let mut app = App::offline(&ctx);
         let conv = conversation(Tool::Claude, 11, None);
         seed(&mut app, vec![conv.clone()]);
+        crate::views::assistant::chat::tests::before_chat(&mut app);
         app.hub.seed::<SessionsGet>(HostKey::Local, &ById { id: conv.session.id }, conv.clone());
         let ago = |minutes: f64| runwick_core::now() - chrono::Duration::seconds((minutes * 60.0) as i64);
         let said = [
@@ -528,7 +565,7 @@ mod tests {
         let messages = said.into_iter().enumerate().map(message).collect();
         app.hub.seed::<RecordsConversationPage>(
             HostKey::Local,
-            &ConversationQuery { session_id: conv.session.id, before: None },
+            &ConversationQuery { session_id: conv.session.id, before: None, until: None },
             ConversationPage { messages, has_older: false, next_at: None },
         );
         let mut cards: Vec<Card> =

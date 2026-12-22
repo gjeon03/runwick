@@ -35,11 +35,13 @@ fn filename_hint(raw: &str) -> bool {
     let name = Path::new(raw).file_name().and_then(|v| v.to_str()).unwrap_or_default();
     docs::model::Kind::of(name) != docs::model::Kind::Text
         || matches!(name.to_ascii_lowercase().as_str(), "readme" | "license" | "changelog")
-        || name.rsplit_once('.').is_some_and(|(_, ext)| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "txt" | "log" | "csv" | "tsv" | "rtf" | "svg" | "png" | "jpeg" | "jpg" | "gif" | "pdf"
-            )
+        || name.rsplit_once('.').is_some_and(|(stem, ext)| {
+            // `.txt` alone is a kind of file, not one.
+            !stem.is_empty()
+                && matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "txt" | "log" | "csv" | "tsv" | "rtf" | "svg" | "png" | "jpeg" | "jpg" | "gif" | "pdf"
+                )
         })
 }
 
@@ -191,8 +193,22 @@ fn web_action(url: &Url, host: HostKey, foreign_origin: bool) -> WebAction {
     WebAction::Browser
 }
 
+fn file_chip(ui: &mut egui::Ui, path: &str) -> egui::Response {
+    use crate::{icons, theme};
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let mut job = egui::text::LayoutJob::default();
+    let format =
+        |font, color| egui::TextFormat { font_id: font, color, valign: egui::Align::Center, ..Default::default() };
+    job.append(icons::FILE_TEXT, 0.0, format(theme::icon_font(12.0), theme::c::TEXT_3));
+    job.append(name, 6.0, format(theme::font(12.5), theme::c::TEXT_2));
+    let button = egui::Button::new(job).fill(theme::c::ROW).corner_radius(6).min_size(egui::vec2(0.0, 24.0));
+    let response = ui.add(button);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("파일 열기 · {path}")));
+    response.on_hover_text(format!("파일 열기 · {path}"))
+}
+
 /// The message is drawn by the caller. All file reads and URL loads begin with a click.
-pub(super) fn show(
+pub(crate) fn show(
     app: &mut App,
     ui: &mut egui::Ui,
     ws: WsKey,
@@ -211,7 +227,7 @@ pub(super) fn show(
         for target in links.iter() {
             match target {
                 Target::File(path) => {
-                    if ui.link(format!("파일 열기 · {path}")).clicked() {
+                    if file_chip(ui, path).clicked() {
                         docs::open_preview(app, ws, path, foreign_origin);
                     }
                 }
@@ -247,6 +263,11 @@ pub(super) fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kind_of_file_is_no_file() {
+        assert_eq!(targets("`.txt` 파일과 `a.txt`", None), vec![Target::File("a.txt".into())]);
+    }
 
     #[test]
     fn references_keep_the_workspace_and_do_not_turn_other_schemes_into_files() {

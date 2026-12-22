@@ -93,7 +93,10 @@ fn messages(app: &mut App, ui: &mut Ui, origin: &Origin, id: Id, reader: &mut Re
     let session_id = info.session.id;
     let before = reader.before.back().copied();
     let upper = before.or(reader.frozen);
-    let q = app.hub.reading_page::<RecordsConversationPage>(ws.host, &ConversationQuery { session_id, before: upper });
+    let q = app.hub.reading_page::<RecordsConversationPage>(
+        ws.host,
+        &ConversationQuery { session_id, before: upper, until: None },
+    );
     if q.error.as_ref().is_some_and(|e| e.code == codes::UNKNOWN_METHOD) {
         set_placeless(ui, ws.host, session_id, true);
         compatibility(app, ui, ws, info);

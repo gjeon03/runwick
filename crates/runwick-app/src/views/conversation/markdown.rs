@@ -1,6 +1,7 @@
 //! An answer as selectable native blocks: paragraphs, list items, tables, code, quotes.
 //! Parsing a message never resolves a URL or fetches an image.
 mod draw;
+pub(crate) use draw::copy_button;
 
 use crate::theme::{self, c};
 use egui::cache::{ComputerMut, FrameCache};
@@ -13,7 +14,7 @@ const QUOTES: usize = 4;
 /// A table with more cells than this is shown as its source.
 const CELLS: usize = 2000;
 
-pub(super) fn show(ui: &mut egui::Ui, text: &str) {
+pub(crate) fn show(ui: &mut egui::Ui, text: &str) {
     let blocks = ui.ctx().memory_mut(|m| m.caches.cache::<FrameCache<Arc<[Block]>, Markdown>>().get(text).clone());
     draw::blocks(ui, &blocks);
 }

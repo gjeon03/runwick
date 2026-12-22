@@ -67,7 +67,7 @@ async fn lifecycle_start_keeps_the_terminal_while_the_database_is_busy_and_clien
                     run::start(
                         host,
                         &rt,
-                        run::Launch { session: &session, resume: false, initial_prompt: None },
+                        run::Launch { session: &session, resume: false, initial_prompt: None, chat: false },
                         &overlay,
                     )
                 }));

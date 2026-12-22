@@ -40,8 +40,9 @@ use egui::{Align2, Color32, CornerRadius, FontId, LayerId, Pos2, Rect, Sense, St
 use runwick_core::api::assistant::{
     AssistantCards, AssistantDecide, AssistantUndo, Card, CardKind, CardStatus, CardTarget, Decide,
 };
+use runwick_core::api::chat::{Answer, Ask, ChatAnswer};
 use runwick_core::api::projects::ById;
-use runwick_core::api::sessions::{SessionId, SessionInfo, SessionsGet};
+use runwick_core::api::sessions::{SessionId, SessionInfo, SessionsGet, Tool};
 use runwick_core::rpc::{RpcError, codes, topic};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -58,6 +59,8 @@ const ITEM: f32 = 26.0;
 /// A waiting card while the strip is collapsed, and the part of it that shows the text.
 const WAITING: f32 = 124.0;
 const WAITING_TEXT: f32 = 68.0;
+/// What a question takes besides its text: the line with the buttons, and the room around.
+const AROUND: f32 = WAITING - WAITING_TEXT;
 /// `모두 보기` / `접기`.
 const FOOT: f32 = 26.0;
 /// Cards shown under the waiting ones while collapsed, and places of a list.
@@ -87,6 +90,8 @@ pub struct Strip {
     /// Cards with an answer or an undo on its way to the host. An answer is kept while the
     /// card waits, an undo while it can be undone (until the card read again shows the change).
     busy: HashMap<Uuid, Pending>,
+    /// The CLI's question that waits, and how high its whole text was when it was last drawn.
+    asked: Option<(Uuid, f32)>,
     /// Lists in the dialogue that show all their places.
     open: HashSet<Uuid>,
     texts: text::Memo,
@@ -171,9 +176,38 @@ enum Pending {
     Undo,
 }
 
+/// A permission the CLI of a chat asks for. It stands above the cards, its text always whole, and
+/// the same rules as for a waiting card decide when [허용] works.
+#[derive(Clone, Copy)]
+pub struct Asked<'a> {
+    pub session: SessionId,
+    pub tool: Tool,
+    pub ask: &'a Ask,
+}
+
+/// What a question in the strip shows.
+struct Question<'a> {
+    id: Uuid,
+    kind: &'a str,
+    summary: &'a str,
+    detail: Option<&'a str>,
+    /// The whole text is laid out, however high.
+    whole: bool,
+    /// Offers to allow it from now on.
+    always: bool,
+}
+
+enum Reply {
+    Allow,
+    Always,
+    Deny,
+    Expand,
+}
+
 /// What the person pressed.
 enum Act {
     Decide(Uuid, bool),
+    Answer(ChatAnswer),
     Undo(Uuid),
     Go(CardTarget),
     Stop(SessionId),
@@ -256,6 +290,20 @@ pub fn strip_height(cards: &[Card], expanded: bool) -> f32 {
     PAD * 2.0 + cards + foot
 }
 
+/// The answer to a question did not reach the host: its buttons work again.
+pub fn not_sent(app: &mut App, ask: Uuid) {
+    app.feat.assistant.strip.busy.remove(&ask);
+}
+
+/// [`strip_height`] with the CLI's question on top.
+pub fn height(app: &App, cards: &[Card], asked: Option<Asked>) -> f32 {
+    let strip = &app.feat.assistant.strip;
+    let cards = strip_height(cards, strip.expanded);
+    let Some(asked) = asked else { return cards };
+    let text = strip.asked.filter(|(id, _)| *id == asked.ask.id).map_or(WAITING_TEXT, |(_, h)| h);
+    text + AROUND + if cards > 0.0 { cards } else { PAD * 2.0 }
+}
+
 /// This computer's conversations with a card that waits for the person: the one the tab shows,
 /// then the others that run (only a running conversation can ask), newest first.
 pub fn asking(app: &mut App) -> Vec<SessionId> {
@@ -283,24 +331,28 @@ pub fn unseen(app: &mut App) -> Option<SessionId> {
     asking(app).into_iter().find(|id| !open || Some(*id) != shown)
 }
 
-/// Once a frame, before any of the conversation's `cards` is drawn: forget what is over.
-pub fn begin(app: &mut App, cards: &[Card]) {
+/// Once a frame, before any of the conversation's `cards` is drawn: forget what is over. `asked`
+/// is the CLI's question that waits.
+pub fn begin(app: &mut App, cards: &[Card], asked: Option<Uuid>) {
     let st = &mut app.feat.assistant.strip;
     #[cfg(test)]
     st.drawn.clear();
     st.texts.next_frame();
-    let waiting: HashSet<Uuid> = cards.iter().filter(|c| c.status == CardStatus::Waiting).map(|c| c.id).collect();
+    let waiting: HashSet<Uuid> =
+        cards.iter().filter(|c| c.status == CardStatus::Waiting).map(|c| c.id).chain(asked).collect();
+    st.asked = asked.map(|id| st.asked.filter(|(known, _)| *known == id).unwrap_or((id, WAITING_TEXT)));
     st.read.retain(|id, _| waiting.contains(id));
     st.views.retain(|id, _| waiting.contains(id));
     st.still.retain(|id, _| waiting.contains(id));
     st.busy.retain(|id, pending| {
-        cards.iter().any(|c| {
-            c.id == *id
-                && match pending {
-                    Pending::Answer => c.status == CardStatus::Waiting,
-                    Pending::Undo => c.can_undo,
-                }
-        })
+        Some(*id) == asked
+            || cards.iter().any(|c| {
+                c.id == *id
+                    && match pending {
+                        Pending::Answer => c.status == CardStatus::Waiting,
+                        Pending::Undo => c.can_undo,
+                    }
+            })
     });
     st.open.retain(|id| cards.iter().any(|c| c.id == *id));
     if st.expanded_for.is_some_and(|id| !waiting.contains(&id)) {
@@ -309,12 +361,12 @@ pub fn begin(app: &mut App, cards: &[Card]) {
 }
 
 /// Draw the strip in `rect` (from [`super::card_area`]) and carry out what was pressed.
-pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, cards: &[Card]) {
+pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, cards: &[Card], asked: Option<Asked>) {
     let now = ui.input(|i| i.time);
     let expanded = expanded(app);
     let plan = plan(cards, expanded);
     let mut acts = Vec::new();
-    let conversation = cards.first().map(|c| c.assistant_id);
+    let conversation = cards.first().map(|c| c.assistant_id).or(asked.map(|a| a.session));
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(("assistant-cards", conversation)));
     // Nothing of the strip is drawn outside it, over the terminal.
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
@@ -323,9 +375,26 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, cards: &[Card]) {
     egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(rect.height()).show(&mut child, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(PAD);
+        if let Some(asked) = asked {
+            permission(app, ui, asked, now, &mut acts);
+        }
         for (n, entry) in plan.entries.iter().enumerate() {
             match entry {
-                Entry::Waiting(card) => waiting_card(app, ui, n, card, expanded, now, &mut acts),
+                Entry::Waiting(card) => {
+                    let question = Question {
+                        id: card.id,
+                        kind: kind_label(card.kind),
+                        summary: &card.summary,
+                        detail: card.detail.as_deref(),
+                        whole: expanded,
+                        always: false,
+                    };
+                    acts.extend(question.show(app, ui, &format!("assistant:card:{n}"), now).map(|reply| match reply {
+                        Reply::Allow | Reply::Always => Act::Decide(card.id, true),
+                        Reply::Deny => Act::Decide(card.id, false),
+                        Reply::Expand => Act::Expand(Some(card.id)),
+                    }));
+                }
                 Entry::Row(card) => row(app, ui, &format!("assistant:card:{n}"), card, &mut acts),
                 Entry::Places(card, places) => {
                     list(app, ui, &format!("assistant:card:{n}"), card, *places, &mut acts);
@@ -354,6 +423,13 @@ fn apply(app: &mut App, cards: &[Card], act: Act) {
                     answered(app, id, res);
                 });
             }
+        }
+        Act::Answer(answer) => {
+            if st.busy.contains_key(&answer.ask) {
+                return;
+            }
+            st.busy.insert(answer.ask, Pending::Answer);
+            super::chat::answer(app, answer);
         }
         Act::Undo(id) => {
             if card(id).is_some_and(|c| c.can_undo) && st.busy.get(&id) != Some(&Pending::Undo) {
@@ -396,159 +472,205 @@ fn reply(app: &mut App, card: Uuid, sent: Pending, res: Result<Card, RpcError>, 
     }
 }
 
-fn waiting_card(
-    app: &mut App,
-    ui: &mut egui::Ui,
-    n: usize,
-    card: &Card,
-    expanded: bool,
-    now: f64,
-    acts: &mut Vec<Act>,
-) {
-    let ctx = ui.ctx().clone();
-    let width = ui.available_width();
-    let inner = width - 24.0 - 20.0;
-    let st = &mut app.feat.assistant.strip;
-    let wrap = TextWrapping::wrap_at_width(inner);
-    let summary = text_job(st, &ctx, &card.summary, medium(12.5), c::TEXT_STRONG, wrap.clone());
-    let spoken = summary.text.clone();
-    let summary = ui.painter().layout_job(summary);
-    let detail = card
-        .detail
-        .as_deref()
-        .map(|d| ui.painter().layout_job(text_job(st, &ctx, d, mono(12.0), c::TEXT_2, wrap.clone())));
-    let full = summary.size().y + detail.as_ref().map_or(0.0, |d| 4.0 + d.size().y);
-    let text_h = if expanded { full } else { WAITING_TEXT };
-    let (outer, _) = ui.allocate_exact_size(Vec2::new(width, text_h + 56.0), Sense::hover());
-    let frame = outer.shrink2(Vec2::new(12.0, 4.0));
-    ui.painter().rect_filled(frame, CornerRadius::same(6), c::EMBER_BG);
-    let head = Rect::from_min_size(frame.min + Vec2::new(10.0, 8.0), Vec2::new(frame.width() - 20.0, BUTTON_H));
-    let text = Rect::from_min_size(Pos2::new(head.left(), head.bottom() + 6.0), Vec2::new(inner, text_h));
-    let who = ui.interact(frame, ui.scope_id().with(("assistant-card", card.id)), Sense::hover());
-    who.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, format!("확인 대기: {spoken}")));
-
-    // The whole text, or what fits of it while collapsed: what of it is on screen now, inside
-    // its box and inside the strip.
-    let shown = text.intersect(ui.clip_rect());
-    if shown.is_positive() {
-        let painter = ui.painter().with_clip_rect(shown);
-        painter.galley(text.min, summary.clone(), c::TEXT_STRONG);
-        if let Some(d) = &detail {
-            painter.galley(Pos2::new(text.left(), text.top() + summary.size().y + 4.0), d.clone(), c::TEXT_2);
-        }
-    }
-    let fits = full <= text_h + 0.5;
-    if !fits {
-        fade(ui, Rect::from_min_max(Pos2::new(text.left(), text.bottom() - 12.0), text.max), c::EMBER_BG);
-    }
-    // What was on screen counts once its frame is over: then the layers drawn over the strip in
-    // that frame (toasts come last) are known.
-    let frame_nr = ui.ctx().cumulative_frame_nr();
-    if let Some(view) = st.views.remove(&card.id)
-        && view.frame + 1 == frame_nr
+/// The permission the CLI asks for, and why.
+fn permission(app: &mut App, ui: &mut egui::Ui, asked: Asked, now: f64, acts: &mut Vec<Act>) {
+    let Asked { session, tool, ask } = asked;
+    let mut detail = ask.text.clone();
+    // For a command the title often is the reason already.
+    let reason = ask.reason.clone().filter(|r| !ask.title.contains(r.trim()));
+    for (about, text) in [("AI가 적은 이유", &reason), ("[다시 묻지 않기]를 누르면 앞으로 허용", &ask.always)]
     {
-        let seen = st.read.entry(card.id).or_default();
-        for (from, to) in uncovered(ui.ctx(), ui.layer_id(), view.rect) {
-            seen.add(view.height, from - view.text_top, to - view.text_top);
+        if let Some(text) = text {
+            detail.push_str(&format!("\n\n{about}: {text}"));
         }
     }
-    if shown.is_positive() {
-        st.views.insert(card.id, View { frame: frame_nr, rect: shown, text_top: text.top(), height: full });
-        // A part not seen yet that nothing seems to cover: count it in the next frame even when
-        // nothing else asks for one.
-        let seen = st.read.get(&card.id);
-        if uncovered(ui.ctx(), ui.layer_id(), shown)
-            .iter()
-            .any(|(from, to)| !seen.is_some_and(|s| s.has(full, from - text.top(), to - text.top())))
-        {
-            ui.ctx().request_repaint();
-        }
-    }
-    let read = st.read.get(&card.id).is_some_and(|seen| seen.all(full));
-    // Standing still: in the same place and size as in the frame before. Back on screen after a
-    // frame without it (the tab closed or another in its place), it waits again.
-    let still = st.still.entry(card.id).or_insert(Still { at: frame, since: now, frame: frame_nr });
-    let moved = (still.at.min - frame.min).length() > 0.5 || (still.at.size() - frame.size()).length() > 0.5;
-    // Nothing over [허용] either. A layer over it (a toast, a menu) takes the clicks meant for that
-    // layer; the click that closes it, or the second of a double-click, must not land on [허용]
-    // as the layer goes. egui counts a layer from the frame it is drawn in to the end of the next
-    // one (one drawn after the strip, such as the toasts, only from the next), so every frame in
-    // which a layer covered [허용] is seen here in that frame or the one after.
-    let (allow_at, _) = place(ui, head.right(), head, ALLOW);
-    let covered = uncovered(ui.ctx(), ui.layer_id(), allow_at) != [(allow_at.top(), allow_at.bottom())];
-    if moved || covered || frame_nr > still.frame + 1 {
-        still.since = now;
-    }
-    (still.at, still.frame) = (frame, frame_nr);
-    let settled = now - still.since >= SETTLE;
-    if !settled {
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(SETTLE - (now - still.since) + 0.01));
-    }
-    let busy = st.busy.get(&card.id) == Some(&Pending::Answer);
-
-    let dot = Pos2::new(head.left() + 4.0, head.center().y);
-    ui.painter().circle_filled(dot, 3.5, c::EMBER);
-    let x = head.left() + 14.0;
-    ui.painter().text(Pos2::new(x, head.center().y), Align2::LEFT_CENTER, "확인 대기", medium(12.0), c::EMBER);
-    let x = x + crate::shell::widgets::text_width(ui, "확인 대기", medium(12.0)) + 8.0;
-    ui.painter().text(Pos2::new(x, head.center().y), Align2::LEFT_CENTER, kind_label(card.kind), font(12.0), c::TEXT_2);
-
-    let mut right = head.right();
-    let allow = read && settled && !busy;
-    let tip = if !read {
-        "끝까지 보여야 허용할 수 있어요"
-    } else if busy {
-        "보내는 중이에요"
-    } else {
-        "잠깐 뒤에 누를 수 있어요"
+    let question = Question {
+        id: ask.id,
+        kind: &format!("{}가 물어요", tool.label()),
+        summary: &ask.title,
+        detail: Some(detail.trim()).filter(|d| !d.is_empty()),
+        whole: true,
+        always: ask.always.is_some(),
     };
-    if button(
-        app,
-        ui,
-        &mut right,
-        head,
-        (card.id, "allow"),
-        format!("assistant:card:{n}:allow"),
-        ALLOW,
-        true,
-        allow,
-        "이대로 하게 해요",
-        tip,
-    ) {
-        acts.push(Act::Decide(card.id, true));
-    }
-    if button(
-        app,
-        ui,
-        &mut right,
-        head,
-        (card.id, "deny"),
-        format!("assistant:card:{n}:deny"),
-        "거절",
-        false,
-        !busy,
-        "하지 않게 해요",
-        "보내는 중이에요",
-    ) {
-        acts.push(Act::Decide(card.id, false));
-    }
-    if !expanded
-        && !fits
-        && button(
+    let answer = match question.show(app, ui, "assistant:ask", now) {
+        Some(Reply::Allow) => Answer::Allow,
+        Some(Reply::Always) => Answer::AllowAlways,
+        Some(Reply::Deny) => Answer::Deny,
+        Some(Reply::Expand) | None => return,
+    };
+    acts.push(Act::Answer(ChatAnswer { session_id: session, ask: ask.id, answer }));
+}
+
+impl Question<'_> {
+    /// Draw it and say what was pressed. Its buttons are called `name:<button>`.
+    fn show(&self, app: &mut App, ui: &mut egui::Ui, name: &str, now: f64) -> Option<Reply> {
+        let mut reply = None;
+        let ctx = ui.ctx().clone();
+        let width = ui.available_width();
+        let inner = width - 24.0 - 20.0;
+        let st = &mut app.feat.assistant.strip;
+        let wrap = TextWrapping::wrap_at_width(inner);
+        let summary = text_job(st, &ctx, self.summary, medium(12.5), c::TEXT_STRONG, wrap.clone());
+        let spoken = summary.text.clone();
+        let summary = ui.painter().layout_job(summary);
+        let detail =
+            self.detail.map(|d| ui.painter().layout_job(text_job(st, &ctx, d, mono(12.0), c::TEXT_2, wrap.clone())));
+        let full = summary.size().y + detail.as_ref().map_or(0.0, |d| 4.0 + d.size().y);
+        if let Some((id, height)) = &mut st.asked
+            && *id == self.id
+        {
+            *height = full;
+        }
+        let text_h = if self.whole { full } else { WAITING_TEXT };
+        let (outer, _) = ui.allocate_exact_size(Vec2::new(width, text_h + AROUND), Sense::hover());
+        let frame = outer.shrink2(Vec2::new(12.0, 4.0));
+        ui.painter().rect_filled(frame, CornerRadius::same(6), c::EMBER_BG);
+        let head = Rect::from_min_size(frame.min + Vec2::new(10.0, 8.0), Vec2::new(frame.width() - 20.0, BUTTON_H));
+        let text = Rect::from_min_size(Pos2::new(head.left(), head.bottom() + 6.0), Vec2::new(inner, text_h));
+        let who = ui.interact(frame, ui.scope_id().with(("assistant-card", self.id)), Sense::hover());
+        who.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, format!("확인 대기: {spoken}")));
+
+        // The whole text, or what fits of it while collapsed: what of it is on screen now, inside
+        // its box and inside the strip.
+        let shown = text.intersect(ui.clip_rect());
+        if shown.is_positive() {
+            let painter = ui.painter().with_clip_rect(shown);
+            painter.galley(text.min, summary.clone(), c::TEXT_STRONG);
+            if let Some(d) = &detail {
+                painter.galley(Pos2::new(text.left(), text.top() + summary.size().y + 4.0), d.clone(), c::TEXT_2);
+            }
+        }
+        let fits = full <= text_h + 0.5;
+        if !fits {
+            fade(ui, Rect::from_min_max(Pos2::new(text.left(), text.bottom() - 12.0), text.max), c::EMBER_BG);
+        }
+        // What was on screen counts once its frame is over: then the layers drawn over the strip in
+        // that frame (toasts come last) are known.
+        let frame_nr = ui.ctx().cumulative_frame_nr();
+        if let Some(view) = st.views.remove(&self.id)
+            && view.frame + 1 == frame_nr
+        {
+            let seen = st.read.entry(self.id).or_default();
+            for (from, to) in uncovered(ui.ctx(), ui.layer_id(), view.rect) {
+                seen.add(view.height, from - view.text_top, to - view.text_top);
+            }
+        }
+        if shown.is_positive() {
+            st.views.insert(self.id, View { frame: frame_nr, rect: shown, text_top: text.top(), height: full });
+            // A part not seen yet that nothing seems to cover: count it in the next frame even when
+            // nothing else asks for one.
+            let seen = st.read.get(&self.id);
+            if uncovered(ui.ctx(), ui.layer_id(), shown)
+                .iter()
+                .any(|(from, to)| !seen.is_some_and(|s| s.has(full, from - text.top(), to - text.top())))
+            {
+                ui.ctx().request_repaint();
+            }
+        }
+        let read = st.read.get(&self.id).is_some_and(|seen| seen.all(full));
+        // Standing still: in the same place and size as in the frame before. Back on screen after a
+        // frame without it (the tab closed or another in its place), it waits again.
+        let still = st.still.entry(self.id).or_insert(Still { at: frame, since: now, frame: frame_nr });
+        let moved = (still.at.min - frame.min).length() > 0.5 || (still.at.size() - frame.size()).length() > 0.5;
+        // Nothing over [허용] either. A layer over it (a toast, a menu) takes the clicks meant for that
+        // layer; the click that closes it, or the second of a double-click, must not land on [허용]
+        // as the layer goes. egui counts a layer from the frame it is drawn in to the end of the next
+        // one (one drawn after the strip, such as the toasts, only from the next), so every frame in
+        // which a layer covered [허용] is seen here in that frame or the one after.
+        let (allow_at, _) = place(ui, head.right(), head, ALLOW);
+        let covered = uncovered(ui.ctx(), ui.layer_id(), allow_at) != [(allow_at.top(), allow_at.bottom())];
+        if moved || covered || frame_nr > still.frame + 1 {
+            still.since = now;
+        }
+        (still.at, still.frame) = (frame, frame_nr);
+        let settled = now - still.since >= SETTLE;
+        if !settled {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(SETTLE - (now - still.since) + 0.01));
+        }
+        let busy = st.busy.get(&self.id) == Some(&Pending::Answer);
+
+        let dot = Pos2::new(head.left() + 4.0, head.center().y);
+        ui.painter().circle_filled(dot, 3.5, c::EMBER);
+        let x = head.left() + 14.0;
+        ui.painter().text(Pos2::new(x, head.center().y), Align2::LEFT_CENTER, "확인 대기", medium(12.0), c::EMBER);
+        let x = x + crate::shell::widgets::text_width(ui, "확인 대기", medium(12.0)) + 8.0;
+        ui.painter().text(Pos2::new(x, head.center().y), Align2::LEFT_CENTER, self.kind, font(12.0), c::TEXT_2);
+
+        let mut right = head.right();
+        let allow = read && settled && !busy;
+        let tip = if !read {
+            "끝까지 보여야 허용할 수 있어요"
+        } else if busy {
+            "보내는 중이에요"
+        } else {
+            "잠깐 뒤에 누를 수 있어요"
+        };
+        if button(
             app,
             ui,
             &mut right,
             head,
-            (card.id, "expand"),
-            format!("assistant:card:{n}:expand"),
-            "펼치기",
-            false,
+            (self.id, "allow"),
+            format!("{name}:allow"),
+            ALLOW,
             true,
-            "글 전체를 펼쳐 봐요",
-            "",
-        )
-    {
-        acts.push(Act::Expand(Some(card.id)));
+            allow,
+            "이대로 하게 해요",
+            tip,
+        ) {
+            reply = Some(Reply::Allow);
+        }
+        if self.always
+            && button(
+                app,
+                ui,
+                &mut right,
+                head,
+                (self.id, "always"),
+                format!("{name}:always"),
+                "다시 묻지 않기",
+                false,
+                allow,
+                "허용하고 앞으로도 묻지 않아요",
+                tip,
+            )
+        {
+            reply = Some(Reply::Always);
+        }
+        if button(
+            app,
+            ui,
+            &mut right,
+            head,
+            (self.id, "deny"),
+            format!("{name}:deny"),
+            "거절",
+            false,
+            !busy,
+            "하지 않게 해요",
+            "보내는 중이에요",
+        ) {
+            reply = Some(Reply::Deny);
+        }
+        if !self.whole
+            && !fits
+            && button(
+                app,
+                ui,
+                &mut right,
+                head,
+                (self.id, "expand"),
+                format!("{name}:expand"),
+                "펼치기",
+                false,
+                true,
+                "글 전체를 펼쳐 봐요",
+                "",
+            )
+        {
+            reply = Some(Reply::Expand);
+        }
+        reply
     }
 }
 
@@ -1004,8 +1126,8 @@ pub(crate) mod tests {
             };
             let (app, cards) = (&mut self.app, &self.cards);
             let mut output = self.ctx.run_ui(input, |ui| {
-                begin(app, cards);
-                show(app, ui, strip, cards);
+                begin(app, cards, None);
+                show(app, ui, strip, cards, None);
                 crate::shell::toasts::show(app, ui.ctx());
             });
             output.textures_delta.clear();

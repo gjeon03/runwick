@@ -2,6 +2,7 @@
 
 use crate::store::{Store, db_err, opt_ts, ts_from_sql, ts_to_sql};
 use runwick_core::Ts;
+use runwick_core::api::chat::Mode;
 use runwick_core::api::sessions::{Session, SessionId, SessionQuery, Tool};
 use runwick_core::rpc::RpcError;
 use rusqlite::{OptionalExtension, Row, params};
@@ -90,6 +91,8 @@ pub fn insert(store: &Store, s: &Session, origin: &super::Origin) -> Result<(), 
             )?;
             if origin.assistant {
                 crate::assistant::mark(c, s.id)?;
+                let mode = if origin.chat { Mode::Chat } else { Mode::Terminal };
+                crate::chat::save(c, s.id, mode)?;
             }
             origin.owner.map_or(Ok(()), |owner| crate::assistant::own(c, s.id, owner))
         })

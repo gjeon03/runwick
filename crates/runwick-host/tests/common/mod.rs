@@ -53,6 +53,7 @@ pub fn with_next_input(script: &str) -> String {
 /// (cleared once answered, like the real dialog).
 const FAKE_AGENT: &str = r#"#!/bin/sh
 stty -echo 2>/dev/null
+case " $* " in *" stream-json "*) exec "$0-chat" "$@";; esac
 printf '\033[?2004h'
 NEXT_INPUT
 n=0
@@ -82,8 +83,85 @@ done
 /// A CLI that starts and then ignores everything (no echo, no output). Raw mode and bracketed
 /// paste like a real TUI, so a long first instruction is not cut (with a bell) by the terminal's
 /// line limit.
-const DEAF_AGENT: &str =
-    "#!/bin/sh\nstty raw -echo 2>/dev/null\nprintf '\\033[?2004h› Ask Codex to do anything\\r\\n'\nexec sleep 600\n";
+const DEAF_AGENT: &str = "#!/bin/sh\ncase \" $* \" in *\" app-server \"*) exec \"$0-chat\" \"$@\";; esac\nstty raw -echo 2>/dev/null\nprintf '\\033[?2004h› Ask Codex to do anything\\r\\n'\nexec sleep 600\n";
+
+/// Claude Code without a terminal screen: JSON lines, in the order of a real run. It notes the
+/// arguments of every start in `started.txt`, and answers `echo: …` except to the words below.
+const CHAT_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> started.txt
+say() { printf '%s\n' "$1"; }
+partial() { say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$1"'"}}}'; }
+answer() {
+  say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start"}}'
+  partial "echo: "; sleep 0.1; partial "$1"
+  say '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m","content":[{"type":"text","text":"echo: '"$1"'"}]}}'
+  say '{"type":"result","subtype":"success","is_error":false,"result":"echo: '"$1"'"}'
+}
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) say '{"type":"control_response","response":{"subtype":"success","request_id":"start","response":{}}}';;
+    *'"type":"user"'*)
+      text=$(printf '%s' "$line" | sed 's/.*"content":"\([^"]*\)".*/\1/')
+      case "$text" in
+        ask*)
+          say '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"touch made.txt"}}]}}'
+          say '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch made.txt"}}}'
+          IFS= read -r line
+          case "$line" in
+            *'"behavior":"allow"'*) touch made.txt; answer allowed;;
+            *'"subtype":"interrupt"'*) say '{"type":"result","subtype":"error_during_execution","is_error":true}';;
+            *) answer denied;;
+          esac;;
+        slow*) partial "working"; IFS= read -r line; say '{"type":"result","subtype":"error_during_execution","is_error":true}';;
+        deaf*) partial "working"; while :; do IFS= read -r line || exit 0; done;;
+        die*) echo boom >&2; exit 3;;
+        *) answer "$text";;
+      esac;;
+  esac
+done
+"#;
+
+/// `codex app-server`, the same way. Without a login while there is a file
+/// `logged-out-<session>`: the tests share the folder of the assistant.
+const CHAT_CODEX: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> started.txt
+login=yes; [ -e "logged-out-$RUNWICK_SESSION_ID" ] && login=
+say() { printf '%s\n' "$1"; }
+event() { say '{"method":"'"$1"'","params":{"threadId":"'"$thread"'",'"$2"'}}'; }
+field() { printf '%s' "$line" | sed 's/.*"'"$1"'":"\([^"]*\)".*/\1/'; }
+answer() {
+  event item/started '"item":{"type":"agentMessage","id":"m","text":""}'
+  event item/agentMessage/delta '"itemId":"m","delta":"echo: "'
+  event item/completed '"item":{"type":"agentMessage","id":"m","text":"echo: '"$1"'"}'
+  event turn/completed '"turn":{"id":"u","status":"completed"}'
+}
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) say '{"id":"start","result":{}}';;
+    *'"method":"account/read"'*)
+      # Like the real one, it looks for a login only when it starts.
+      if [ -n "$login" ]; then say '{"id":"account","result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}'
+      else say '{"id":"account","result":{"account":null,"requiresOpenaiAuth":true}}'; fi;;
+    *'"method":"thread/start"'*) thread=$(uuidgen | tr A-Z a-z); say '{"id":"thread","result":{"thread":{"id":"'"$thread"'"}}}';;
+    *'"method":"thread/resume"'*) thread=$(field threadId); echo "resumed $thread" >> started.txt
+      # A conversation is saved with its first message, not before.
+      if [ -e "rollout-$thread" ]; then say '{"id":"thread","result":{"thread":{"id":"'"$thread"'"}}}'
+      else say '{"id":"thread","error":{"code":-32600,"message":"no rollout found for thread id '"$thread"'"}}'; fi;;
+    *'"method":"turn/start"'*)
+      text=$(field text); : > "rollout-$thread"
+      say '{"id":"turn","result":{"turn":{"id":"u"}}}'
+      event turn/started '"turn":{"id":"u"}'
+      case "$text" in
+        ask*)
+          say '{"id":5,"method":"item/commandExecution/requestApproval","params":{"threadId":"'"$thread"'","itemId":"c","command":"make"}}'
+          IFS= read -r line
+          case "$line" in *'"decision":"accept"'*) answer allowed;; *) answer denied;; esac;;
+        slow*) IFS= read -r line; event turn/completed '"turn":{"id":"u","status":"interrupted"}';;
+        *) answer "$text";;
+      esac;;
+  esac
+done
+"#;
 
 pub struct Env {
     pub bin: PathBuf,
@@ -101,7 +179,9 @@ pub fn env() -> &'static Env {
         std::fs::create_dir_all(&home).unwrap();
         let bin = dir.join("fakebin");
         std::fs::create_dir_all(&bin).unwrap();
-        for (name, body) in [("claude", FAKE_AGENT), ("codex", DEAF_AGENT)] {
+        for (name, body) in
+            [("claude", FAKE_AGENT), ("codex", DEAF_AGENT), ("claude-chat", CHAT_CLAUDE), ("codex-chat", CHAT_CODEX)]
+        {
             use std::os::unix::fs::PermissionsExt;
             let p = bin.join(name);
             std::fs::write(&p, with_next_input(body)).unwrap();

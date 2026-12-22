@@ -5,6 +5,7 @@ use super::{Act, list, row};
 use crate::App;
 use crate::theme::{c, size};
 use egui::{Frame, Margin, Stroke};
+use runwick_core::Ts;
 use runwick_core::api::assistant::{Card, CardKind, CardStatus};
 use runwick_core::api::records::{ConversationPage, Role};
 
@@ -17,17 +18,27 @@ const PLACES: usize = 5;
 /// the newest when it was made. Of several lists in a turn only the last is shown, as the
 /// assistant looks around before it answers.
 pub fn placed<'a>(page: &ConversationPage, cards: &'a [Card]) -> Vec<Vec<&'a Card>> {
-    let messages = &page.messages;
-    let mut slots: Vec<Vec<&Card>> = vec![Vec::new(); messages.len() + 1];
-    let first = messages.first().and_then(|m| m.at).filter(|_| page.has_older);
+    let said: Vec<_> = page.messages.iter().map(|m| (m.role == Role::User, m.at)).collect();
+    place(&said, page.has_older, page.next_at, cards)
+}
+
+/// [`placed`] for any list of what was said: whether the person said it, and when.
+pub fn place<'a>(
+    said: &[(bool, Option<Ts>)],
+    has_older: bool,
+    next_at: Option<Ts>,
+    cards: &'a [Card],
+) -> Vec<Vec<&'a Card>> {
+    let mut slots: Vec<Vec<&Card>> = vec![Vec::new(); said.len() + 1];
+    let first = said.first().and_then(|(_, at)| *at).filter(|_| has_older);
     for card in cards.iter().rev().filter(|c| c.status != CardStatus::Waiting) {
         let made = card.created_at;
-        if page.next_at.is_some_and(|next| made >= next) || first.is_some_and(|first| made < first) {
+        if next_at.is_some_and(|next| made >= next) || first.is_some_and(|first| made < first) {
             continue;
         }
-        let asked = messages.iter().rposition(|m| m.role == Role::User && m.at.is_some_and(|at| at <= made));
+        let asked = said.iter().rposition(|(mine, at)| *mine && at.is_some_and(|at| at <= made));
         let turn = asked.map_or(0, |i| i + 1);
-        let end = messages[turn..].iter().position(|m| m.role == Role::User).map_or(messages.len(), |n| turn + n);
+        let end = said[turn..].iter().position(|(mine, _)| *mine).map_or(said.len(), |n| turn + n);
         let slot = &mut slots[end];
         if card.kind == CardKind::Results {
             slot.retain(|c| c.kind != CardKind::Results);
@@ -79,7 +90,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, cards: &[&Card], all: &[Card]) {
 mod tests {
     use super::*;
     use crate::views::assistant::cards::tests::card;
-    use runwick_core::Ts;
     use runwick_core::api::records::ConversationMessage;
 
     fn at(minute: i64) -> Ts {

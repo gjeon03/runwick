@@ -8,6 +8,7 @@
 use super::rt::{BUSY_WINDOW, Rt};
 use super::{attention, record, screens};
 use crate::host::Host;
+use runwick_core::api::chat::{ChatEvent, EVENT_CHAT};
 use runwick_core::api::sessions::{Attention, EVENT_LIVE, SessionLive, Tool};
 use runwick_core::rpc::topic;
 use std::sync::Arc;
@@ -51,6 +52,9 @@ fn tick(host: &Arc<Host>, now: Instant) -> Option<Instant> {
             // The I/O may have failed or raced new output. Recheck the resulting deadline.
             host.sessions.wake();
         }
+        if let Some(chat) = work.chat {
+            host.bus.event_to_windows(EVENT_CHAT, runwick_core::rpc::to_value(&chat));
+        }
         if let Some(live) = work.emit {
             host.bus.event(EVENT_LIVE, runwick_core::rpc::to_value(&live));
         }
@@ -67,6 +71,7 @@ struct Work {
     title: Option<String>,
     touch: Option<runwick_core::Ts>,
     emit: Option<SessionLive>,
+    chat: Option<ChatEvent>,
 }
 
 fn step(host: &Host, rt: &Rt, now: Instant, due: &mut impl FnMut(Instant)) -> Work {
@@ -87,7 +92,9 @@ fn step(host: &Host, rt: &Rt, now: Instant, due: &mut impl FnMut(Instant)) -> Wo
         if ready {
             st.screen_dirty = false;
             st.last_scan = Some(now);
-            let (found, prompt) = if st.run.is_some() {
+            let (found, prompt) = if let Some(chat) = st.chatting() {
+                (chat.attention().map(|a| (a.kind, a.text)), chat.idle())
+            } else if st.run.is_some() {
                 let (lines, cursor) = (st.screen.model().screen_lines(), st.screen.model().cursor_row());
                 // The same check delivery uses, so the label and delivery never disagree.
                 (attention::detect(rt.tool, &lines, cursor), attention::ready_for_input(rt.tool, &lines, cursor))
@@ -118,6 +125,7 @@ fn step(host: &Host, rt: &Rt, now: Instant, due: &mut impl FnMut(Instant)) -> Wo
     }
 
     if st.busy(now)
+        && st.chatting().is_none()
         && let Some(t) = st.last_output
     {
         due(t + BUSY_WINDOW);
@@ -130,6 +138,13 @@ fn step(host: &Host, rt: &Rt, now: Instant, due: &mut impl FnMut(Instant)) -> Wo
         } else {
             due(at);
         }
+    }
+
+    let running = st.run.is_some();
+    match st.chat.as_mut().map(|chat| chat.news(rt.id, running, now)) {
+        Some(Ok(news)) => work.chat = news,
+        Some(Err(at)) => due(at),
+        None => {}
     }
 
     let live = st.live(rt.id, &host.bus, now);

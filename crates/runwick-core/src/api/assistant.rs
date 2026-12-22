@@ -28,6 +28,9 @@ pub struct StartAssistant {
     /// conversation keeps running.
     #[serde(default)]
     pub inherit_from: Option<SessionId>,
+    /// Run it as a chat (`api::chat`) and not in a terminal.
+    #[serde(default)]
+    pub chat: bool,
     pub cols: u16,
     pub rows: u16,
 }

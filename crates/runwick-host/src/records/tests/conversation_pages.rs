@@ -22,13 +22,13 @@ fn dialogue_keyset_keeps_tied_sequences_and_skips_tools_and_sidechains() {
             ins.execute(params![Uuid::new_v4(),provider,role,sidechain,d.ids[0]])?;
         }
         let mut plan = c.prepare(&format!("EXPLAIN QUERY PLAN {}", select(true)))?;
-        let steps = plan.query_map(params![d.session,25,10,d.ids[0]], |row| row.get::<_,String>(3))?
+        let steps = plan.query_map(params![d.session,25,None::<String>,10,d.ids[0]], |row| row.get::<_,String>(3))?
             .collect::<Result<Vec<_>,_>>()?;
         assert!(steps.iter().any(|line| line.contains("SEARCH messages USING INDEX messages_conversation_order") && line.contains("seq,id")), "{steps:?}");
         assert!(!steps.iter().any(|line| line.contains("TEMP B-TREE")), "{steps:?}");
         Ok(())
     }).unwrap();
-    let mut q = ConversationQuery { session_id: d.session, before: None };
+    let mut q = ConversationQuery { session_id: d.session, before: None, until: None };
     let mut ids = Vec::new();
     loop {
         let chunk = page(&d.store, &q).unwrap();
@@ -45,7 +45,7 @@ fn dialogue_keyset_keeps_tied_sequences_and_skips_tools_and_sidechains() {
     assert_eq!(ids, expected);
     assert!(page(&d.store, &q).unwrap().messages.is_empty());
     assert_eq!(
-        page(&d.store, &ConversationQuery { session_id: Uuid::nil(), before: None }).unwrap_err().code,
+        page(&d.store, &ConversationQuery { session_id: Uuid::nil(), before: None, until: None }).unwrap_err().code,
         codes::NOT_FOUND
     );
 }
@@ -65,7 +65,7 @@ fn previews_and_explicit_body_reads_round_trip_unicode_nul_and_large_pastes() {
             Ok(())
         })
         .unwrap();
-    let preview = page(&d.store, &ConversationQuery { session_id: d.session, before: None }).unwrap();
+    let preview = page(&d.store, &ConversationQuery { session_id: d.session, before: None, until: None }).unwrap();
     assert_eq!(preview.messages.len(), 2);
     assert_eq!(preview.messages[0].text.len(), PREVIEW_BYTES - 1);
     assert!(preview.messages[0].truncated);
@@ -145,7 +145,8 @@ fn a_long_answer_is_read_whole_and_a_long_paste_is_not() {
     set(d.ids[0], &answer).unwrap();
     set(d.ids[1], &answer).unwrap();
     set(d.ids[3], &"x".repeat(ANSWER_BYTES + 1)).unwrap();
-    let read = page(&d.store, &ConversationQuery { session_id: d.session, before: None }).unwrap().messages;
+    let read =
+        page(&d.store, &ConversationQuery { session_id: d.session, before: None, until: None }).unwrap().messages;
     assert_eq!((read[0].text.len() <= PREVIEW_BYTES, read[0].truncated), (true, true), "what the person pasted");
     assert_eq!((read[1].text.as_str(), read[1].truncated), (answer.as_str(), false));
     assert_eq!((read[2].text.len(), read[2].truncated), (ANSWER_BYTES, true));
@@ -155,13 +156,17 @@ fn a_long_answer_is_read_whole_and_a_long_paste_is_not() {
 fn a_page_says_when_its_messages_and_the_next_one_were_written() {
     let d = data();
     let ts = |s: &str| Some(crate::store::ts_from_sql(s));
-    let newest = page(&d.store, &ConversationQuery { session_id: d.session, before: None }).unwrap();
+    let newest = page(&d.store, &ConversationQuery { session_id: d.session, before: None, until: None }).unwrap();
     let written: Vec<_> = newest.messages.iter().map(|m| m.at).collect();
     let [asked, found, fixed] =
         ["2026-11-05T02:01:00.000Z", "2026-11-05T02:04:00.000Z", "2026-11-05T02:05:00.000Z"].map(ts);
     assert_eq!((written, newest.next_at), (vec![asked, found, fixed], None));
     let last = &newest.messages[2];
-    let before = |seq, id| ConversationQuery { session_id: d.session, before: Some(ConversationCursor { seq, id }) };
+    let before = |seq, id| ConversationQuery {
+        session_id: d.session,
+        before: Some(ConversationCursor { seq, id }),
+        until: None,
+    };
     let older = page(&d.store, &before(last.seq, last.id)).unwrap();
     assert_eq!((older.messages.len(), older.next_at), (2, fixed), "a tool call between them does not count");
     // Past the last message, as a reader that stays on a page asks.

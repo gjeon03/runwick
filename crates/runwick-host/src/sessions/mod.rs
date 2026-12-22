@@ -11,7 +11,7 @@
 
 #[cfg(test)]
 mod archive_tests;
-mod attention;
+pub(crate) mod attention;
 mod codex;
 mod draft;
 pub mod env;
@@ -19,7 +19,7 @@ mod handoff;
 mod live;
 mod page;
 mod pty;
-mod record;
+pub(crate) mod record;
 mod rt;
 mod run;
 mod screens;
@@ -306,6 +306,9 @@ impl Manager {
     pub fn ready_for_input(&self, id: SessionId) -> bool {
         let Some(rt) = self.get(id) else { return false };
         let st = rt.lock();
+        if let Some(chat) = st.chatting() {
+            return chat.idle();
+        }
         st.run.is_some()
             && attention::ready_for_input(rt.tool, &st.screen.model().screen_lines(), st.screen.model().cursor_row())
     }
@@ -344,7 +347,8 @@ impl Manager {
     /// person's input. Returns false when nothing is running.
     pub fn type_into(&self, id: SessionId, data: &[u8]) -> bool {
         let Some(rt) = self.get(id) else { return false };
-        rt.lock().send_input(data.to_vec())
+        let mut st = rt.lock();
+        st.chatting().is_none() && st.send_input(data.to_vec())
     }
 
     /// Paste text like a terminal would: bracketed when the program asked for it, so a multi-line
@@ -372,6 +376,9 @@ impl Manager {
         if st.run.is_none() {
             return Err(Untyped::NotRunning);
         }
+        if let Some(chat) = st.chatting() {
+            return if chat.takes() { Ok(()) } else { Err(Untyped::Asks) };
+        }
         if rt.asks(st) {
             return Err(Untyped::Asks);
         }
@@ -393,6 +400,15 @@ impl Manager {
         let mut st = rt.lock();
         Self::check_whole(&rt, &st, text)?;
         let seq = st.run.as_ref().map(|r| r.identity.seq).ok_or(Untyped::NotRunning)?;
+        if st.chatting().is_some() {
+            // A message goes whole, so nothing is left for Enter.
+            let data = st.chat.as_mut().map(|chat| chat.say(text, true)).unwrap_or_default();
+            // Codex gets it when its conversation is open.
+            let sent = data.is_empty() || st.send_input(data);
+            drop(st);
+            self.wake();
+            return if sent { Ok(Pasted { seq, at: Instant::now() }) } else { Err(Untyped::NotRunning) };
+        }
         if !Self::paste_into(&mut st, text) {
             return Err(Untyped::NotRunning);
         }
@@ -410,6 +426,9 @@ impl Manager {
         let mut st = rt.lock();
         if st.run.as_ref().is_none_or(|r| r.identity.seq != pasted.seq) {
             return Err(Untyped::NotRunning);
+        }
+        if st.chatting().is_some() {
+            return Ok(());
         }
         if rt.asks(&st) {
             return Err(Untyped::Asks);
@@ -440,7 +459,7 @@ impl Manager {
         self.overlay(host)
     }
 
-    fn get(&self, id: SessionId) -> Option<Arc<Rt>> {
+    pub(crate) fn get(&self, id: SessionId) -> Option<Arc<Rt>> {
         self.rts.lock().ok()?.get(&id).cloned()
     }
 
@@ -640,6 +659,8 @@ pub(crate) struct Origin {
     pub source: Option<SessionId>,
     /// The new session is the assistant (`assistant::is_assistant`) and may operate Runwick.
     pub assistant: bool,
+    /// An assistant that runs as a chat.
+    pub chat: bool,
     /// The assistant that starts it for the person.
     pub owner: Option<SessionId>,
 }
@@ -686,7 +707,12 @@ pub(crate) async fn start_session_from(
         run::start(
             host,
             rt,
-            run::Launch { session: &launch_session, resume: false, initial_prompt: prompt.as_deref() },
+            run::Launch {
+                session: &launch_session,
+                resume: false,
+                initial_prompt: prompt.as_deref(),
+                chat: origin.chat,
+            },
             overlay,
         )
     })
@@ -913,11 +939,12 @@ pub(crate) async fn restart_expected(
         st.leftovers.clear();
     }
     let resume = p.resume && session.tool.is_agent();
+    let chat = crate::chat::wanted(&host.store, &session);
     let tool = session.tool;
     let failures_before =
         attention::resume_failures(tool, &rt.lock().screen.text(RESUME_SCROLLBACK).map_err(RpcError::internal)?);
     launch(&host, &rt, &change, resume, move |host, rt, overlay| {
-        run::start(host, rt, run::Launch { session: &session, resume, initial_prompt: None }, overlay)
+        run::start(host, rt, run::Launch { session: &session, resume, initial_prompt: None, chat }, overlay)
     })
     .await;
     // Another host may have acquired the SQLite start transaction after our preflight.
@@ -1096,7 +1123,7 @@ fn queue_window_input(
     {
         return false;
     }
-    let Some(current) = st.run.as_ref() else { return false };
+    let Some(current) = st.run.as_ref().filter(|r| !r.chat) else { return false };
     if run.is_none() && a.input_run != Some(current.identity) {
         return true;
     }

@@ -95,6 +95,7 @@ pub(super) async fn start(ctx: Ctx, p: HandoffSession) -> Result<SessionInfo, Rp
     // Continuing the assistant's conversation gives the assistant. What a worker in its folder
     // said is not the assistant's, so continuing that gives an ordinary session.
     let assistant = crate::assistant::is_assistant(&ctx.host.store, &source.session);
+    let chat = crate::chat::wanted(&ctx.host.store, &source.session);
     let (messages, mut pins) = crate::records::handoff_records(&ctx.host.store, p.id)?;
     // The sync repository can add or change a pin of any session, and a pin does not say which
     // computer made it. The session that operates every project starts without them.
@@ -114,7 +115,7 @@ pub(super) async fn start(ctx: Ctx, p: HandoffSession) -> Result<SessionInfo, Rp
             cols: p.cols,
             rows: p.rows,
         },
-        Origin { source: Some(p.id), assistant, owner: None },
+        Origin { source: Some(p.id), assistant, chat, owner: None },
     )
     .await
 }

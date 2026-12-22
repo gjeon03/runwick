@@ -255,6 +255,9 @@ pub struct ConversationQuery {
     /// Exclusive upper bound. Omit to read the newest dialogue.
     #[serde(default)]
     pub before: Option<ConversationCursor>,
+    /// Only what was written before this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Ts>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

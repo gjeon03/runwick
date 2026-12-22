@@ -1,7 +1,7 @@
 //! Agent sessions have two presentations of the same run. Only the real interactive terminal
 //! handles keyboard input, IME, approval prompts, input ownership and resume.
 pub(crate) mod artifacts;
-mod markdown;
+pub(crate) mod markdown;
 mod transcript;
 
 use crate::App;

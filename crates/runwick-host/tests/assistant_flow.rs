@@ -25,7 +25,7 @@ const ASSISTANT_HEAD: &str = "You are the Runwick assistant";
 const NORMAL_HEAD: &str = "You are running inside Runwick";
 
 fn start(tool: Tool, inherit_from: Option<SessionId>) -> StartAssistant {
-    StartAssistant { tool, inherit_from, cols: 100, rows: 30 }
+    StartAssistant { tool, inherit_from, chat: false, cols: 100, rows: 30 }
 }
 
 fn delegate(parent: SessionId, tool: Tool, prompt: &str, key: &str) -> Delegate {

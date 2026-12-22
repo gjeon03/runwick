@@ -136,6 +136,7 @@ fn failed_commit_reaps_the_unpublished_pty_and_its_family() {
         args: vec!["-c".into(), "trap '' HUP; /bin/sleep 30 & echo $! > child; wait".into()],
         env: vec![(runwick_core::paths::ENV_SESSION_TOKEN.into(), token.clone())],
         cwd: dir.path().to_owned(),
+        piped: false,
     };
     let mut pids = None;
     let result = record::record_start(&ctx.host.store, id, &runwick_core::now(), 5, None, ctx.host.instance_id, || {

@@ -13,6 +13,8 @@ const INDENT: f32 = 22.0;
 const DEPTH: usize = 6;
 /// Room around a table cell's text.
 const CELL: Vec2 = vec2(10.0, 6.0);
+/// How long a copy button says that it copied.
+const COPIED: f64 = 1.5;
 /// A column too long for its share wraps, but no narrower than this: then the table scrolls.
 const COLUMN: f32 = 88.0;
 
@@ -77,7 +79,7 @@ fn place(ui: &mut Ui, rect: Rect, salt: impl std::hash::Hash + std::fmt::Debug, 
 }
 
 fn code(ui: &mut Ui, job: &Arc<LayoutJob>) {
-    Frame::new()
+    let drawn = Frame::new()
         .fill(c::PANEL)
         .stroke(Stroke::new(1.0, c::LINE))
         .corner_radius(theme::size::RADIUS)
@@ -87,6 +89,35 @@ fn code(ui: &mut Ui, job: &Arc<LayoutJob>) {
                 ui.add(Label::new(job.clone()).selectable(true).extend());
             });
         });
+    let corner = drawn.response.rect.right_top() + vec2(-4.0, 4.0);
+    copy_button(ui, Align2::RIGHT_TOP.anchor_size(corner, Vec2::splat(22.0)), &job.text, "코드 복사");
+}
+
+/// A button in `rect`, which is not taken from the layout, that copies `text` and says so for a
+/// moment.
+pub(crate) fn copy_button(ui: &mut Ui, rect: Rect, text: &str, name: &str) {
+    let id = ui.scope_id().with(("copy", rect.min.x as i32, text.len()));
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let now = ui.input(|i| i.time);
+    if response.clicked() {
+        ui.ctx().copy_text(text.to_string());
+        ui.data_mut(|d| d.insert_temp(id, now));
+    }
+    let copied = ui.data(|d| d.get_temp::<f64>(id)).map(|at| now - at).filter(|t| (0.0..COPIED).contains(t));
+    if let Some(since) = copied {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(COPIED - since));
+    }
+    let hot = response.hovered() || response.has_focus();
+    ui.painter().rect_filled(rect, CornerRadius::same(5), if hot { c::CONTROL_HOVER } else { c::PANEL });
+    let (glyph, color) = match copied {
+        Some(_) => (icons::CHECK, c::MINT),
+        None => (icons::COPY, if hot { c::TEXT } else { c::TEXT_3 }),
+    };
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, theme::icon_font(12.0), color);
+    theme::focus_ring(ui, &response, CornerRadius::same(5));
+    crate::terminal::verify::target(name, rect);
+    response.on_hover_text(if copied.is_some() { "복사했어요" } else { name });
 }
 
 fn quote(ui: &mut Ui, inner: &[Block]) {

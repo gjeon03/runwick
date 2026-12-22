@@ -51,6 +51,8 @@ pub struct RtState {
     pub drained_run: u64,
     pub scanner: ContentScanner,
     pub run: Option<Run>,
+    /// The chat of the last run that was one; only a terminal run ends it.
+    pub chat: Option<crate::chat::Chat>,
     /// Increments per run; output and exit of an older run are ignored.
     pub run_seq: u64,
     pub last_run: Option<runwick_core::api::sessions::RunIdentity>,
@@ -102,6 +104,7 @@ impl RtState {
             drained_run: 0,
             scanner: ContentScanner::default(),
             run: None,
+            chat: None,
             run_seq: 0,
             last_run: None,
             phase: Phase::NotRunning,
@@ -177,7 +180,16 @@ impl RtState {
         }
     }
 
+    /// The chat, while its run is there. Such a run has no terminal input: whatever is written to
+    /// it has to be one of its messages.
+    pub fn chatting(&self) -> Option<&crate::chat::Chat> {
+        self.chat.as_ref().filter(|_| self.run.as_ref().is_some_and(|r| r.chat))
+    }
+
     pub fn busy(&self, now: Instant) -> bool {
+        if let Some(chat) = self.chatting() {
+            return chat.working();
+        }
         self.run.is_some() && self.last_output.is_some_and(|t| now.duration_since(t) < BUSY_WINDOW)
     }
 
@@ -222,6 +234,7 @@ impl RtState {
             foreground_job: self
                 .run
                 .as_ref()
+                .filter(|r| !r.chat)
                 .and_then(|r| super::pty::foreground_group(&r.master).map(|g| g != r.pid))
                 .unwrap_or(false),
             input_prompt: self.run.is_some() && self.input_prompt,

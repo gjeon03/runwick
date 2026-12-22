@@ -170,7 +170,7 @@ fn the_assistants_own_cli_can_call_ctl() {
     );
     let host = start_host("assist", Some(&claude));
     let mut window = Window::connect(&host);
-    let start = StartAssistant { tool: Tool::Claude, inherit_from: None, cols: 100, rows: 30 };
+    let start = StartAssistant { tool: Tool::Claude, inherit_from: None, chat: false, cols: 100, rows: 30 };
     window.call(AssistantStart::NAME, serde_json::to_value(start).unwrap()).unwrap();
 
     let done = host.dir.join("out").join("done");

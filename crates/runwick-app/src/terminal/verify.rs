@@ -5,6 +5,8 @@
 //! an IME commit together with a key; write `\;` and `\+` for literal `;` and `+`). Steps:
 //!
 //! - `wait:<ms>` — pause the script
+//! - `until:<label>` — wait until an item with that label (as for `click:item:`) is drawn, for two
+//!   minutes at most
 //! - `click:terminal` — press and release the primary button in the last drawn terminal
 //!   (`click:doc` — in the last drawn document editor; `click:item:<label>` — on the last drawn
 //!   menu item with that label). `rclick:` uses the secondary button; `shift-`/`ctrl-`/`cmd-`
@@ -26,6 +28,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+/// A script waits for an item at most this long.
+const UNTIL: Duration = Duration::from_secs(120);
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static CTX: OnceLock<egui::Context> = OnceLock::new();
@@ -89,6 +94,7 @@ fn target_rect(label: &str) -> Option<Rect> {
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
     Wait(Duration),
+    Until(String),
     Frame(Vec<Input>),
     Shot(String),
     Report,
@@ -123,6 +129,8 @@ pub struct Script {
     /// release while the modifier is still held, as with a real mouse).
     later: Vec<Event>,
     dir: PathBuf,
+    /// Since when the script waits for an item.
+    waiting: Option<Instant>,
     /// Screenshots are being requested to keep a covered window painting.
     forcing: bool,
 }
@@ -139,7 +147,15 @@ impl Script {
             }
         };
         ACTIVE.store(true, Ordering::Relaxed);
-        Some(Self { steps, resume_at: Instant::now(), releases: Vec::new(), later: Vec::new(), dir, forcing: false })
+        Some(Self {
+            steps,
+            resume_at: Instant::now(),
+            releases: Vec::new(),
+            later: Vec::new(),
+            dir,
+            waiting: None,
+            forcing: false,
+        })
     }
 
     /// Called from `App::raw_input_hook` before every frame.
@@ -168,6 +184,25 @@ impl Script {
         let Some(step) = self.steps.pop_front() else { return };
         match step {
             Step::Wait(d) => self.resume_at = Instant::now() + d,
+            Step::Until(label) => {
+                let Some(since) = self.waiting else {
+                    // Drawn from now on: where it was before does not count.
+                    if let Ok(mut t) = TARGETS.lock() {
+                        t.retain(|(l, _)| *l != label);
+                    }
+                    self.waiting = Some(Instant::now());
+                    self.steps.push_front(Step::Until(label));
+                    return;
+                };
+                if target_rect(&label).is_some() {
+                    self.waiting = None;
+                } else if since.elapsed() < UNTIL {
+                    self.steps.push_front(Step::Until(label));
+                } else {
+                    eprintln!("verify: {label} was not drawn");
+                    self.waiting = None;
+                }
+            }
             Step::Frame(inputs) => {
                 for input in inputs {
                     self.inject(app, raw, input);
@@ -280,6 +315,7 @@ fn parse(spec: &str) -> Result<VecDeque<Step>, String> {
         let (cmd, arg) = part.split_once(':').unwrap_or((part, ""));
         steps.push_back(match cmd {
             "wait" => Step::Wait(Duration::from_millis(arg.parse().map_err(|_| format!("bad wait: {arg}"))?)),
+            "until" => Step::Until(arg.to_string()),
             "shot" => Step::Shot(arg.to_string()),
             "report" => Step::Report,
             "exit" => Step::Exit,
@@ -380,6 +416,7 @@ mod tests {
             Step::Frame(vec![Input::Click(ClickTarget::Terminal, PointerButton::Primary, ctrl)])
         );
         assert!(parse("click:item:").is_err());
+        assert_eq!(parse("until:a:b").unwrap()[0], Step::Until("a:b".into()));
         assert!(parse("shift-tap:terminal").is_err());
         assert_eq!(steps[2], Step::Frame(vec![Input::Preedit(String::new()), Input::Commit("한".into())]));
         assert_eq!(steps[3], Step::Frame(vec![Input::Key(Key::C, Modifiers { ctrl: true, ..Default::default() })]));

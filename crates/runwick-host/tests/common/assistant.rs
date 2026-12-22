@@ -11,11 +11,17 @@ use runwick_host::assistant::refs;
 
 /// A running assistant conversation.
 pub async fn assistant(t: &T) -> SessionId {
-    t.call::<AssistantStart>(StartAssistant { tool: Tool::Claude, inherit_from: None, cols: 100, rows: 30 })
-        .await
-        .unwrap()
-        .session
-        .id
+    t.call::<AssistantStart>(StartAssistant {
+        tool: Tool::Claude,
+        inherit_from: None,
+        chat: false,
+        cols: 100,
+        rows: 30,
+    })
+    .await
+    .unwrap()
+    .session
+    .id
 }
 
 /// A `ctl` call from the process of `session`'s run, as `runwick ctl` inside it makes.

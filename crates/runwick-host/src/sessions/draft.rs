@@ -14,8 +14,14 @@ use uuid::Uuid;
 pub(super) type Attempts = HashMap<Uuid, watch::Receiver<Option<DraftDelivery>>>;
 
 pub(super) enum Input {
+    /// Nothing more comes: close the input.
+    End,
     Bytes(Vec<u8>),
-    Window { client: ClientId, run: RunIdentity, data: Vec<u8> },
+    Window {
+        client: ClientId,
+        run: RunIdentity,
+        data: Vec<u8>,
+    },
     Draft(DraftWrite),
 }
 
@@ -34,6 +40,9 @@ pub(super) async fn send(ctx: Ctx, p: SendDraft) -> Result<DraftDelivery, RpcErr
     let Some(rt) = ctx.host.sessions.get(p.id) else { return Ok(DraftDelivery::Rejected(CHANGED.into())) };
     let mut receipt = {
         let mut st = rt.lock();
+        if st.chatting().is_some() {
+            return Ok(DraftDelivery::Rejected(CHANGED.into()));
+        }
         let allowed = st.may_control(ctx.client.id);
         let Some(run) = st.run.as_mut().filter(|r| r.identity == p.run) else {
             return Ok(DraftDelivery::Rejected(CHANGED.into()));
@@ -190,6 +199,8 @@ mod tests {
                 pid: 1,
                 input: std::sync::mpsc::channel().0,
                 master: std::fs::File::open("/dev/null").unwrap().into(),
+                chat: false,
+                stopped: false,
             });
             st.owner = Some(owner);
             if bracketed {

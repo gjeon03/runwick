@@ -14,7 +14,7 @@ fn seed(app: &mut App, host: HostKey, id: Uuid, tool: Tool, text: &str) {
     app.hub.seed::<SessionsGet>(host, &ById { id }, info);
     app.hub.seed::<RecordsConversationPage>(
         host,
-        &ConversationQuery { session_id: id, before: None },
+        &ConversationQuery { session_id: id, before: None, until: None },
         ConversationPage {
             has_older: false,
             next_at: None,
@@ -263,7 +263,7 @@ fn the_whole_of_a_cut_answer_keeps_its_formatting() {
     );
     app.hub.seed::<RecordsConversationPage>(
         host,
-        &ConversationQuery { session_id: id, before: None },
+        &ConversationQuery { session_id: id, before: None, until: None },
         ConversationPage { has_older: false, next_at: None, messages: vec![message] },
     );
     app.ui.set_conversation((host, id), true);

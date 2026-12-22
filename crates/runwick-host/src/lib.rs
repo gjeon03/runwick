@@ -4,6 +4,7 @@
 pub mod assistant;
 pub mod backup;
 pub mod bridge;
+pub mod chat;
 pub mod collab;
 pub mod devices;
 pub mod env;

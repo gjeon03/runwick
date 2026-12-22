@@ -114,8 +114,8 @@ pub async fn stop_if(rt: &Arc<Rt>, grace: Duration, idle_shell: Option<RunIdenti
 
 /// Note the run's family, then SIGHUP the run, its foreground job and the family.
 fn hang_up(rt: &Rt, idle_shell: Option<RunIdentity>) -> Option<Target> {
-    let st = rt.lock();
-    let run = st.run.as_ref()?;
+    let mut st = rt.lock();
+    let run = st.run.as_mut()?;
     if idle_shell.is_some_and(|id| id != run.identity || rt.tool != Tool::Shell) {
         return None;
     }
@@ -128,11 +128,15 @@ fn hang_up(rt: &Rt, idle_shell: Option<RunIdentity>) -> Option<Target> {
     {
         return None;
     }
+    if run.chat {
+        let _ = run.input.send(super::draft::Input::End);
+    }
     pty::signal_group(run.pid, libc::SIGHUP);
     if let Some(job) = pty::foreground_group(&run.master).filter(|g| *g != run.pid) {
         pty::signal_group(job, libc::SIGHUP);
         pty::signal_group(job, libc::SIGCONT);
     }
+    run.stopped = true;
     for p in &target.family {
         pty::signal(p, libc::SIGHUP);
         pty::signal(p, libc::SIGCONT);

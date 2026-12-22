@@ -1,7 +1,7 @@
 //! Read the person's main dialogue in transcript order. SQLite returns bounded byte
 //! slices so a single pasted file cannot fill a wire frame or a Rust message list.
 use super::{Store, db, db_err};
-use crate::store::ts_from_sql;
+use crate::store::{ts_from_sql, ts_to_sql};
 use runwick_core::api::records::*;
 use runwick_core::rpc::RpcError;
 use rusqlite::{Connection, MAIN_DB, OptionalExtension, params};
@@ -14,11 +14,11 @@ pub(super) const ANSWER_BYTES: usize = 16 * 1024;
 pub(super) const TEXT_BYTES: usize = 16 * 1024;
 
 pub(super) fn select(older: bool) -> String {
-    let before = if older { "AND (seq,id) < (?3,?4)" } else { "" };
+    let before = if older { "AND (seq,id) < (?4,?5)" } else { "" };
     format!(
         "SELECT id, seq, role, rid, at
          FROM messages WHERE session_id=?1 AND sidechain=0 AND role IN ('user','assistant')
-         {before} ORDER BY seq DESC, id DESC LIMIT ?2"
+         AND (?3 IS NULL OR at < ?3) {before} ORDER BY seq DESC, id DESC LIMIT ?2"
     )
 }
 
@@ -36,9 +36,10 @@ pub(super) fn page(store: &Store, q: &ConversationQuery) -> Result<ConversationP
             }
             let mut st = tx.prepare_cached(&select(q.before.is_some()))?;
             let limit = (ROWS + 1) as i64;
+            let until = q.until.as_ref().map(ts_to_sql);
             let mut rows = match q.before {
-                Some(cursor) => st.query(params![q.session_id, limit, cursor.seq, cursor.id])?,
-                None => st.query(params![q.session_id, limit])?,
+                Some(cursor) => st.query(params![q.session_id, limit, until, cursor.seq, cursor.id])?,
+                None => st.query(params![q.session_id, limit, until])?,
             };
             let mut page = ConversationPage::default();
             while let Some(row) = rows.next()? {

@@ -11,6 +11,7 @@
 //! terminal's own restart and resume controls.
 
 pub mod cards;
+pub mod chat;
 pub mod focus;
 mod panel;
 pub mod show;
@@ -39,7 +40,8 @@ pub struct State {
     picking: bool,
     /// The conversation just started: shown until `assistant.get` lists it.
     fresh: Option<SessionInfo>,
-    /// Give the conversation's terminal keyboard focus when it is next drawn.
+    /// Give the conversation's box to write in, or its terminal, keyboard focus when it is next
+    /// drawn.
     focus: bool,
     /// Terminal grid a new conversation gets in the tab (from the last draw).
     grid: Option<(u16, u16)>,
@@ -49,6 +51,8 @@ pub struct State {
     pub(crate) focus_report: focus::Reporter,
     /// A request to go somewhere that waits for the window's lists ([`show`]).
     pub(crate) show_waiting: Option<CardTarget>,
+    /// The conversations that run as a chat ([`chat`]).
+    pub(crate) chat: chat::State,
     /// The card strip under the terminal ([`cards`]).
     pub(crate) strip: cards::Strip,
 }
@@ -162,6 +166,7 @@ pub fn tick(app: &mut App) {
 /// know what this window looks at.
 pub fn on_event(app: &mut App, host: HostKey, topic: &str, data: &serde_json::Value) {
     show::on_event(app, host, topic, data);
+    chat::on_event(app, host, topic, data);
     if host == HostKey::Local && topic == crate::client::EVENT_CONN_READY {
         app.feat.assistant.focus_report.forget();
     }
@@ -199,7 +204,7 @@ pub fn start(app: &mut App, tool: Tool) {
     let inherit_from = inherit_from(shown(app).as_ref());
     let (cols, rows) = app.feat.assistant.grid.unwrap_or(FALLBACK_GRID);
     app.feat.assistant.starting = Some(tool);
-    let params = StartAssistant { tool, inherit_from, cols, rows };
+    let params = StartAssistant { tool, inherit_from, cols, rows, chat: true };
     app.hub.call::<AssistantStart>(HostKey::Local, params, move |app, res| {
         app.feat.assistant.starting = None;
         match res {

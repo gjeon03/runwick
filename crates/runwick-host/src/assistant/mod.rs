@@ -40,6 +40,7 @@ pub const MIGRATIONS: &[Migration] = &[
     // Which sessions are the assistant. Local to this computer: never synced, see `is_assistant`.
     ("assistant_3_sessions", "CREATE TABLE assistant_sessions (session_id BLOB PRIMARY KEY);"),
     ("assistant_4_cards", cards::MIGRATION),
+    ("assistant_5_chat", crate::chat::MIGRATION),
 ];
 
 pub const ASSISTANT_NAME: &str = "Runwick 비서";
@@ -179,7 +180,7 @@ pub fn register(r: &mut Router) {
 
 /// Cards are answered and undone by the person. The router already refuses everything that is not
 /// a window; a process inside a managed terminal is an agent's whatever else it claims to be.
-fn person(ctx: &Ctx) -> Result<(), RpcError> {
+pub(crate) fn person(ctx: &Ctx) -> Result<(), RpcError> {
     if ctx.client.is_interactive() && collab::peer_session(&ctx.host, &ctx.client).is_none() {
         return Ok(());
     }
@@ -297,7 +298,7 @@ async fn start(host: &Arc<Host>, p: StartAssistant) -> Result<SessionInfo, RpcEr
             cols: p.cols,
             rows: p.rows,
         },
-        sessions::Origin { assistant: true, ..Default::default() },
+        sessions::Origin { assistant: true, chat: p.chat, ..Default::default() },
     )
     .await?;
     // A conversation whose CLI did not start gets nothing: the old one keeps its work.
@@ -434,11 +435,26 @@ fn write_if_missing(path: &Path, content: &str) -> std::io::Result<()> {
     std::fs::write(path, content)
 }
 
-fn settings_json() -> String {
-    let allow: Vec<String> = CTL_COMMANDS
+/// Claude Code's permission rules for [`CTL_COMMANDS`].
+fn ctl_rules() -> Vec<String> {
+    CTL_COMMANDS
         .iter()
         .flat_map(|name| [format!("Bash(runwick ctl {name})"), format!("Bash(runwick ctl {name} *)")])
-        .collect();
+        .collect()
+}
+
+/// Those of [`ctl_rules`] that the settings of the assistant's folder `dir` still have. Claude
+/// Code reads the rules of a folder only after the person trusted it, which it asks in a terminal
+/// and not in a chat; a rule the person took out stays out, and one they added is not passed on.
+pub(crate) fn kept_rules(dir: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(dir.join(".claude").join("settings.json")).unwrap_or_default();
+    let settings: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let kept = settings["permissions"]["allow"].as_array().cloned().unwrap_or_default();
+    ctl_rules().into_iter().filter(|rule| kept.iter().any(|k| k == rule.as_str())).collect()
+}
+
+fn settings_json() -> String {
+    let allow = ctl_rules();
     let mut s = serde_json::to_string_pretty(&serde_json::json!({ "permissions": { "allow": allow } }))
         .expect("settings serialize");
     s.push('\n');
@@ -504,6 +520,18 @@ mod tests {
         assert_eq!(settings["permissions"].as_object().unwrap().len(), 1);
         assert!(dir.join(MARKER).exists());
         assert_eq!(crate::projects::list_projects(&host.store).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_chat_gets_only_the_rules_runwick_made_and_the_person_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_folder(tmp.path()).unwrap();
+        assert_eq!(kept_rules(tmp.path()), ctl_rules());
+        let rules = serde_json::json!({"permissions": {"allow": ["Bash(runwick ctl where)", "Bash(rm *)"]}});
+        std::fs::write(tmp.path().join(".claude/settings.json"), rules.to_string()).unwrap();
+        assert_eq!(kept_rules(tmp.path()), ["Bash(runwick ctl where)"]);
+        std::fs::remove_file(tmp.path().join(".claude/settings.json")).unwrap();
+        assert!(kept_rules(tmp.path()).is_empty());
     }
 
     #[test]
