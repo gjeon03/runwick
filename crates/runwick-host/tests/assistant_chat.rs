@@ -282,25 +282,23 @@ async fn a_line_not_sent_in_the_terminal_is_not_thrown_away() {
     let l = t.call::<SessionsAttachObserved>(Attach { id, cols: 80, rows: 24, interactive: true }).await.unwrap();
     let run = l.run.unwrap();
     let write = |b: &[u8]| runwick_host::sessions::on_run_input(&t.host, &t.ctx.client, id, run, b.to_vec());
-    write(b"a long question");
-    for _ in 0..100 {
-        if !live(&t, id).await.busy {
-            break;
+    // What is typed shows up a moment later and makes the run look busy for a while.
+    let quiet = async || {
+        for _ in 0..100 {
+            match set(&t, id, Mode::Chat).await {
+                Err(e) if e.message.contains("답하는 중") => tokio::time::sleep(Duration::from_millis(100)).await,
+                done => return done,
+            }
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let refused = set(&t, id, Mode::Chat).await.unwrap_err();
+        panic!("it stays busy");
+    };
+    write(b"a long question");
+    let refused = quiet().await.unwrap_err();
     assert_eq!(refused.code, codes::BUSY);
     assert!(refused.message.contains("보내지 않은 글"), "{}", refused.message);
     assert_eq!(live(&t, id).await.run, Some(run), "it goes on");
     write(b"\x15");
-    for _ in 0..100 {
-        if !live(&t, id).await.busy {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(set(&t, id, Mode::Chat).await.unwrap().mode, Mode::Chat);
+    assert_eq!(quiet().await.unwrap().mode, Mode::Chat);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
