@@ -13,6 +13,7 @@ pub(crate) mod guidance;
 mod identity;
 #[cfg(test)]
 mod read_tests;
+mod split_ask;
 
 use crate::host::{Ctx, Host};
 use crate::router::Router;
@@ -116,6 +117,10 @@ pub fn register(r: &mut Router) {
     r.add::<CollabDirect, _, _>(|ctx: Ctx, p: Direct| async move {
         person_only(identity::caller(&ctx.host, &ctx.client))?;
         exclusive(&ctx.host, || direct(&ctx.host, p)).await
+    });
+    r.add::<CollabAnswerSplit, _, _>(|ctx: Ctx, p: AnswerSplit| async move {
+        person_only(identity::caller(&ctx.host, &ctx.client))?;
+        split_ask::answer(&ctx.host, p)
     });
     r.add::<CollabAck, _, _>(|ctx: Ctx, p: Ack| async move {
         person_only(identity::caller(&ctx.host, &ctx.client))?;
@@ -542,6 +547,14 @@ async fn delegate_as(host: &Arc<Host>, caller: Caller, mut p: Delegate) -> Resul
             p.parent_id = Some(me);
             p.source = Source::Agent;
             p.workspace_id = Some(agent_workspace(host, me, p.workspace_id)?);
+            let used = filled(p.key.as_deref()).map(|k| is_used(host, me, k)).transpose()?.unwrap_or(false);
+            if let Some(branch) = filled(p.split.as_deref()).filter(|_| !used) {
+                // What would be refused anyway is not worth a question.
+                check_prompt(&p.prompt)?;
+                check_tool(host, p.tool)?;
+                let title = filled(p.title.as_deref()).unwrap_or(&p.prompt);
+                split_ask::ask(host, me, &plain(branch), excerpt(&plain(title), 80)).await?;
+            }
         }
         Caller::Unverified => return Err(denied(UNVERIFIED)),
     }
@@ -1114,6 +1127,7 @@ fn overview(host: &Arc<Host>) -> Result<Overview, RpcError> {
         in_use: engine::in_use(&slots, &busy, None) as u32,
         held_parents: db::held_parents(&host.store)?,
         direct_workers: live_direct(host)?,
+        split_asks: split_ask::open(host),
     })
 }
 

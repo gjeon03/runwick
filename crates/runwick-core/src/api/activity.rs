@@ -417,6 +417,7 @@ mod tests {
             in_use,
             held_parents: vec![],
             direct_workers: vec![],
+            split_asks: vec![],
         };
         assert_eq!(slots_line(&ov(4, 1, 4)), "응답 중 4개(직접 입력 포함) · 자동 배정 1/3 · 새 자동 배정 보류");
         assert_eq!(slots_line(&ov(1, 1, 1)), "응답 중 1개(직접 입력 포함) · 자동 배정 1/3");

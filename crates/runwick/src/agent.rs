@@ -247,8 +247,14 @@ pub(crate) fn read_arg(v: String) -> Result<String, Fail> {
 }
 
 fn delegate(me: SessionId, a: DelegateArgs) -> Result<i32, Fail> {
-    let mut c = Client::connect(None)?;
+    // With --split the person is asked first (90 seconds), then the worktree is made.
+    let mut c = Client::connect(a.split.is_some().then_some(Duration::from_secs(300)))?;
     let prompt = read_arg(a.task)?;
+    if a.split.is_some() {
+        eprintln!(
+            "Runwick 창에서 폴더 분리를 허용할 때까지 기다려요 / waiting for the person to allow a separate folder"
+        );
+    }
     let d = c.call::<CollabDelegate>(Delegate {
         parent_id: Some(me),
         workspace_id: None,

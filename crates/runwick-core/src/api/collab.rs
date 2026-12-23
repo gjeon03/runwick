@@ -407,11 +407,19 @@ pub struct CollabSettings {
     pub auto_limit: u32,
     /// Tools a delegation may start.
     pub allowed_tools: Vec<Tool>,
+    /// Tell agent CLIs to split work and run its parts together; otherwise only when it clearly
+    /// helps.
+    #[serde(default = "yes")]
+    pub split_work: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for CollabSettings {
     fn default() -> Self {
-        Self { guidance: true, auto_limit: 3, allowed_tools: vec![Tool::Claude, Tool::Codex] }
+        Self { guidance: true, auto_limit: 3, allowed_tools: vec![Tool::Claude, Tool::Codex], split_work: true }
     }
 }
 
@@ -428,6 +436,28 @@ pub struct Overview {
     pub in_use: u32,
     pub held_parents: Vec<SessionId>,
     pub direct_workers: Vec<SessionId>,
+    /// Agents that wait for the person to allow a separate worktree.
+    #[serde(default)]
+    pub split_asks: Vec<SplitAsk>,
+}
+
+/// An agent wants to give work in a separate worktree (`runwick delegate --split`). Nothing is
+/// made before a window answers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SplitAsk {
+    pub id: Uuid,
+    /// The session whose agent asks.
+    pub parent_id: SessionId,
+    pub branch: String,
+    /// The work it wants to give.
+    pub title: String,
+    pub created_at: Ts,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AnswerSplit {
+    pub id: Uuid,
+    pub allow: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -472,6 +502,8 @@ method!(CollabReport, "collab.report", Report => Request);
 method!(CollabCancel, "collab.cancel", ById => Request);
 method!(CollabHold, "collab.hold", Hold => ());
 method!(CollabDirect, "collab.direct", Direct => ());
+// The person's answer to a [`SplitAsk`]; only a window may give it.
+method!(CollabAnswerSplit, "collab.answer_split", AnswerSplit => ());
 method!(CollabAck, "collab.ack", Ack => Request);
 // Called by the window after displaying a result. Read state is separate from verification.
 method!(CollabRead, "collab.read", ById => Request);

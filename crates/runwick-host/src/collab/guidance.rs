@@ -12,11 +12,19 @@ use std::sync::Arc;
 const KEY: &str = "collab.settings";
 pub const MAX_LIMIT: u32 = 16;
 
-/// Launch guidance for both agent CLIs. Codex gets absolute command paths and its local-socket
+/// How much work to give away, the first part of the guidance.
+const SPLIT_WORK: &str = "When a task has parts that can go on at the same time, split it: give each independent part \
+to a worker, do your own part meanwhile, then wait for the workers and check what they did. Say in one line what you \
+gave to whom. Do small or tightly connected work yourself. Workers share this folder, so give them parts that change \
+different files, and name those files in the task.";
+const WHEN_NEEDED: &str = "Delegate only when it clearly helps (independent work, a second opinion, a review); \
+otherwise do the work yourself.";
+
+/// Launch guidance for both agent CLIs, after one of the two texts above. Codex gets absolute command paths and its local-socket
 /// approval instructions below; Claude Code keeps the original text.
-pub const GUIDANCE: &str = "You are running inside Runwick, a workroom that can run other AI coding CLIs next to you. \
-Delegate only when it clearly helps (independent work, a second opinion, a review); otherwise do the work yourself.
+pub const GUIDANCE: &str = "\
 - runwick delegate --tool codex|claude [--role <role>] [--title <title>] [--split <new-branch>] \"<task>\"  starts a worker and prints its id (--split works in a separate git worktree)
+  Use --split only when parts would change the same files. A worktree takes a lot of disk space, so the person has to allow it: the command waits up to 90 seconds for the answer. If it says nobody answered yet, do other work and run the same command again later.
 - runwick wait <id> [--timeout <seconds>]  waits until the worker finished its turn and prints its answer; a timeout is not a failure
 - runwick send <id> \"<message>\" [--now]  gives a worker a follow-up (queued while it is busy)
 - runwick workers | runwick result <id> | runwick status
@@ -59,12 +67,16 @@ fn standing_prefixes(path: &Path) -> String {
     STANDING_SUBCOMMANDS.iter().map(|sub| approval_prefix(path, sub)).collect::<Vec<_>>().join(", ")
 }
 
-pub(crate) fn launch_guidance(tool: Tool, enabled: bool) -> Option<String> {
-    if !enabled {
+pub(crate) fn launch_guidance(tool: Tool, settings: &CollabSettings) -> Option<String> {
+    if !settings.guidance {
         return None;
     }
+    let guidance = format!(
+        "You are running inside Runwick, a workroom that can run other AI coding CLIs next to you. {}\n{GUIDANCE}",
+        if settings.split_work { SPLIT_WORK } else { WHEN_NEEDED }
+    );
     match tool {
-        Tool::Claude => Some(GUIDANCE.to_string()),
+        Tool::Claude => Some(guidance),
         // A Codex worker answers in its final message instead of `runwick report`: reporting
         // would need an escalation, and every delegated task would then stop at an approval screen.
         Tool::Codex => Some(format!(
@@ -77,7 +89,7 @@ without shell quoting or further arguments. For delegate and send, propose no pr
 instruct workers and the person approves each one. Never propose the executable alone. Invoke the Runwick \
 command directly so the prefix matches. Let the person approve on screen; never auto-approve. Do not \
 change the sandbox or approval policy. If escalation is unavailable or denied, explain the block.",
-            GUIDANCE.replace(REPORT_LINE, CODEX_REPORT_LINE).replace("runwick ", &format!("{} ", codex_command())),
+            guidance.replace(REPORT_LINE, CODEX_REPORT_LINE).replace("runwick ", &format!("{} ", codex_command())),
             standing_prefixes(&runwick_core::paths::bin_dir().join("runwick"))
         )),
         Tool::Shell => None,
@@ -117,7 +129,10 @@ pub fn install(host: &Arc<Host>) {
         if crate::assistant::is_assistant(&host.store, s) {
             return crate::assistant::guidance::text(s.tool);
         }
-        launch_guidance(s.tool, load(&host.store).guidance)
+        let mut settings = load(&host.store);
+        // A worker does its part itself; it does not split it on.
+        settings.split_work &= s.parent_id.is_none();
+        launch_guidance(s.tool, &settings)
     }));
 }
 
@@ -125,11 +140,30 @@ pub fn install(host: &Arc<Host>) {
 mod tests {
     use super::*;
 
+    fn on(split_work: bool) -> CollabSettings {
+        CollabSettings { split_work, ..Default::default() }
+    }
+
+    #[test]
+    fn how_much_to_split_follows_the_setting_and_a_separate_folder_is_always_asked_for() {
+        for tool in [Tool::Claude, Tool::Codex] {
+            let eager = launch_guidance(tool, &on(true)).unwrap();
+            assert!(eager.contains(SPLIT_WORK) && !eager.contains(WHEN_NEEDED), "{tool:?}");
+            let needed = launch_guidance(tool, &on(false)).unwrap();
+            assert!(needed.contains(WHEN_NEEDED) && !needed.contains(SPLIT_WORK), "{tool:?}");
+            for text in [eager, needed] {
+                assert!(text.contains("the person has to allow it"), "{tool:?}");
+            }
+        }
+        let old = serde_json::json!({"guidance": true, "auto_limit": 2, "allowed_tools": ["claude"]});
+        assert!(serde_json::from_value::<CollabSettings>(old).unwrap().split_work, "settings saved before");
+    }
+
     /// `codex login` first ends the saved login, for every session that uses it.
     #[test]
     fn every_agent_is_told_to_leave_the_shared_login_alone() {
         for tool in [Tool::Claude, Tool::Codex] {
-            for text in [launch_guidance(tool, true).unwrap(), crate::assistant::guidance::text(tool).unwrap()] {
+            for text in [launch_guidance(tool, &on(true)).unwrap(), crate::assistant::guidance::text(tool).unwrap()] {
                 assert!(text.contains("`codex login`") && text.contains("`codex logout`"), "{tool:?}: {text}");
             }
         }
@@ -138,11 +172,10 @@ mod tests {
     #[test]
     fn launch_guidance_respects_the_setting_and_provider() {
         for tool in Tool::ALL {
-            assert!(launch_guidance(tool, false).is_none());
+            assert!(launch_guidance(tool, &CollabSettings { guidance: false, ..on(true) }).is_none());
         }
-        assert!(launch_guidance(Tool::Shell, true).is_none());
-        assert_eq!(launch_guidance(Tool::Claude, true).as_deref(), Some(GUIDANCE));
-        let text = launch_guidance(Tool::Codex, true).unwrap();
+        assert!(launch_guidance(Tool::Shell, &on(true)).is_none());
+        let text = launch_guidance(Tool::Codex, &on(true)).unwrap();
         assert!(GUIDANCE.contains(REPORT_LINE), "the Codex text replaces the report line");
         for command in ["delegate", "wait", "send", "workers", "result", "status"] {
             assert!(text.contains(&format!("{} {command}", codex_command())), "{command}");
@@ -178,10 +211,15 @@ mod tests {
         assert_eq!(load(&store), CollabSettings::default());
         let bad = CollabSettings { auto_limit: 0, ..Default::default() };
         assert!(save(&store, bad).is_err());
-        let s = CollabSettings { guidance: false, auto_limit: 5, allowed_tools: vec![Tool::Codex, Tool::Shell] };
+        let s = CollabSettings {
+            guidance: false,
+            auto_limit: 5,
+            allowed_tools: vec![Tool::Codex, Tool::Shell],
+            split_work: false,
+        };
         let saved = save(&store, s).unwrap();
         assert_eq!(saved.allowed_tools, vec![Tool::Codex]);
         assert_eq!(load(&store), saved);
-        assert!(GUIDANCE.contains("runwick report") && GUIDANCE.len() < 1600);
+        assert!(GUIDANCE.contains("runwick report") && GUIDANCE.len() + SPLIT_WORK.len() < 2400);
     }
 }

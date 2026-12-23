@@ -1093,3 +1093,85 @@ async fn displaying_a_result_marks_it_read_only_for_the_window() {
     assert_eq!(t.call::<CollabRead>(ById { id }).await.unwrap(), read);
     assert!(!t.call::<CollabAck>(Ack { id, acknowledged: false }).await.unwrap().acknowledged);
 }
+
+fn split_work(parent: SessionId, branch: &str) -> Delegate {
+    Delegate { split: Some(branch.into()), ..delegate(parent, Tool::Claude, "work apart") }
+}
+
+fn worktrees(dir: &Path) -> usize {
+    let out = std::process::Command::new("git").args(["worktree", "list"]).current_dir(dir).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().count()
+}
+
+/// The one request for a separate folder that waits for the person.
+async fn split_ask(t: &T) -> SplitAsk {
+    for _ in 0..200 {
+        let mut asks = t.call::<CollabOverview>(()).await.unwrap().split_asks;
+        if !asks.is_empty() {
+            assert_eq!(asks.len(), 1);
+            return asks.remove(0);
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("nobody asked");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agents_split_waits_until_the_person_allows_it() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let parent = t.parent(ws).await;
+    let answer = async {
+        let ask = split_ask(&t).await;
+        assert_eq!((ask.parent_id, ask.branch.as_str(), ask.title.as_str()), (parent, "feat/apart", "work apart"));
+        assert_eq!(worktrees(&dir), 1, "nothing is made before the answer");
+        let allow = AnswerSplit { id: ask.id, allow: true };
+        for who in [Some(parent), None] {
+            let e = t.call_as::<CollabAnswerSplit>(who, allow).await.unwrap_err();
+            assert_eq!(e.code, codes::DENIED, "only the person answers");
+        }
+        t.call::<CollabAnswerSplit>(allow).await.unwrap();
+    };
+    let (made, ()) = tokio::join!(t.call_as::<CollabDelegate>(Some(parent), split_work(parent, "feat/apart")), answer);
+    assert_ne!(made.unwrap().worker.session.workspace_id, ws);
+    assert_eq!(worktrees(&dir), 2);
+    assert!(t.call::<CollabOverview>(()).await.unwrap().split_asks.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_split_makes_nothing_and_tells_the_agent_to_stay() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let parent = t.parent(ws).await;
+    let answer = async {
+        let ask = split_ask(&t).await;
+        t.call::<CollabAnswerSplit>(AnswerSplit { id: ask.id, allow: false }).await.unwrap();
+    };
+    let (made, ()) = tokio::join!(t.call_as::<CollabDelegate>(Some(parent), split_work(parent, "feat/no")), answer);
+    let e = made.unwrap_err();
+    assert_eq!(e.code, codes::DENIED);
+    assert!(e.message.contains("without --split"), "{}", e.message);
+    assert_eq!(worktrees(&dir), 1);
+    // The person's own split asks nobody.
+    let mine = t.call::<CollabDelegate>(split_work(parent, "feat/mine")).await.unwrap();
+    assert_ne!(mine.worker.session.workspace_id, ws);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_split_allowed_after_the_command_ended_is_used_by_the_same_command() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let parent = t.parent(ws).await;
+    let killed = t.call_as::<CollabDelegate>(Some(parent), split_work(parent, "feat/late"));
+    assert!(tokio::time::timeout(Duration::from_millis(300), killed).await.is_err(), "it waits");
+    let ask = split_ask(&t).await;
+    t.call::<CollabAnswerSplit>(AnswerSplit { id: ask.id, allow: true }).await.unwrap();
+    assert!(t.call::<CollabOverview>(()).await.unwrap().split_asks.is_empty(), "answered, so not shown");
+    assert_eq!(worktrees(&dir), 1);
+    let d = t.call_as::<CollabDelegate>(Some(parent), split_work(parent, "feat/late")).await.unwrap();
+    assert_ne!(d.worker.session.workspace_id, ws);
+    // The answer was for one worktree.
+    let again = t.call_as::<CollabDelegate>(Some(parent), split_work(parent, "feat/other"));
+    assert!(tokio::time::timeout(Duration::from_millis(300), again).await.is_err(), "it asks again");
+    assert_eq!(worktrees(&dir), 2);
+}

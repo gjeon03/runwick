@@ -3,7 +3,8 @@
 //! collaboration setting says.
 
 use super::CTL_COMMANDS;
-use crate::collab::guidance::{GUIDANCE, codex_command, launch_guidance};
+use crate::collab::guidance::{codex_command, launch_guidance};
+use runwick_core::api::collab::CollabSettings;
 use runwick_core::api::sessions::Tool;
 
 pub const ASSISTANT_GUIDANCE: &str = "You are the Runwick assistant: the person's helper for running Runwick itself, not a coding session inside one project. Your folder holds only the person's notes for you (AGENTS.md); do not create project files here.
@@ -17,11 +18,12 @@ Runwick shows each action as a card with buttons, so keep replies short: what yo
 
 /// Guidance for an assistant session of `tool`, or `None` for a plain shell.
 pub fn text(tool: Tool) -> Option<String> {
+    // How eagerly work is split is a setting for the sessions of projects.
+    let collab = launch_guidance(tool, &CollabSettings { split_work: false, ..Default::default() })?;
     match tool {
-        Tool::Claude => Some(format!("{ASSISTANT_GUIDANCE}\n{GUIDANCE}")),
+        Tool::Claude => Some(format!("{ASSISTANT_GUIDANCE}\n{collab}")),
         Tool::Codex => {
             let assistant = ASSISTANT_GUIDANCE.replace("runwick ctl", &format!("{} ctl", codex_command()));
-            let collab = launch_guidance(Tool::Codex, true)?;
             Some(format!("{assistant}\n{collab}\n{}", codex_ctl_rules()))
         }
         Tool::Shell => None,
@@ -48,13 +50,13 @@ the person approves each one. Never propose the executable alone, or with only \
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collab::guidance::{GUIDANCE, codex_command};
+    use crate::collab::guidance::codex_command;
 
     #[test]
     fn assistant_text_comes_first_and_always_includes_collab() {
         let claude = text(Tool::Claude).unwrap();
         assert!(claude.starts_with(ASSISTANT_GUIDANCE));
-        assert!(claude.contains(GUIDANCE));
+        assert!(claude.contains(crate::collab::guidance::GUIDANCE));
         assert_eq!(text(Tool::Shell), None);
         // The collaboration text that follows teaches commands that the host refuses to it.
         let refused = ASSISTANT_GUIDANCE.lines().find(|l| l.contains("refuse")).unwrap();

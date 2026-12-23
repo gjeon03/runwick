@@ -749,6 +749,7 @@ mod tests {
             in_use: 0,
             held_parents: vec![],
             direct_workers: vec![],
+            split_asks: vec![],
         };
         assert_eq!(resource_summary(&ov), None);
         ov.observed_busy = 2;

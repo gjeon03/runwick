@@ -83,6 +83,8 @@ pub struct Runtime {
     interrupted: Mutex<HashSet<uuid::Uuid>>,
     /// Serialises "is a slot free?" with starting the worker.
     pub assign: tokio::sync::Mutex<()>,
+    /// Agents that wait for the person to allow a worktree.
+    pub split_asks: super::split_ask::Asks,
 }
 
 impl Runtime {
@@ -93,6 +95,7 @@ impl Runtime {
             version: tokio::sync::watch::channel(0).0,
             interrupted: Mutex::new(HashSet::new()),
             assign: tokio::sync::Mutex::new(()),
+            split_asks: Default::default(),
         }
     }
 
