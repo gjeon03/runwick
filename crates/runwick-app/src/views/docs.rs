@@ -156,8 +156,8 @@ pub fn open(app: &mut App, ws: WsKey, path: &str, side: bool) {
 /// Open a referenced file in its workspace. A clean Markdown document starts rendered.
 pub(crate) fn open_preview(app: &mut App, ws: WsKey, path: &str, foreign_origin: bool) {
     if app.ui.selected_ws.is_none()
-        || crate::views::collab::peek_is_open(app)
-        || (app.ui.right == Some(crate::state::RightPanel::Assistant) && app.ui.selected_ws != Some(ws))
+        || ((app.ui.right == Some(crate::state::RightPanel::Assistant) || app.ui.shows_worker())
+            && app.ui.selected_ws != Some(ws))
     {
         app.ui.modal = Some(crate::state::Modal::FilePreview { ws, path: path.to_owned() });
     } else {

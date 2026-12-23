@@ -166,6 +166,52 @@ fn draw(
             PaneFace::Terminal => {}
         }
     }
+    with_terminal(app, ui, body, host, &info, live.as_ref(), dialogue, connection_chip, cards);
+}
+
+/// What the worker drawer shows of a session: the dialogue or the screen, and only with `writes`
+/// a terminal that takes keys (under the dialogue, like in a pane). Returns the id of that terminal.
+pub fn show_worker(
+    app: &mut App,
+    ui: &mut Ui,
+    host: HostKey,
+    info: &SessionInfo,
+    dialogue: bool,
+    writes: bool,
+) -> Option<egui::Id> {
+    let area = ui.max_rect();
+    let id = ui.scope_id().with(("terminal", host, info.session.id));
+    if writes {
+        let live = crate::terminal::live(app, host, info.session.id).or_else(|| info.live.clone());
+        with_terminal(app, ui, area, host, info, live.as_ref(), dialogue, true, &[]);
+        return Some(id);
+    }
+    if dialogue {
+        saved(app, ui, area, host, info, id, &[]);
+    } else {
+        ui.painter().rect_filled(area, 0.0, c::TERMINAL);
+        crate::terminal::show_readonly(app, ui, host, info.session.id);
+    }
+    None
+}
+
+/// The terminal, with what is saved of the dialogue above it if that is asked for.
+#[allow(clippy::too_many_arguments)]
+fn with_terminal(
+    app: &mut App,
+    ui: &mut Ui,
+    body: Rect,
+    host: HostKey,
+    info: &SessionInfo,
+    live: Option<&SessionLive>,
+    dialogue: bool,
+    connection_chip: bool,
+    cards: &[Card],
+) {
+    let session = info.session.id;
+    let input_id = ui.scope_id().with(("terminal", host, session));
+    let running = live.is_some_and(|l| matches!(l.phase, Phase::Starting | Phase::Running));
+    let needs_answer = live.is_some_and(asks);
     let mut input = body;
     if dialogue && body.height() > 2.0 {
         let minimum = crate::terminal::minimum_height(ui.ctx());
@@ -181,7 +227,7 @@ fn draw(
         input.min.y = body.bottom() - input_h;
         let divider = (input.top() - 22.0).max(body.top());
         let history = Rect::from_min_max(body.min, pos2(body.right(), divider));
-        saved(app, ui, history, host, &info, input_id, cards);
+        saved(app, ui, history, host, info, input_id, cards);
         let caption = Rect::from_min_max(pos2(body.left(), divider), pos2(body.right(), input.top()));
         ui.painter().rect_filled(caption, 0.0, c::NAV);
         let caption_text = if needs_answer {

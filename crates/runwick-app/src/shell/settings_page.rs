@@ -75,6 +75,7 @@ fn nav(app: &mut App, ui: &mut egui::Ui) {
         let w = ui.available_width();
         let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, label));
+        crate::terminal::verify::target(label, r);
         if on {
             ui.painter().rect_filled(r, CornerRadius::same(6), c::CONTROL);
         } else if resp.hovered() {

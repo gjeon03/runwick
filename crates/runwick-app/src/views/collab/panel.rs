@@ -135,7 +135,7 @@ mod summary_tests {
     }
 }
 
-fn worker_status(
+pub(super) fn worker_status(
     status: Option<ReqStatus>,
     live: Option<&runwick_core::api::sessions::SessionLive>,
 ) -> (&'static str, Tone) {

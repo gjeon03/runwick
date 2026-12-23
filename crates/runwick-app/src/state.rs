@@ -121,14 +121,44 @@ pub struct PanelTarget {
     pub session: SessionId,
 }
 
+/// What the drawer shows of a worker besides its result ([`PanelDetail::Result`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerFace {
+    Talk,
+    Screen,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum PanelDetail {
     Message(crate::views::history::Opened),
-    Pin { host: HostKey, id: Uuid },
-    Result { host: HostKey, request: Uuid },
-    Worker { host: HostKey, session: SessionId },
-    WorkerList { host: HostKey, session: SessionId },
-    Space { ws: WsKey },
+    Pin {
+        host: HostKey,
+        id: Uuid,
+    },
+    Result {
+        host: HostKey,
+        request: Uuid,
+    },
+    /// A worker in the drawer; without a face the drawer picks one once it knows the work.
+    Worker {
+        host: HostKey,
+        session: SessionId,
+        face: Option<WorkerFace>,
+    },
+    WorkerList {
+        host: HostKey,
+        session: SessionId,
+    },
+    Space {
+        ws: WsKey,
+    },
+}
+
+impl PanelDetail {
+    /// Shown in the worker drawer.
+    pub fn is_worker(&self) -> bool {
+        matches!(self, Self::Worker { .. } | Self::Result { .. })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -342,6 +372,9 @@ pub struct UiState {
     /// The panel's width while it shows the assistant; the other tabs keep `right_width`.
     #[serde(default = "default_assistant_width")]
     pub assistant_width: f32,
+    /// The panel's width while it shows a worker.
+    #[serde(default = "default_worker_width")]
+    pub worker_width: f32,
     /// The assistant conversation the tab shows; `None` shows this computer's newest.
     #[serde(default)]
     pub assistant_session: Option<SessionId>,
@@ -384,6 +417,7 @@ impl Default for UiState {
             sidebar_width: crate::theme::size::SIDEBAR,
             right_width: crate::theme::size::RIGHT_PANEL,
             assistant_width: crate::theme::size::ASSISTANT_PANEL,
+            worker_width: crate::theme::size::WORKER_PANEL,
             assistant_session: None,
             sidebar_collapsed: false,
             settings_section: SettingsSection::General,
@@ -398,6 +432,10 @@ impl Default for UiState {
 
 fn default_assistant_width() -> f32 {
     crate::theme::size::ASSISTANT_PANEL
+}
+
+fn default_worker_width() -> f32 {
+    crate::theme::size::WORKER_PANEL
 }
 
 pub fn ws_storage_key(ws: &WsKey) -> String {
@@ -490,7 +528,22 @@ impl UiState {
         p.width = width;
     }
 
-    /// The right panel's width for the tab it shows: the assistant has its own.
+    /// The right panel shows a worker (the drawer), not the list of them or another tab.
+    pub fn shows_worker(&self) -> bool {
+        self.right == Some(RightPanel::Workers)
+            && self.panel().and_then(PanelState::current).is_some_and(|f| f.detail.is_worker())
+    }
+
+    fn worker_panel_width(&self) -> f32 {
+        use crate::theme::size;
+        if self.worker_width.is_finite() {
+            self.worker_width.clamp(size::WORKER_PANEL_MIN, size::WORKER_PANEL_MAX)
+        } else {
+            size::WORKER_PANEL
+        }
+    }
+
+    /// The right panel's width for what it shows: the assistant and a worker have their own.
     pub fn panel_width(&self) -> f32 {
         use crate::theme::size;
         if self.right == Some(RightPanel::Assistant) {
@@ -499,6 +552,8 @@ impl UiState {
             } else {
                 size::ASSISTANT_PANEL
             }
+        } else if self.shows_worker() {
+            self.worker_panel_width()
         } else {
             self.right_width.clamp(size::RIGHT_PANEL_MIN, size::RIGHT_PANEL_MAX)
         }
@@ -509,6 +564,9 @@ impl UiState {
         use crate::theme::size;
         if self.right == Some(RightPanel::Assistant) {
             self.assistant_width = (self.panel_width() - dx).clamp(size::ASSISTANT_PANEL_MIN, size::RIGHT_PANEL_MAX);
+        } else if self.shows_worker() {
+            self.worker_width = self.panel_width() - dx;
+            self.worker_width = self.worker_panel_width();
         } else {
             self.right_width = (self.panel_width() - dx).clamp(size::RIGHT_PANEL_MIN, size::RIGHT_PANEL_MAX);
             self.panel_mut().width = self.right_width;
@@ -555,6 +613,25 @@ impl UiState {
         }
         self.panel_mut().push(tab, detail, target);
         self.right = Some(tab);
+    }
+
+    /// Show a worker in the drawer. From one worker to another there is one step back, to where the
+    /// drawer was opened from.
+    pub fn show_worker(&mut self, detail: PanelDetail, target: Option<PanelTarget>) {
+        self.sync_panel();
+        let p = self.panel_mut();
+        let open = p.selected == RightPanel::Workers && p.current().is_some_and(|f| f.detail.is_worker());
+        if !open {
+            return self.push_panel(RightPanel::Workers, detail, target);
+        }
+        if let Some(top) = p.stacks.get_mut(&RightPanel::Workers).and_then(|s| s.last_mut()) {
+            top.detail = detail;
+            top.target = target;
+        }
+        if self.panel_lock.is_some() && target.is_some() {
+            self.panel_lock = target;
+        }
+        self.right = Some(RightPanel::Workers);
     }
 
     pub fn back_panel(&mut self) {
@@ -791,6 +868,25 @@ mod tests {
     }
 
     #[test]
+    fn the_drawer_goes_between_workers_in_one_step_and_keeps_its_own_width() {
+        let (mut ui, _, parent, worker) = panel_sessions();
+        ui.show_panel(RightPanel::Workers, Some(parent));
+        let list = ui.panel_width();
+        let worker_detail = |face| PanelDetail::Worker { host: worker.host, session: worker.session, face };
+        ui.show_worker(worker_detail(None), Some(worker));
+        ui.show_worker(worker_detail(Some(WorkerFace::Screen)), Some(worker));
+        let result = PanelDetail::Result { host: worker.host, request: Uuid::new_v4() };
+        ui.show_worker(result.clone(), None);
+        assert_eq!(ui.panel().unwrap().current().unwrap().detail, result);
+        assert_eq!(ui.panel_width(), crate::theme::size::WORKER_PANEL);
+        ui.resize_panel(-100.0);
+        assert_eq!(ui.panel_width(), crate::theme::size::WORKER_PANEL + 100.0);
+        ui.back_panel();
+        assert!(ui.panel().unwrap().current().is_none(), "one step back to the list");
+        assert_eq!((ui.panel_target(), ui.panel_width()), (Some(parent), list));
+    }
+
+    #[test]
     fn pinned_worker_detail_returns_to_the_original_parent_list() {
         let (mut ui, _, parent, worker) = panel_sessions();
         ui.show_panel(RightPanel::Workers, Some(parent));
@@ -847,7 +943,7 @@ mod tests {
         ui.right_width = 480.0;
         ui.push_panel(
             RightPanel::Workers,
-            PanelDetail::Worker { host: right.host, session: right.session },
+            PanelDetail::Worker { host: right.host, session: right.session, face: None },
             Some(right),
         );
         ui.sync_panel();
@@ -865,7 +961,7 @@ mod tests {
         let (mut ui, first, left, right) = panel_sessions();
         ui.push_panel(
             RightPanel::Workers,
-            PanelDetail::Worker { host: right.host, session: right.session },
+            PanelDetail::Worker { host: right.host, session: right.session, face: None },
             Some(right),
         );
         let second = WsKey { host: HostKey::Local, id: Uuid::new_v4() };

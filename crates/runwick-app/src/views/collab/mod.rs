@@ -1,12 +1,13 @@
-//! Collaboration views: the session's 협업 panel (S04), the worker peek and direct conversation
-//! (S05), and results (S11, as a tab or in the right panel).
+//! Collaboration views: the session's 협업 panel (S04), the worker drawer with direct conversation
+//! (S05), and results (S11, as a tab or in the drawer).
 //!
 //! Everything shown comes from the host (`collab.*`, sessions and their live state); a status is
 //! always a tone, an icon and words. "응답 완료" is never shown as verified.
 
+pub mod drawer;
 mod panel;
-mod peek;
 mod result;
+pub mod split_ask;
 
 use crate::App;
 use crate::client::{HostKey, Query};
@@ -14,16 +15,17 @@ use crate::icons;
 use crate::shell::data;
 use crate::state::{PanelDetail, PanelTarget, RightPanel, TabId, WsKey};
 use crate::theme::Tone;
-use runwick_core::api::activity::RequestIndex;
 use runwick_core::api::collab::{CollabList, CollabOverview, Overview, ReqStatus, Request, RequestQuery};
 use runwick_core::api::projects::{ProjectId, WorkspaceKind};
-use runwick_core::api::sessions::{Attention, Session, SessionId};
+use runwick_core::api::sessions::{Session, SessionId};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 #[derive(Default)]
 pub struct State {
-    peek: Option<peek::Peek>,
+    drawer: drawer::State,
+    /// Requests for a separate folder the person was told about.
+    told_asks: HashSet<Uuid>,
     /// "협업 중단" confirmation for a parent session.
     stop_all: Option<(HostKey, SessionId)>,
     stop_targets: Option<Vec<runwick_core::api::sessions::SessionInfo>>,
@@ -45,10 +47,6 @@ impl ReadAttempt {
     }
 }
 
-pub fn peek_is_open(app: &App) -> bool {
-    app.feat.collab.peek.is_some()
-}
-
 pub fn open_workers(app: &mut App, host: HostKey, session: SessionId) {
     app.ui.push_panel(
         RightPanel::Workers,
@@ -63,76 +61,23 @@ pub fn open_result(app: &mut App, host: HostKey, request: Uuid) {
         .query::<runwick_core::api::collab::CollabGet>(host, &runwick_core::api::projects::ById { id: request })
         .data
         .map(|v| PanelTarget { host, session: v.request.worker_id });
-    app.ui.push_panel(RightPanel::Workers, PanelDetail::Result { host, request }, target);
+    app.ui.show_worker(PanelDetail::Result { host, request }, target);
 }
 
 pub fn open_worker(app: &mut App, host: HostKey, session: SessionId) {
-    app.ui.push_panel(RightPanel::Workers, PanelDetail::Worker { host, session }, Some(PanelTarget { host, session }));
+    drawer::open(app, host, session, None);
 }
 
-pub fn show_worker(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId) {
-    let q = app
-        .hub
-        .query::<CollabList>(host, &RequestQuery { worker_id: Some(session), activity: true, ..Default::default() });
-    if let Some(r) = q.data.as_ref().and_then(|l| RequestIndex::new(l).request(session)) {
-        if let Some(frame) = app.ui.panel_mut().stacks.get_mut(&RightPanel::Workers).and_then(|s| s.last_mut()) {
-            frame.detail = PanelDetail::Result { host, request: r.id };
+/// Go to the workspace a worker works in and show it as a tab.
+pub fn open_in_tab(app: &mut App, host: HostKey, worker: SessionId) {
+    let info = data::all_sessions(app, host).data.and_then(|l| l.iter().find(|s| s.session.id == worker).cloned());
+    let found = info.map(|i| (place(app, host, &i.session), i.session.hidden));
+    match found {
+        Some((Place { project_id: Some(project), ws: Some(ws), .. }, hidden)) => {
+            crate::shell::actions::open_session(app, project, ws, worker, hidden);
         }
-        result::show_panel(app, ui, host, r.id);
-    } else {
-        crate::shell::widgets::empty_note(
-            ui,
-            &q.error.map(|e| e.message).unwrap_or_else(|| {
-                if q.data.is_some() {
-                    "아직 보고된 결과가 없어요".into()
-                } else {
-                    "작업자를 불러오는 중…".into()
-                }
-            }),
-        );
-        ui.horizontal_wrapped(|ui| {
-            if crate::theme::secondary_button(ui, "화면 보기").clicked() {
-                peek::open(app, host, session, None);
-            }
-            if crate::theme::secondary_button(ui, "직접 대화").clicked() {
-                direct(app, host, session);
-            }
-            if crate::theme::secondary_button(ui, "멈추기").clicked() {
-                app.shell.modal.ask_stop(host, session);
-            }
-        });
+        _ => app.toast_error("작업자의 공간을 찾을 수 없어요"),
     }
-}
-
-pub fn direct(app: &mut App, host: HostKey, worker: SessionId) {
-    use runwick_core::api::collab::{CollabDirect, Direct};
-    use runwick_core::api::projects::ById;
-    use runwick_core::api::sessions::{SessionsGet, SessionsTakeInput};
-    app.hub.call::<SessionsGet>(host, ById { id: worker }, move |app, res| {
-        let info = match res {
-            Ok(info) => info,
-            Err(e) => {
-                app.toast_error(&e.message);
-                return;
-            }
-        };
-        let p = place(app, host, &info.session);
-        let (Some(project), Some(ws)) = (p.project_id, p.ws) else {
-            app.toast_error("작업자의 공간을 찾을 수 없어요");
-            return;
-        };
-        app.hub.call::<CollabDirect>(host, Direct { worker_id: worker, on: true }, move |app, res| {
-            if let Err(e) = res {
-                app.toast_error(&e.message);
-                return;
-            }
-            crate::shell::actions::open_session(app, project, ws, worker, info.session.hidden);
-            app.hub.call::<SessionsTakeInput>(host, ById { id: worker }, move |app, res| match res {
-                Ok(()) => crate::terminal::focus(app, host, worker),
-                Err(e) => app.toast_error(&format!("입력권을 가져오지 못했어요: {}", e.message)),
-            });
-        });
-    });
 }
 
 pub fn show_panel(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId) {
@@ -143,39 +88,20 @@ pub fn show_result_tab(app: &mut App, ui: &mut egui::Ui, host: HostKey, request:
     result::show_tab(app, ui, host, request);
 }
 
-pub fn show_result_panel(app: &mut App, ui: &mut egui::Ui, host: HostKey, request: Uuid) {
-    result::show_panel(app, ui, host, request);
-}
-
-/// Overlays drawn above the workroom every frame (worker peek, "협업 중단" confirmation).
+/// Overlays drawn above the workroom every frame ("협업 중단" confirmation).
 pub fn show_overlays(app: &mut App, ctx: &egui::Context) {
-    peek::show(app, ctx);
     panel::show_stop_all(app, ctx);
 }
 
-/// Verification aid (`RUNWICK_UI_OVERLAY`, see shell): `peek:<worker>`, `direct:<worker>` (takes
-/// input like the button), `stale:<worker>` (opened from a prompt that is gone), `stop-all:<parent>`,
+/// Verification aid (`RUNWICK_UI_OVERLAY`, see shell): `worker:<worker>`, `direct:<worker>` (takes
+/// input like the button), `stop-all:<parent>`,
 /// `remove:<worktree workspace>`, `quit`, `resume`, `split`. Returns whether the spec was one of these.
 pub fn verify_overlay(app: &mut App, spec: &str) -> bool {
     let (what, id) = spec.split_once(':').unwrap_or((spec, ""));
     let id: Option<Uuid> = id.parse().ok();
     match (what, id) {
-        ("peek", Some(w)) => peek::open(app, HostKey::Local, w, None),
-        ("direct", Some(w)) => {
-            peek::open(app, HostKey::Local, w, None);
-            app.hub.send::<runwick_core::api::collab::CollabDirect>(
-                HostKey::Local,
-                runwick_core::api::collab::Direct { worker_id: w, on: true },
-            );
-        }
-        ("stale", Some(w)) => {
-            let gone = Attention {
-                kind: runwick_core::api::sessions::AttentionKind::Approval,
-                text: "Do you want to proceed?".into(),
-                since: runwick_core::now(),
-            };
-            peek::open(app, HostKey::Local, w, Some(gone));
-        }
+        ("worker", Some(w)) => open_worker(app, HostKey::Local, w),
+        ("direct", Some(w)) => drawer::direct(app, HostKey::Local, w),
         ("stop-all", Some(p)) => app.feat.collab.stop_all = Some((HostKey::Local, p)),
         ("remove", Some(ws)) => {
             let key = WsKey { host: HostKey::Local, id: ws };
@@ -310,11 +236,6 @@ pub fn overview(app: &mut App, host: HostKey) -> Query<Overview> {
     app.hub.query::<CollabOverview>(host, &())
 }
 
-/// Text of a live prompt, to compare later ("이 승인 요청은 이미 끝났어요").
-pub fn attention_key(a: &Attention) -> (String, i64) {
-    (a.text.clone(), a.since.timestamp_millis())
-}
-
 /// Text with a Lucide glyph (icon font) before or after it, for buttons and labels.
 pub fn with_icon(
     glyph: &str,
@@ -349,7 +270,7 @@ pub fn short(rev: &str) -> String {
 pub(crate) mod tests {
     use super::*;
     use runwick_core::api::collab::{Source, Via};
-    use runwick_core::api::sessions::{AttentionKind, Phase, SessionLive, Tool};
+    use runwick_core::api::sessions::{Attention, AttentionKind, Phase, SessionLive, Tool};
 
     pub(crate) fn request(status: ReqStatus) -> Request {
         let now = runwick_core::now();

@@ -19,6 +19,11 @@ pub struct State {
     focused: bool,
 }
 
+/// The panel that opens next leaves the keyboard where it is.
+pub fn open_quietly(app: &mut App) {
+    app.shell.right.focused = true;
+}
+
 /// Remember where keyboard focus was outside the panel (call every frame).
 pub fn track_focus(app: &mut App, ctx: &egui::Context) {
     let Some(id) = ctx.memory(|m| m.focused()) else { return };
@@ -34,6 +39,7 @@ pub fn track_focus(app: &mut App, ctx: &egui::Context) {
 pub fn close(app: &mut App, ctx: &egui::Context) {
     crate::views::notes::flush(app, crate::views::notes::model::Flush::PanelChange);
     crate::views::history::commit_title(app);
+    crate::views::collab::drawer::closing(app);
     app.ui.right = None;
     app.shell.right.focused = false;
     app.shell.right.rect = None;
@@ -202,6 +208,13 @@ fn navigation(app: &mut App, ui: &mut egui::Ui) {
             {
                 super::actions::open_center_tab(app, kind);
             }
+            if let PanelDetail::Worker { host, session, .. } = detail
+                && crate::theme::secondary_button(ui, "크게 보기")
+                    .on_hover_text("작업자가 일하는 공간으로 가서 탭으로 열어요")
+                    .clicked()
+            {
+                crate::views::collab::open_in_tab(app, host, session);
+            }
         });
     });
 }
@@ -255,5 +268,31 @@ fn panel_head(app: &mut App, ui: &mut egui::Ui, panel: &RightPanel) {
     }
     if closed {
         close(app, ui.ctx());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panel_that_opens_quietly_leaves_the_keyboard() {
+        for quiet in [true, false] {
+            let ctx = egui::Context::default();
+            crate::theme::install_fonts(&ctx);
+            let mut app = App::offline(&ctx);
+            let typing = egui::Id::unique("typing");
+            ctx.memory_mut(|m| m.request_focus(typing));
+            app.ui.right = Some(RightPanel::Workers);
+            if quiet {
+                open_quietly(&mut app);
+            }
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                ui.interact(Rect::from_min_size(Pos2::ZERO, Vec2::splat(9.0)), typing, Sense::click());
+                show_docked(&mut app, ui, &RightPanel::Workers);
+            });
+            out.textures_delta.clear();
+            assert_eq!(ctx.memory(|m| m.focused()) == Some(typing), quiet);
+        }
     }
 }

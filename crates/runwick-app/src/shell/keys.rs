@@ -154,7 +154,6 @@ fn overlay_owns_escape(app: &App) -> bool {
         || app.ui.modal.is_some()
         || app.shell.modal.confirmation_open()
         || app.shell.center.picker.is_some()
-        || crate::views::collab::peek_is_open(app)
 }
 
 /// Widgets see Escape first. A terminal consumes it after encoding it for the CLI.
@@ -198,7 +197,7 @@ fn escape(app: &mut App, ctx: &egui::Context) {
         }
         return;
     }
-    if app.ui.right.is_some() && !crate::views::collab::peek_is_open(app) {
+    if app.ui.right.is_some() {
         super::right::close(app, ctx);
         consume_esc(ctx);
     }

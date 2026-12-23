@@ -75,6 +75,10 @@ pub mod size {
     pub const SESSION_BAR: f32 = 34.0;
     pub const ROW: f32 = 28.0;
     /// Below this central width the right panel becomes an overlay.
+    /// The worker drawer, wide enough for a conversation.
+    pub const WORKER_PANEL: f32 = 560.0;
+    pub const WORKER_PANEL_MIN: f32 = 400.0;
+    pub const WORKER_PANEL_MAX: f32 = 960.0;
     pub const CENTER_MIN: f32 = 520.0;
     pub const RADIUS: u8 = 7;
     pub const RADIUS_SM: u8 = 5;
@@ -585,6 +589,7 @@ pub fn segmented(ui: &mut Ui, items: &[Seg<'_>], selected: usize, height: f32) -
                     };
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, height), Sense::click());
                     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, it.name));
+                    crate::terminal::verify::target(it.name, rect);
                     let hovered = resp.hovered() && !on;
                     if on {
                         ui.painter().rect_filled(rect, CornerRadius::same(size::RADIUS_SM), c::CONTROL_HOVER);

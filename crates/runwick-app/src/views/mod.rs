@@ -57,9 +57,9 @@ pub fn show_right_panel(app: &mut App, ui: &mut egui::Ui, panel: &RightPanel) {
         match detail {
             PanelDetail::Pin { host, id } => history::show_pin(app, ui, host, id),
             PanelDetail::Message(open) => history::show_detail(app, ui, open),
-            PanelDetail::Result { host, request } => collab::show_result_panel(app, ui, host, request),
+            PanelDetail::Result { host, request } => collab::drawer::show_result(app, ui, host, request),
             PanelDetail::WorkerList { host, session } => collab::show_panel(app, ui, host, session),
-            PanelDetail::Worker { host, session } => collab::show_worker(app, ui, host, session),
+            PanelDetail::Worker { host, session, face } => collab::drawer::show(app, ui, host, session, face),
             PanelDetail::Space { ws } => devices::show_space_panel(app, ui, ws),
         }
         return;

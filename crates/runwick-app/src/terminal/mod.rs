@@ -129,9 +129,28 @@ pub fn show_in_rect(
     ui.set_clip_rect(clip);
 }
 
-/// Read-only preview (S05 worker peek): no input or resizing; the caller labels it.
+/// Read-only view of a worker (S05): no input or resizing; the caller labels it. The run keeps its
+/// size, so a wide one scrolls sideways and of a high one the lines around its cursor are shown.
 pub fn show_readonly(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId) {
-    view::show(app, ui, host, session, Mode::ReadOnly, true, ui.max_rect());
+    let area = ui.max_rect();
+    let m = render::Metrics::new(ui.ctx());
+    let live = app.terms.live.get(&(host, session)).filter(|l| l.phase == runwick_core::api::sessions::Phase::Running);
+    let grid = live.map_or(egui::Vec2::ZERO, |l| {
+        egui::vec2(f32::from(l.cols) * m.cell.x, f32::from(l.rows) * m.cell.y) + render::PAD * 2.0
+    });
+    let cursor = app.terms.views.get(&(host, session)).map_or(0, |v| v.shared.lock().term.grid().cursor.point.line.0);
+    let up = readonly_shift(area.height(), grid.y, (cursor + 4) as f32 * m.cell.y + render::PAD.y);
+    let size = area.size().max(grid);
+    egui::ScrollArea::horizontal().id_salt(("readonly", host, session)).auto_shrink([false, false]).show(ui, |ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(size.x, area.height()), egui::Sense::hover());
+        let rect = egui::Rect::from_min_size(rect.min - egui::vec2(0.0, up), size);
+        view::show(app, ui, host, session, Mode::ReadOnly, true, rect);
+    });
+}
+
+/// How far a screen of `height` moves up in `area`, so that the line at `line` is in view.
+fn readonly_shift(area: f32, height: f32, line: f32) -> f32 {
+    (line - area).clamp(0.0, (height - area).max(0.0))
 }
 
 /// Newest runtime state of a session seen by the terminal views.
@@ -150,6 +169,11 @@ pub fn attached_live(app: &App, host: HostKey, session: SessionId) -> Option<&Se
     let conn = app.hub.conn(host)?;
     let live = app.terms.live.get(&(host, session))?;
     (conn.state().is_connected() && view.shows_snapshot(conn.generation(), live.run)).then_some(live)
+}
+
+/// The interactive attach of this session is made on the current connection.
+pub fn takes_input(app: &App, host: HostKey, session: SessionId) -> bool {
+    app.terms.views.get(&(host, session)).is_some_and(|v| v.attached.is_some() && v.attached_interactive)
 }
 
 pub(crate) fn input_update_needed(app: &App, host: HostKey, session: SessionId) -> bool {
@@ -241,6 +265,14 @@ mod tests {
             "cols": 80, "rows": 24, "pid": 42, "input_owner": null, "unread": false
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_high_screen_shows_the_lines_around_its_cursor() {
+        assert_eq!(readonly_shift(400.0, 300.0, 280.0), 0.0, "it fits");
+        assert_eq!(readonly_shift(400.0, 900.0, 120.0), 0.0, "at the top");
+        assert_eq!(readonly_shift(400.0, 900.0, 600.0), 200.0);
+        assert_eq!(readonly_shift(400.0, 900.0, 990.0), 500.0, "never past the end");
     }
 
     #[test]

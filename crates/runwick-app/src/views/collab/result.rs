@@ -99,7 +99,10 @@ fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, request: Uuid, panel: b
             if cx.view.request.status == ReqStatus::Failed {
                 failed_head(ui, &cx);
             }
-            buttons(ui, &cx, &mut acts);
+            // The drawer has them above every view of a worker.
+            if !panel {
+                buttons(ui, &cx, &mut acts);
+            }
             summary(ui, &cx);
             files(ui, &cx, selected.as_deref(), &mut acts);
             if let Some(path) = &selected {
@@ -511,8 +514,8 @@ fn apply(app: &mut App, cx: &Ctx, acts: Vec<Act>) {
                     app.feat.collab.result_file.insert(r.id, p);
                 }
             }
-            Act::Peek => super::peek::open(app, host, r.worker_id, None),
-            Act::Direct => super::direct(app, host, r.worker_id),
+            Act::Peek => super::drawer::open(app, host, r.worker_id, Some(crate::state::WorkerFace::Screen)),
+            Act::Direct => super::drawer::direct(app, host, r.worker_id),
             Act::Stop => app.shell.modal.ask_stop(host, r.worker_id),
             Act::ToggleLog(i) => {
                 let key = (r.id, i);

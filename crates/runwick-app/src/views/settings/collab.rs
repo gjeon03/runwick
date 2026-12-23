@@ -8,7 +8,7 @@ use crate::App;
 use crate::client::HostKey;
 use crate::icons;
 use crate::shell::data;
-use crate::theme::{self, Tone, c, font, icon, medium, mono, ty};
+use crate::theme::{self, Seg, Tone, c, font, icon, medium, mono, ty};
 use egui::RichText;
 use runwick_core::api::activity;
 use runwick_core::api::collab::{CollabOverview, CollabSettings, CollabSettingsGet, CollabSettingsSet};
@@ -28,7 +28,7 @@ pub struct State {
 const COMMANDS: &[(&str, &str)] = &[
     (
         "runwick delegate --tool codex \"…\"",
-        "다른 CLI에 일을 맡기고 작업자 ID를 받아요 (--split <branch>면 분리한 공간에서)",
+        "다른 CLI에 일을 맡기고 작업자 ID를 받아요 (--split <branch>면 창에서 허용한 뒤 분리한 공간에서)",
     ),
     ("runwick wait <id>", "작업자가 이번 차례를 마칠 때까지 기다리고 답을 받아요"),
     ("runwick send <id> \"…\"", "후속 지시. 작업자가 응답 중이면 대기열에 들어가요"),
@@ -73,15 +73,29 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         row(
             ui,
             "CLI에 협업 명령 알려 주기",
-            "Claude Code에게 runwick delegate·wait·report 사용법을 짧게 알려 줘요. 끄면 CLI가 스스로 위임하지 않지만, 명령은 계속 쓸 수 있어요.",
+            "Claude Code와 Codex에게 runwick delegate·wait·report 사용법을 짧게 알려 줘요. 끄면 CLI가 스스로 위임하지 않지만, 명령은 계속 쓸 수 있어요.",
             |ui| {
                 toggle(ui, &mut s.guidance, "CLI에 협업 명령 알려 주기");
             },
         );
+        divider(ui);
+        ui.add_enabled_ui(s.guidance, |ui| {
+            row(
+                ui,
+                "일 나누기",
+                "적극적으로: 함께 할 수 있는 일은 AI가 나눠 맡기고 동시에 진행해요. 토큰을 더 쓸 수 있어요. 필요할 때만: 분명히 도움이 될 때만 맡겨요. 어느 쪽이든 폴더를 분리하려면 창에서 먼저 허용해야 해요.",
+                |ui| {
+                    let on = usize::from(!s.split_work);
+                    if let Some(i) = theme::segmented(ui, &[Seg::text("적극적으로"), Seg::text("필요할 때만")], on, 26.0) {
+                        s.split_work = i == 0;
+                    }
+                },
+            );
+        });
         ui.add(
             egui::Label::new(
                 RichText::new(
-                    "Claude Code는 시작할 때 --append-system-prompt로 받아요. 이미 실행 중인 Claude Code에는 다음 시작이나 세션 새로고침부터 적용돼요. Codex에는 전달하지 않아요: Codex의 기본 샌드박스가 Runwick 연결을 막아 runwick 명령을 쓸 수 없고, 설정 옵션(-c)을 주면 Codex의 공유 백그라운드 서버가 꺼져요. Codex 작업자의 결과는 대화 기록에 남은 마지막 답에서 가져와요.",
+                    "CLI가 시작할 때 전달해요. 이미 실행 중인 세션에는 다음 시작이나 세션 새로고침부터 적용돼요. 맡은 일을 하는 작업자에게는 일을 더 나누라고 하지 않아요.",
                 )
                 .font(font(12.0))
                 .color(c::TEXT_3),

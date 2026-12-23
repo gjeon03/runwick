@@ -9,6 +9,7 @@ use crate::state::layout::{Axis, PaneId};
 use crate::state::{Tab, WsKey};
 use crate::theme::{c, font, size, ty};
 use crate::views::assistant::chat;
+use crate::views::collab::split_ask;
 use egui::{CornerRadius, Pos2, Rect, Stroke, UiBuilder, Vec2};
 
 fn pane(app: &mut App, ui: &mut egui::Ui, ws: WsKey, mut rect: Rect, tab: Tab, idx: PaneId) {
@@ -32,8 +33,10 @@ fn pane(app: &mut App, ui: &mut egui::Ui, ws: WsKey, mut rect: Rect, tab: Tab, i
         TabKind::Terminal { host, session } => Some((host, session)),
         _ => None,
     };
+    let asks = term.is_some_and(|(host, session)| split_ask::of(app, host, session).is_some());
     let content = if term.is_some() {
-        Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - size::SESSION_BAR))
+        let below = size::SESSION_BAR + if asks { split_ask::HEIGHT } else { 0.0 };
+        Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - below))
     } else {
         rect
     };
@@ -74,7 +77,13 @@ fn pane(app: &mut App, ui: &mut egui::Ui, ws: WsKey, mut rect: Rect, tab: Tab, i
     }
     crate::views::show_tab(app, &mut child, ws, &tab);
     if let Some((host, session)) = term {
-        let bar = Rect::from_min_max(Pos2::new(rect.left(), content.bottom()), rect.max);
+        let bar = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - size::SESSION_BAR), rect.max);
+        if asks {
+            let ask = Rect::from_min_max(Pos2::new(rect.left(), content.bottom()), Pos2::new(rect.right(), bar.top()));
+            ui.scope_builder(UiBuilder::new().max_rect(ask).id_salt(("split-ask", tab.id)), |ui| {
+                split_ask::show(app, ui, host, session)
+            });
+        }
         ui.scope_builder(UiBuilder::new().max_rect(bar).id_salt(("bar", tab.id)), |ui| {
             session_bar::show(app, ui, ws, host, session, tab.id)
         });

@@ -140,14 +140,14 @@ fn closing_a_file_preview_returns_to_its_source_tab_and_keeps_the_split() {
 }
 
 #[test]
-fn a_file_opens_above_an_assistant_with_no_selected_workspace_or_a_worker_peek() {
+fn a_file_opens_above_an_assistant_with_no_selected_workspace_or_a_worker_elsewhere() {
     let ctx = egui::Context::default();
     let mut app = App::offline(&ctx);
     let ws = WsKey { host: HostKey::Local, id: Uuid::new_v4() };
     for worker in [false, true] {
         if worker {
-            app.ui.selected_ws = Some(ws);
-            assert!(crate::views::collab::verify_overlay(&mut app, &format!("peek:{}", Uuid::new_v4())));
+            app.ui.selected_ws = Some(WsKey { host: HostKey::Local, id: Uuid::new_v4() });
+            crate::views::collab::open_worker(&mut app, HostKey::Local, Uuid::new_v4());
         }
         crate::views::docs::open_preview(&mut app, ws, "file.md", false);
         assert!(

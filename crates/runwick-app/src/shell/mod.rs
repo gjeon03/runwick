@@ -113,6 +113,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
     open_requested_overlay(app, &ctx);
     let page = effective_page(app);
     app.ui.sync_panel();
+    let room = ctx.content_rect().width() - sidebar_width(app, &ctx) - size::WORKER_PANEL >= size::CENTER_MIN;
+    crate::views::collab::drawer::watch(app, room);
+    crate::views::collab::split_ask::tell(app);
     titlebar::show(app, ui, page);
     // A window the host refused shows why and what to do, instead of failing lists.
     if crate::views::window_refusal::show(app, ui) {
@@ -150,11 +153,21 @@ struct WorkGeometry {
     center: Rect,
 }
 
+fn sidebar_width(app: &App, ctx: &egui::Context) -> f32 {
+    let narrow = ctx.content_rect().width() <= size::NARROW_WINDOW + 0.5;
+    if narrow || app.ui.sidebar_collapsed { size::SIDEBAR_COLLAPSED } else { app.ui.sidebar_width }
+}
+
+/// The right panel that opens next leaves the keyboard where it is.
+pub fn open_panel_quietly(app: &mut App) {
+    right::open_quietly(app);
+}
+
 fn work_geometry(app: &App, ctx: &egui::Context) -> WorkGeometry {
     let window = ctx.content_rect();
     let narrow = window.width() <= size::NARROW_WINDOW + 0.5;
     let rail = narrow || app.ui.sidebar_collapsed;
-    let sidebar = if rail { size::SIDEBAR_COLLAPSED } else { app.ui.sidebar_width };
+    let sidebar = sidebar_width(app, ctx);
     let right = app.ui.panel_width();
     let overlay = app.ui.right.is_some() && window.width() - sidebar - right < size::CENTER_MIN;
     let mut center = window;
