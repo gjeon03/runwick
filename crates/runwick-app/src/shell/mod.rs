@@ -113,7 +113,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
     open_requested_overlay(app, &ctx);
     let page = effective_page(app);
     app.ui.sync_panel();
-    let room = ctx.content_rect().width() - sidebar_width(app, &ctx) - size::WORKER_PANEL >= size::CENTER_MIN;
+    let room = app.ui.worker_fits(ctx.content_rect().width() - sidebar_width(app, &ctx));
     crate::views::collab::drawer::watch(app, room);
     crate::views::collab::split_ask::tell(app);
     titlebar::show(app, ui, page);

@@ -5,6 +5,7 @@ use super::overview;
 use crate::App;
 use crate::client::HostKey;
 use crate::shell::data;
+use crate::state::Page;
 use crate::theme::{self, c, font, medium};
 use egui::{Margin, RichText};
 use runwick_core::api::collab::{AnswerSplit, CollabAnswerSplit, SplitAsk};
@@ -61,7 +62,8 @@ pub fn tell(app: &mut App) {
     let host = HostKey::Local;
     let Some(asks) = overview(app, host).data.map(|o| o.split_asks.clone()) else { return };
     for ask in asks {
-        if app.feat.collab.told_asks.insert(ask.id) && app.ui.focused_session() != Some((host, ask.parent_id)) {
+        let shown = app.ui.page == Page::Work && app.ui.focused_session() == Some((host, ask.parent_id));
+        if app.feat.collab.told_asks.insert(ask.id) && !shown {
             let title = data::all_sessions(app, host)
                 .data
                 .and_then(|l| l.iter().find(|s| s.session.id == ask.parent_id).map(|s| s.session.title.clone()))

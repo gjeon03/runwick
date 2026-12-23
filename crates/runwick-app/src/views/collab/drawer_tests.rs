@@ -233,3 +233,57 @@ fn the_drawer_opens_by_itself_only_for_new_work_and_only_if_the_person_left_it_o
     watch(&mut f.app, true);
     assert_eq!(f.app.ui.right, None, "the person closed it");
 }
+
+#[test]
+fn a_press_in_the_drawer_gives_the_keyboard_to_the_direct_conversation() {
+    let mut f = Fixture::new();
+    let w = f.worker(false);
+    f.sessions(&[w]);
+    f.requests(&[(w, "fix api", ReqStatus::Running)]);
+    let elsewhere = egui::Id::unique("the original conversation");
+    let focus = |f: &Fixture| f.ctx.memory(|m| m.focused());
+    f.overview(&[w], vec![]);
+    open(&mut f.app, HOST, w, Some(WorkerFace::Talk));
+    for face in ["화면", "대화"] {
+        f.ctx.memory_mut(|m| m.request_focus(elsewhere));
+        f.click(face);
+        f.frame(vec![]);
+        assert!(focus(&f).is_some_and(|id| id != elsewhere), "{face}");
+    }
+    // Only looking takes nothing.
+    f.overview(&[], vec![]);
+    f.frame(vec![]);
+    f.click("화면");
+    f.frame(vec![]);
+    assert_eq!(focus(&f), None);
+}
+
+#[test]
+fn room_is_what_the_saved_width_leaves() {
+    let mut f = Fixture::new();
+    assert!(f.app.ui.worker_fits(1236.0));
+    f.app.ui.worker_width = 900.0;
+    assert!(!f.app.ui.worker_fits(1236.0), "336 are left");
+}
+
+#[test]
+fn a_request_for_a_folder_is_told_when_its_conversation_is_not_on_screen() {
+    let mut f = Fixture::new();
+    let ask = |parent_id| SplitAsk {
+        id: Uuid::new_v4(),
+        parent_id,
+        branch: "b".into(),
+        title: "docs".into(),
+        created_at: runwick_core::now(),
+    };
+    let seen = ask(f.parent);
+    f.overview(&[], vec![seen.clone()]);
+    split_ask::tell(&mut f.app);
+    assert_eq!(f.app.toasts.len(), 0, "it is above the session bar");
+    f.app.ui.page = Page::Settings;
+    let hidden = ask(f.parent);
+    f.overview(&[], vec![seen, hidden]);
+    split_ask::tell(&mut f.app);
+    split_ask::tell(&mut f.app);
+    assert_eq!(f.app.toasts.len(), 1, "once");
+}

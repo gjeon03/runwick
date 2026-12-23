@@ -134,18 +134,32 @@ pub fn show_in_rect(
 pub fn show_readonly(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId) {
     let area = ui.max_rect();
     let m = render::Metrics::new(ui.ctx());
-    let live = app.terms.live.get(&(host, session)).filter(|l| l.phase == runwick_core::api::sessions::Phase::Running);
-    let grid = live.map_or(egui::Vec2::ZERO, |l| {
-        egui::vec2(f32::from(l.cols) * m.cell.x, f32::from(l.rows) * m.cell.y) + render::PAD * 2.0
+    let (screen, line) = readonly_screen(app, host, session);
+    let grid = screen.map_or(egui::Vec2::ZERO, |s| {
+        egui::vec2(f32::from(s.cols) * m.cell.x, f32::from(s.rows) * m.cell.y) + render::PAD * 2.0
     });
-    let cursor = app.terms.views.get(&(host, session)).map_or(0, |v| v.shared.lock().term.grid().cursor.point.line.0);
-    let up = readonly_shift(area.height(), grid.y, (cursor + 4) as f32 * m.cell.y + render::PAD.y);
+    let up = readonly_shift(area.height(), grid.y, line as f32 * m.cell.y + render::PAD.y * 2.0);
     let size = area.size().max(grid);
     egui::ScrollArea::horizontal().id_salt(("readonly", host, session)).auto_shrink([false, false]).show(ui, |ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(size.x, area.height()), egui::Sense::hover());
         let rect = egui::Rect::from_min_size(rect.min - egui::vec2(0.0, up), size);
         view::show(app, ui, host, session, Mode::ReadOnly, true, rect);
     });
+}
+
+/// The size of the screen to show, and how many of its lines are in use. An ended run keeps the
+/// screen it had; the cursor alone does not tell, a menu may leave it far above its last line.
+fn readonly_screen(app: &App, host: HostKey, session: SessionId) -> (Option<model::GridSize>, usize) {
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::index::Line;
+    let live = app.terms.live.get(&(host, session)).filter(|l| l.phase == runwick_core::api::sessions::Phase::Running);
+    let size = live.map(|l| model::GridSize { cols: l.cols, rows: l.rows });
+    let Some(view) = app.terms.views.get(&(host, session)) else { return (size, 0) };
+    let shared = view.shared.lock();
+    let grid = shared.term.grid();
+    let used = (0..grid.screen_lines() as i32).rev().find(|l| !grid[Line(*l)].is_clear());
+    let line = used.unwrap_or(0).max(grid.cursor.point.line.0) + 1;
+    (size.or_else(|| Some(shared.size())), line as usize)
 }
 
 /// How far a screen of `height` moves up in `area`, so that the line at `line` is in view.
@@ -273,6 +287,24 @@ mod tests {
         assert_eq!(readonly_shift(400.0, 900.0, 120.0), 0.0, "at the top");
         assert_eq!(readonly_shift(400.0, 900.0, 600.0), 200.0);
         assert_eq!(readonly_shift(400.0, 900.0, 990.0), 500.0, "never past the end");
+    }
+
+    /// A menu may leave the cursor far above its last line, and an ended run keeps its last screen.
+    #[test]
+    fn all_lines_in_use_of_a_live_and_of_an_ended_screen_are_shown() {
+        use runwick_core::api::sessions::Phase;
+        let id = uuid::Uuid::new_v4();
+        let mut app = App::offline(&egui::Context::default());
+        let size = GridSize { cols: 120, rows: 60 };
+        let view = View::new(size);
+        let text = format!("{}\x1b[2;1H", "line\r\n".repeat(50));
+        view.shared.lock().feed(text.as_bytes());
+        app.terms.views.insert((HostKey::Local, id), view);
+        for phase in [Phase::Running, Phase::Exited] {
+            app.terms.live.insert((HostKey::Local, id), SessionLive { phase, cols: 120, rows: 60, ..live(id) });
+            let (shown, line) = readonly_screen(&app, HostKey::Local, id);
+            assert_eq!((shown, line), (Some(size), 50), "{phase:?}");
+        }
     }
 
     #[test]

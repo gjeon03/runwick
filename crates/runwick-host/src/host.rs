@@ -112,6 +112,11 @@ impl Client {
         self.tx.closed().await;
     }
 
+    /// The connection is over.
+    pub fn is_gone(&self) -> bool {
+        self.tx.is_closed()
+    }
+
     /// Queued output was written. True when the queue is empty and sessions wait for a resync.
     pub fn output_written(&self, bytes: usize) -> bool {
         let before = self.queued_output.fetch_sub(bytes, Ordering::Relaxed);

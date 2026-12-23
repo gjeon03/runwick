@@ -58,9 +58,7 @@ pub fn register(r: &mut Router) {
         }
         Ok(id)
     });
-    r.add::<CollabDelegate, _, _>(|ctx: Ctx, p: Delegate| async move {
-        delegate_as(&ctx.host, identity::caller(&ctx.host, &ctx.client), p).await
-    });
+    r.add::<CollabDelegate, _, _>(|ctx: Ctx, p: Delegate| async move { delegate_as(&ctx.host, &ctx.client, p).await });
     // Requests and answers leave for anybody but the window only through `without_screen` and
     // `known_answer`, which keep a worker's screen from the assistant and from callers nobody
     // knows. (`delegate` and `retry`, which also return requests, are closed to both.)
@@ -536,10 +534,11 @@ pub(crate) fn filled(text: Option<&str>) -> Option<&str> {
     text.map(str::trim).filter(|t| !t.is_empty())
 }
 
-/// A delegation from `caller`: a window delegates as the person (to the parent it names, if
+/// A delegation from `client`: a window delegates as the person (to the parent it names, if
 /// any); a verified session delegates as its agent and becomes the parent, whatever the request
 /// says, unless it is the assistant; anyone else is refused.
-async fn delegate_as(host: &Arc<Host>, caller: Caller, mut p: Delegate) -> Result<Delegated, RpcError> {
+async fn delegate_as(host: &Arc<Host>, client: &crate::host::Client, mut p: Delegate) -> Result<Delegated, RpcError> {
+    let caller = identity::caller(host, client);
     not_the_assistant(host, caller, DELEGATE_WITH_CTL)?;
     match caller {
         Caller::Window => p.source = Source::Person,
@@ -553,7 +552,7 @@ async fn delegate_as(host: &Arc<Host>, caller: Caller, mut p: Delegate) -> Resul
                 check_prompt(&p.prompt)?;
                 check_tool(host, p.tool)?;
                 let title = filled(p.title.as_deref()).unwrap_or(&p.prompt);
-                split_ask::ask(host, me, &plain(branch), excerpt(&plain(title), 80)).await?;
+                split_ask::ask(host, client, me, &plain(branch), excerpt(&plain(title), 80)).await?;
             }
         }
         Caller::Unverified => return Err(denied(UNVERIFIED)),

@@ -543,6 +543,11 @@ impl UiState {
         }
     }
 
+    /// Whether a worker can be shown beside the center when `width` is what the sidebar leaves.
+    pub fn worker_fits(&self, width: f32) -> bool {
+        width - self.worker_panel_width() >= crate::theme::size::CENTER_MIN
+    }
+
     /// The right panel's width for what it shows: the assistant and a worker have their own.
     pub fn panel_width(&self) -> f32 {
         use crate::theme::size;

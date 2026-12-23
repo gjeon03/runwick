@@ -31,6 +31,8 @@ pub struct State {
 struct Grab {
     key: (HostKey, SessionId),
     focused: bool,
+    /// Also take the input of the run from another window.
+    input: bool,
 }
 
 /// Show a worker. Without a `face`: its result once it has finished, else its dialogue.
@@ -48,9 +50,15 @@ pub fn direct(app: &mut App, host: HostKey, worker: SessionId) {
     app.hub.call::<CollabDirect>(host, Direct { worker_id: worker, on: true }, move |app, res| {
         if let Err(e) = res {
             app.toast_error(&e.message);
-            return;
+        } else if in_center(app, host, worker) {
+            // The drawer only looks then.
+            if let Some(ws) = app.ui.selected_ws {
+                app.ui.open_tab(ws, TabKind::Terminal { host, session: worker });
+            }
+            crate::terminal::focus(app, host, worker);
+        } else {
+            app.feat.collab.drawer.grab = Some(Grab { key: (host, worker), focused: false, input: true });
         }
-        app.feat.collab.drawer.grab = Some(Grab { key: (host, worker), focused: false });
     });
 }
 
@@ -61,7 +69,9 @@ fn grab(app: &mut App, ui: &egui::Ui, key: (HostKey, SessionId), id: egui::Id) {
     if !std::mem::replace(&mut grab.focused, true) {
         ui.memory_mut(|m| m.request_focus(id));
     }
-    if crate::terminal::takes_input(app, key.0, key.1) {
+    if !grab.input {
+        app.feat.collab.drawer.grab = None;
+    } else if crate::terminal::takes_input(app, key.0, key.1) {
         app.feat.collab.drawer.grab = None;
         app.hub.call::<SessionsTakeInput>(key.0, ById { id: key.1 }, |app, res| {
             if let Err(e) = res {
@@ -71,8 +81,21 @@ fn grab(app: &mut App, ui: &egui::Ui, key: (HostKey, SessionId), id: egui::Id) {
     }
 }
 
+/// A press in `drawer` that no field of it took.
+fn pressed(ui: &egui::Ui, drawer: Rect) -> bool {
+    let ctx = ui.ctx();
+    let Some(pos) = ctx.input(|i| i.pointer.any_click().then(|| i.pointer.interact_pos()).flatten()) else {
+        return false;
+    };
+    let focused = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id));
+    drawer.contains(pos)
+        && ctx.layer_id_at(pos).is_none_or(|l| l == ui.layer_id())
+        && !focused.is_some_and(|r| r.rect.contains(pos))
+}
+
 /// The right panel closes: a drawer closed by the person stays closed for this conversation.
 pub fn closing(app: &mut App) {
+    app.feat.collab.drawer.grab = None;
     if app.ui.shows_worker()
         && let Some(key) = app.ui.focused_session()
     {
@@ -167,6 +190,7 @@ fn draw(app: &mut App, ui: &mut egui::Ui, host: HostKey, worker: SessionId, mut 
     let alive = live.as_ref().is_some_and(|l| matches!(l.phase, Phase::Running | Phase::Starting));
     let center = in_center(app, host, worker);
     let mut acts = Vec::new();
+    let drawer = ui.available_rect_before_wrap();
 
     if let Some(parent) = parent {
         let mut others: Vec<_> = workers_of(&list, parent).filter(|s| s.session.id != worker).chain([&info]).collect();
@@ -196,6 +220,7 @@ fn draw(app: &mut App, ui: &mut egui::Ui, host: HostKey, worker: SessionId, mut 
         strip(ui, c::ROW, c::TEXT_2, icons::EYE, "가운데 탭에 열려 있어 여기서는 보기만 해요", None, || {});
     }
 
+    let writes = direct && alive && !center;
     let rest = ui.available_rect_before_wrap();
     if rest.is_positive() {
         let mut body = ui.new_child(
@@ -206,7 +231,6 @@ fn draw(app: &mut App, ui: &mut egui::Ui, host: HostKey, worker: SessionId, mut 
             PanelDetail::Result { request, .. } => result::show_panel(app, &mut body, host, *request),
             detail => {
                 let talk = !matches!(detail, PanelDetail::Worker { face: Some(WorkerFace::Screen), .. });
-                let writes = direct && alive && !center;
                 let input = crate::views::conversation::show_worker(app, &mut body, host, &info, talk, writes);
                 if let Some(id) = input {
                     grab(app, ui, (host, worker), id);
@@ -214,13 +238,24 @@ fn draw(app: &mut App, ui: &mut egui::Ui, host: HostKey, worker: SessionId, mut 
             }
         }
     }
+    // Without this the center would take the keyboard while the drawer still says `직접 대화 중`.
+    let pending = app.feat.collab.drawer.grab.as_ref().is_some_and(|g| g.key == (host, worker));
+    if writes && !pending && pressed(ui, drawer) {
+        app.feat.collab.drawer.grab = Some(Grab { key: (host, worker), focused: false, input: false });
+    }
     for act in acts {
         match act {
             Act::Go(detail, target) => {
+                if target != Some(worker) {
+                    app.feat.collab.drawer.grab = None;
+                }
                 app.ui.show_worker(detail, target.map(|session| PanelTarget { host, session }));
             }
             Act::Direct => self::direct(app, host, worker),
-            Act::Release => app.hub.send::<CollabDirect>(host, Direct { worker_id: worker, on: false }),
+            Act::Release => {
+                app.feat.collab.drawer.grab = None;
+                app.hub.send::<CollabDirect>(host, Direct { worker_id: worker, on: false });
+            }
             Act::Tab => super::open_in_tab(app, host, worker),
             Act::Stop => app.shell.modal.ask_stop(host, worker),
         }

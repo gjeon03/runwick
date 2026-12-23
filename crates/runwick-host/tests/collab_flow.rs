@@ -1175,3 +1175,47 @@ async fn a_split_allowed_after_the_command_ended_is_used_by_the_same_command() {
     assert!(tokio::time::timeout(Duration::from_millis(300), again).await.is_err(), "it asks again");
     assert_eq!(worktrees(&dir), 2);
 }
+
+/// The host is not told to stop a request when its command is killed: only the connection ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_killed_command_makes_no_folder_when_the_person_allows_it_later() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let parent = t.parent(ws).await;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = std::sync::Arc::new(runwick_host::host::Client::new(t.host.next_client_id(), tx));
+    client.set_session(parent);
+    let person = async {
+        let ask = split_ask(&t).await;
+        drop(rx);
+        t.call::<CollabAnswerSplit>(AnswerSplit { id: ask.id, allow: true }).await.unwrap();
+    };
+    let killed = t.call_on::<CollabDelegate>(&client, split_work(parent, "feat/killed"));
+    let (killed, ()) = tokio::join!(killed, person);
+    assert!(killed.is_err(), "nobody is there to hear about the worker");
+    assert_eq!(worktrees(&dir), 1);
+    let d = t.call_as::<CollabDelegate>(Some(parent), split_work(parent, "feat/killed")).await.unwrap();
+    assert_ne!(d.worker.session.workspace_id, ws, "the same command goes on with the answer");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_command_that_waits_for_one_answer_hears_it() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let parent = t.parent(ws).await;
+    let ask = |branch: &'static str| t.call_as::<CollabDelegate>(Some(parent), split_work(parent, branch));
+    let t = &t;
+    let answer = |allow| async move {
+        let ask = split_ask(t).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        t.call::<CollabAnswerSplit>(AnswerSplit { id: ask.id, allow }).await.unwrap();
+    };
+    let both = async { tokio::join!(ask("feat/no"), ask("feat/no"), answer(false)) };
+    let (a, b, ()) = tokio::time::timeout(Duration::from_secs(20), both).await.expect("no one is left waiting");
+    assert_eq!([a.unwrap_err().code, b.unwrap_err().code], [codes::DENIED, codes::DENIED]);
+    let both = async { tokio::join!(ask("feat/yes"), ask("feat/yes"), answer(true)) };
+    let (a, b, ()) = tokio::time::timeout(Duration::from_secs(20), both).await.expect("no one is left waiting");
+    assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1, "one folder for one answer");
+    assert_eq!(worktrees(&dir), 2);
+    assert!(t.call::<CollabOverview>(()).await.unwrap().split_asks.is_empty(), "the person is not asked again");
+}
