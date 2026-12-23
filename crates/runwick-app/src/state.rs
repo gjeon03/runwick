@@ -18,6 +18,11 @@ pub struct WsKey {
     pub id: WorkspaceId,
 }
 
+impl WsKey {
+    /// 모아 보기: the key of the tab set that belongs to no workspace. Never sent to a host.
+    pub const GATHER: Self = Self { host: HostKey::Local, id: Uuid::max() };
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum TabKind {
     /// A CLI session (Claude, Codex, shell) running on `host`.
@@ -311,6 +316,8 @@ pub enum Modal {
     AddDevice,
     /// Make a new folder and add it as a project.
     NewProject,
+    /// Choose sessions for 모아 보기.
+    Gather,
     /// Rename something inline-confirmed.
     Rename { target: RenameTarget },
 }
@@ -342,6 +349,9 @@ pub struct UiState {
     pub page: Page,
     pub selected_project: Option<ProjectId>,
     pub selected_ws: Option<WsKey>,
+    /// The center shows 모아 보기. `selected_ws` is then the workspace of its focused pane.
+    #[serde(default)]
+    pub gathering: bool,
     pub sidebar_mode: SidebarMode,
     pub project_filter: ProjectFilter,
     #[serde(skip)]
@@ -401,6 +411,7 @@ impl Default for UiState {
             page: Page::Work,
             selected_project: None,
             selected_ws: None,
+            gathering: false,
             sidebar_mode: SidebarMode::Sessions,
             project_filter: ProjectFilter::All,
             project_search: String::new(),
@@ -463,8 +474,19 @@ impl UiState {
         self.alternate_session_views.clear();
     }
 
+    /// The tab set the center shows: a workspace's own, or [`WsKey::GATHER`].
+    pub fn shown(&self) -> Option<WsKey> {
+        if self.gathering { Some(WsKey::GATHER) } else { self.selected_ws }
+    }
+
+    /// Where something opened from `ws` gets its tab: 모아 보기 keeps it while it is on screen.
+    pub fn place_for(&self, ws: WsKey) -> WsKey {
+        if self.gathering { WsKey::GATHER } else { ws }
+    }
+
     fn panel_key(&self) -> String {
-        self.selected_ws.as_ref().map(ws_storage_key).unwrap_or_else(|| "global".into())
+        // One panel for 모아 보기: it must not change its tab and width with every pane.
+        self.shown().as_ref().map(ws_storage_key).unwrap_or_else(|| "global".into())
     }
 
     pub fn panel(&self) -> Option<&PanelState> {
@@ -656,7 +678,7 @@ impl UiState {
     }
 
     pub fn current_tabset(&self) -> Option<&TabSet> {
-        self.selected_ws.as_ref().and_then(|w| self.tabset(w))
+        self.shown().and_then(|w| self.tabset(&w))
     }
 
     fn alloc_tab_id(&mut self) -> TabId {
@@ -691,7 +713,7 @@ impl UiState {
     }
 
     pub fn open_file_preview(&mut self, file_ws: WsKey, path: &str) {
-        let tab_ws = self.selected_ws.unwrap_or(file_ws);
+        let tab_ws = self.shown().unwrap_or(file_ws);
         let origin = self.tabset(&tab_ws).and_then(|s| Some((s.focused_pane?, s.focused_tab()?)));
         let preview = self.open_tab(tab_ws, TabKind::Doc { ws: file_ws, path: path.to_owned() });
         if let Some((pane, tab)) = origin.filter(|(_, tab)| *tab != preview) {

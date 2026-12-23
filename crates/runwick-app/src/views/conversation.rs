@@ -321,7 +321,7 @@ fn run_bar(
 /// keyboard up only when it is drawn, which may be later in this frame.
 fn select_pane(app: &mut App, ui: &Ui, (host, session): (HostKey, SessionId)) {
     ui.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
-    let Some(ws) = app.ui.selected_ws else { return };
+    let Some(ws) = app.ui.shown() else { return };
     let set = app.ui.tabset_mut(&ws);
     let shown = set
         .panes()

@@ -36,6 +36,10 @@ pub(crate) fn handed_off(app: &mut App, host: HostKey, from: SessionId, info: Se
         Some(true) => assistant::show_started(app, info),
         Some(false) => {
             let ws = WsKey { host, id: info.session.workspace_id };
+            if app.ui.gathering && super::gather::has(app, host, from) {
+                super::gather::started(app, ws, info.session.id, None);
+                return;
+            }
             let project = data_project(app, ws).unwrap_or(info.session.project_id);
             open_session(app, project, ws, info.session.id, false);
         }
@@ -82,11 +86,13 @@ pub fn select_opened(app: &mut App, o: &Opened) {
 
 /// Select a workspace: its tabs and files replace the center (other workspaces keep running).
 pub fn select_workspace(app: &mut App, project: ProjectId, ws: WsKey) {
-    let prev = app.ui.selected_ws;
+    // Leaving 모아 보기 is no switch between spaces of one project: no notice about it.
+    let prev = app.ui.selected_ws.filter(|_| !std::mem::take(&mut app.ui.gathering));
     let changed = prev != Some(ws);
     app.ui.selected_project = Some(project);
     app.ui.selected_ws = Some(ws);
     app.ui.expanded_projects.insert(project);
+    app.shell.layout.note_selected(ws);
     if app.ui.page == Page::Settings {
         app.ui.page = Page::Work;
     }
@@ -116,7 +122,8 @@ pub fn select_project(app: &mut App, project: ProjectId) {
 
 /// Open (or focus) a session's terminal tab in its workspace. Shows the tab again if it was closed.
 /// An assistant conversation opens in the right panel's assistant tab instead; until it is known
-/// whether the session is one, the open waits (a later open replaces it).
+/// whether the session is one, the open waits (a later open replaces it). While 모아 보기 is on
+/// screen a session that is in it is selected there.
 pub fn open_session(app: &mut App, project: ProjectId, ws: WsKey, session: SessionId, hidden: bool) {
     use crate::views::assistant::{self, Waiting};
     app.feat.assistant.waiting = None;
@@ -130,6 +137,11 @@ pub fn open_session(app: &mut App, project: ProjectId, ws: WsKey, session: Sessi
             app.feat.assistant.waiting = Some(Waiting::Open { project, ws, session, hidden });
             return;
         }
+    }
+    if app.ui.gathering && super::gather::has(app, ws.host, session) {
+        app.ui.page = Page::Work;
+        super::gather::add(app, ws.host, session);
+        return;
     }
     select_workspace(app, project, ws);
     app.shell.center.note_opened(session);
@@ -147,7 +159,7 @@ pub fn show_archived_sessions(app: &mut App, ws: WsKey) {
 
 /// Open a document-like tab (timeline, history) in the selected workspace.
 pub fn open_center_tab(app: &mut App, kind: TabKind) {
-    match app.ui.selected_ws {
+    match app.ui.shown() {
         Some(ws) => {
             if app.ui.page != Page::Work {
                 app.ui.page = Page::Work;
@@ -206,7 +218,7 @@ pub fn close_tab_as(app: &mut App, ws: WsKey, id: TabId, run: Option<CloseRun>) 
     {
         return;
     }
-    if let Some(TabKind::Terminal { host, session }) = kind {
+    if let Some(TabKind::Terminal { host, session }) = kind.filter(|_| ws != WsKey::GATHER) {
         let list = super::data::all_sessions(app, host).data;
         let info = list.as_ref().and_then(|l| l.iter().find(|s| s.session.id == session));
         let live = info.and_then(|s| super::data::live_of(app, host, s));
@@ -270,9 +282,11 @@ pub(super) fn start_session_in_pane(
     title: Option<String>,
     pane: Option<super::panes::Target>,
 ) {
-    let pane = pane.or_else(|| app.ui.tabset(&ws).and_then(|set| set.focused_pane).map(super::panes::Target::Replace));
+    let gathering = app.ui.gathering;
+    let set = app.ui.place_for(ws);
+    let pane = pane.or_else(|| app.ui.tabset(&set).and_then(|set| set.focused_pane).map(super::panes::Target::Replace));
     let (cols, rows) = if let Some(target) = pane {
-        let Some(grid) = super::panes::target_grid(app, ws, target) else {
+        let Some(grid) = super::panes::target_grid(app, set, target) else {
             app.toast_info(super::panes::TOO_SMALL);
             return;
         };
@@ -297,7 +311,11 @@ pub(super) fn start_session_in_pane(
         match res {
             Ok(info) => {
                 app.shell.modal.last_tool = Some(tool);
-                if let Some(pane) = pane {
+                if gathering && app.ui.gathering {
+                    super::gather::started(app, ws, info.session.id, pane);
+                    return;
+                }
+                if let Some(pane) = pane.filter(|_| !gathering) {
                     select_workspace(app, project, ws);
                     app.shell.center.note_opened(info.session.id);
                     let kind = TabKind::Terminal { host: ws.host, session: info.session.id };

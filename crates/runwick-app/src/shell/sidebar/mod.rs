@@ -6,7 +6,7 @@ mod projects;
 pub mod rail;
 mod sessions;
 
-use super::{actions, widgets};
+use super::{actions, gather, widgets};
 use crate::App;
 use crate::icons;
 use crate::state::{Modal, ProjectFilter, RenameTarget, RightPanel, SidebarMode, TabKind, WsKey};
@@ -79,6 +79,8 @@ pub enum Act {
     SpaceInfo(WsKey),
     NewSession,
     OpenFolder,
+    /// Put a session into 모아 보기 or take it out.
+    Gather(crate::client::HostKey, SessionId),
 }
 
 /// Docked sidebar with a drag handle on its right edge.
@@ -115,6 +117,9 @@ pub fn contents(app: &mut App, ui: &mut egui::Ui) {
     let middle = Rect::from_min_max(Pos2::new(full.left(), top.bottom()), Pos2::new(full.right(), tools.top()));
     ui.scope_builder(UiBuilder::new().max_rect(middle).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
         ui.spacing_mut().item_spacing = Vec2::new(0.0, 0.0);
+        egui::Frame::new()
+            .inner_margin(egui::Margin { left: 6, right: 6, top: 0, bottom: 4 })
+            .show(ui, |ui| gather_row(app, ui));
         let max_projects = (middle.height() * 0.5).max(120.0);
         egui::ScrollArea::vertical().id_salt("sb-projects").max_height(max_projects).auto_shrink([false, true]).show(
             ui,
@@ -188,8 +193,27 @@ fn apply(app: &mut App, ctx: &egui::Context, act: Act) {
             }
         }
         Act::SplitWork(ws) => app.ui.modal = Some(Modal::SplitWork { ws }),
+        Act::Gather(host, id) => gather::toggle(app, host, id),
         Act::NewSession => actions::new_session(app),
         Act::OpenFolder => actions::open_folder_dialog(app),
+    }
+}
+
+/// `모아 보기` above the projects, with the number of its tabs.
+fn gather_row(app: &mut App, ui: &mut egui::Ui) {
+    let resp = widgets::row(ui, 30.0, app.ui.gathering, "모아 보기");
+    let r = resp.rect;
+    let cy = r.center().y;
+    ui.painter().text(Pos2::new(r.left() + 14.0, cy), Align2::CENTER_CENTER, icons::LAYERS, icon_font(13.0), c::TEXT_2);
+    ui.painter().text(Pos2::new(r.left() + 28.0, cy), Align2::LEFT_CENTER, "모아 보기", font(13.0), c::TEXT_STRONG);
+    let n = app.ui.tabset(&WsKey::GATHER).map_or(0, |s| s.tabs.len());
+    if n > 0 {
+        let at = Pos2::new(r.right() - 8.0, cy);
+        ui.painter().text(at, Align2::RIGHT_CENTER, n.to_string(), font(11.5), c::TEXT_3);
+    }
+    crate::terminal::verify::target("모아 보기", r);
+    if resp.on_hover_text("여러 프로젝트의 세션을 한 화면에서 봐요").clicked() {
+        gather::open(app);
     }
 }
 

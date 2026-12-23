@@ -168,7 +168,7 @@ fn close_active_tab(app: &mut App) {
     if app.ui.page != crate::state::Page::Work {
         return;
     }
-    let Some(ws) = app.ui.selected_ws else { return };
+    let Some(ws) = app.ui.shown() else { return };
     let Some(set) = app.ui.tabset(&ws) else { return };
     let target = set.focused_tab();
     if let Some(id) = target {
@@ -177,7 +177,7 @@ fn close_active_tab(app: &mut App) {
 }
 
 fn focus_tab(app: &mut App, n: usize) {
-    let Some(ws) = app.ui.selected_ws else { return };
+    let Some(ws) = app.ui.shown() else { return };
     let set = app.ui.tabset_mut(&ws);
     set.select_number(n);
     app.ui.page = crate::state::Page::Work;

@@ -52,7 +52,7 @@ pub fn direct(app: &mut App, host: HostKey, worker: SessionId) {
             app.toast_error(&e.message);
         } else if in_center(app, host, worker) {
             // The drawer only looks then.
-            if let Some(ws) = app.ui.selected_ws {
+            if let Some(ws) = app.ui.shown() {
                 app.ui.open_tab(ws, TabKind::Terminal { host, session: worker });
             }
             crate::terminal::focus(app, host, worker);
@@ -132,7 +132,7 @@ fn first_face(host: HostKey, worker: SessionId, latest: Option<&Request>) -> Pan
 
 /// A visible pane of the center already shows this session, and only one view may take its keys.
 fn in_center(app: &App, host: HostKey, session: SessionId) -> bool {
-    let Some(set) = app.ui.selected_ws.and_then(|ws| app.ui.tabset(&ws)) else { return false };
+    let Some(set) = app.ui.current_tabset() else { return false };
     let kind = TabKind::Terminal { host, session };
     set.panes().iter().any(|(_, tab)| set.tabs.iter().any(|t| t.id == *tab && t.kind == kind))
 }

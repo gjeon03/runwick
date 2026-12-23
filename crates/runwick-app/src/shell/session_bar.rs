@@ -10,11 +10,13 @@ use crate::theme::{Tone, c, font, icon_font, medium};
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2};
 use runwick_core::api::sessions::{Continuation, SessionId};
 
-pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, host: HostKey, session: SessionId, tab: TabId) {
+/// `set` is the tab set the session is shown in.
+pub fn show(app: &mut App, ui: &mut egui::Ui, set: WsKey, host: HostKey, session: SessionId, tab: TabId) {
     let bar = ui.max_rect();
     ui.painter().rect_filled(bar, CornerRadius::ZERO, c::NAV);
     ui.painter().hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, c::LINE));
-    let list = data::sessions_in(app, ws).data;
+    let home = super::gather::home(app, set, host, session);
+    let list = home.and_then(|ws| data::sessions_in(app, ws).data);
     let Some(info) = list.as_ref().and_then(|l| l.iter().find(|s| s.session.id == session)).cloned() else {
         ui.painter().text(
             Pos2::new(bar.left() + 12.0, bar.center().y),
@@ -51,7 +53,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, host: HostKey, session:
                 .is_some_and(runwick_core::api::activity::Group::needs_person)
         })
         .count();
-    let ws_branch = data::workspaces(app).data.and_then(|l| data::find_ws(&l, &ws).and_then(|w| w.branch.clone()));
+    let ws_branch = data::workspaces(app)
+        .data
+        .and_then(|l| home.and_then(|ws| data::find_ws(&l, &ws)).and_then(|w| w.branch.clone()));
     let cy = bar.center().y;
 
     // Right: tools.
@@ -257,8 +261,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, host: HostKey, session:
             if alive && widgets::menu_item_danger(ui, icons::CIRCLE_STOP, "실행 종료…").clicked() {
                 app.shell.modal.ask_stop(host, session);
             }
-            if widgets::menu_item(ui, icons::X, "탭 닫기 (실행 유지)").clicked() {
-                actions::close_tab_keep_running(app, ws, tab);
+            if set != WsKey::GATHER {
+                let inside = super::gather::has(app, host, session);
+                if super::gather::menu_item(ui, inside) {
+                    super::gather::toggle(app, host, session);
+                }
+            }
+            let close = if set == WsKey::GATHER { "모아 보기에서 빼기" } else { "탭 닫기 (실행 유지)" };
+            if widgets::menu_item(ui, icons::X, close).clicked() {
+                actions::close_tab_keep_running(app, set, tab);
             }
         });
     }

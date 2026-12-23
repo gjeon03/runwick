@@ -515,20 +515,21 @@ fn conflict_window(text: &str) -> Vec<&str> {
 
 /// Documents of this workspace open with unsaved edits (they would point at a removed folder).
 fn unsaved_docs(app: &mut App, ws: WsKey) -> Vec<String> {
-    let paths: Vec<String> = app
-        .ui
-        .tabset(&ws)
-        .map(|set| {
-            set.tabs
-                .iter()
-                .filter_map(|t| match &t.kind {
-                    TabKind::Doc { path, .. } => Some(path.clone()),
-                    _ => None,
-                })
-                .collect()
+    open_docs(app, ws).into_iter().filter(|p| crate::views::docs::is_dirty(app, ws, p)).collect()
+}
+
+/// Paths of this workspace's documents that are open, wherever their tabs are.
+pub(crate) fn open_docs(app: &App, ws: WsKey) -> Vec<String> {
+    let mut paths: Vec<String> = (app.ui.tabsets.values())
+        .flat_map(|s| s.tabs.iter())
+        .filter_map(|t| match &t.kind {
+            TabKind::Doc { ws: of, path } if *of == ws => Some(path.clone()),
+            _ => None,
         })
-        .unwrap_or_default();
-    paths.into_iter().filter(|p| crate::views::docs::is_dirty(app, ws, p)).collect()
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 /// Switch to a separated workspace and open its merge tab, with the folder-removal check

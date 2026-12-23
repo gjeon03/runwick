@@ -19,6 +19,9 @@ type ShutdownSave = Box<dyn FnOnce(&mut App, Result<(), RpcError>) + Send>;
 pub struct State {
     /// The saved layout has been applied (or there was none, or restoring is disabled).
     restored: bool,
+    /// A workspace selected just now that the lists may not have yet (a folder opened, a worktree
+    /// made): the selection waits for them.
+    arriving: Option<(WsKey, Instant)>,
     /// A verification run with its own UI state neither restores nor saves the layout.
     fixed: bool,
     requested: bool,
@@ -30,7 +33,14 @@ pub struct State {
     shutdown_save: Option<ShutdownSave>,
 }
 
+/// How long a selected workspace may be missing from the lists.
+const ARRIVES_WITHIN: Duration = Duration::from_secs(5);
+
 impl State {
+    pub fn note_selected(&mut self, ws: WsKey) {
+        self.arriving = Some((ws, Instant::now()));
+    }
+
     pub fn new(fixed: bool) -> Self {
         Self { restored: fixed, fixed, ..Default::default() }
     }
@@ -226,6 +236,13 @@ pub fn validate(app: &mut App) {
     }
     let (Some(projects), Some(workspaces)) = (data::projects(app).data, data::workspaces(app).data) else { return };
     let live_projects: Vec<_> = data::visible_projects(&projects).map(|p| p.id).collect();
+    if let Some((ws, at)) = app.shell.layout.arriving {
+        let here = data::find_ws(&workspaces, &ws).is_some_and(|w| live_projects.contains(&w.project_id));
+        if !here && app.ui.selected_ws == Some(ws) && at.elapsed() < ARRIVES_WITHIN {
+            return;
+        }
+        app.shell.layout.arriving = None;
+    }
     let ui = &mut app.ui;
     ui.expanded_projects.retain(|p| live_projects.contains(p));
     if ui.selected_project.is_some_and(|p| !live_projects.contains(&p)) {
@@ -236,7 +253,7 @@ pub fn validate(app: &mut App) {
         ui.selected_ws = None;
     }
     // Tabs of workspaces that are gone, and tabs that point into removed projects.
-    ui.tabsets.retain(|k, _| crate::state::parse_ws_storage_key(k).is_some_and(|k| ws_ok(&k)));
+    ui.tabsets.retain(|k, _| crate::state::parse_ws_storage_key(k).is_some_and(|k| k == WsKey::GATHER || ws_ok(&k)));
     for set in ui.tabsets.values_mut() {
         let before = set.tabs.len();
         set.tabs.retain(|t| match &t.kind {
@@ -278,9 +295,19 @@ pub fn fix_active(set: &mut crate::state::TabSet) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::state::{Tab, TabSet};
+
+    pub fn mark_restored(app: &mut App) {
+        app.shell.layout.restored = true;
+    }
+
+    pub fn age_selection(app: &mut App) {
+        if let Some((_, at)) = &mut app.shell.layout.arriving {
+            *at -= ARRIVES_WITHIN;
+        }
+    }
 
     #[test]
     fn fix_active_prunes_missing_panes_and_keeps_the_valid_survivor() {

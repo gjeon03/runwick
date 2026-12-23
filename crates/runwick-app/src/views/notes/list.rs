@@ -57,8 +57,11 @@ fn open_known(app: &mut App, note: Note, rename: bool) {
     let id = note.id;
     if let Some(project) = note.project_id {
         if let Some(ws) = workspace_for(app, project) {
-            crate::shell::actions::select_workspace(app, project, ws);
-            app.ui.open_tab(ws, TabKind::Note { id });
+            let at = app.ui.place_for(ws);
+            if at == ws {
+                crate::shell::actions::select_workspace(app, project, ws);
+            }
+            app.ui.open_tab(at, TabKind::Note { id });
         } else {
             app.toast_info("이 프로젝트의 작업 공간을 먼저 열어 주세요");
         }
@@ -110,7 +113,10 @@ fn create_for(app: &mut App, project: ProjectId, target: Option<crate::shell::pa
         app.toast_info("이 프로젝트의 작업 공간을 먼저 열어 주세요");
         return;
     };
-    crate::shell::actions::select_workspace(app, project, ws);
+    let at = app.ui.place_for(ws);
+    if at == ws {
+        crate::shell::actions::select_workspace(app, project, ws);
+    }
     app.hub.call::<NotesCreate>(
         HostKey::Local,
         CreateNote { project_id: Some(project), title: "새 노트".into(), body: String::new() },
@@ -118,14 +124,14 @@ fn create_for(app: &mut App, project: ProjectId, target: Option<crate::shell::pa
             Ok(note) => {
                 let id = note.id;
                 observe(app, note);
-                if app.ui.selected_ws == Some(ws) {
+                if app.ui.shown() == Some(at) {
                     if let Some(target) = target {
-                        crate::shell::panes::place_kind(app, ws, TabKind::Note { id }, target);
+                        crate::shell::panes::place_kind(app, at, TabKind::Note { id }, target);
                     } else {
                         open(app, id);
                     }
                 } else {
-                    app.ui.ensure_tab(ws, TabKind::Note { id });
+                    app.ui.ensure_tab(at, TabKind::Note { id });
                 }
                 app.feat.notes.entries.get_mut(&id).unwrap().focus_title = true;
                 app.hub.invalidate(HostKey::Local, &[topic::NOTES]);

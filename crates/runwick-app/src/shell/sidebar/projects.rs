@@ -190,7 +190,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                     let sessions = lives.get(&w.id).into_iter().flatten();
                     data::ws_state(sessions.map(|s| app.terms.live_for(HostKey::Local, s)))
                 };
-                let selected = app.ui.selected_ws == Some(key);
+                let selected = !app.ui.gathering && app.ui.selected_ws == Some(key);
                 workspace_row(ui, p, w, key, state, selected, device.as_deref(), acts);
             }
         }

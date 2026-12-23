@@ -4,6 +4,7 @@
 pub mod actions;
 mod center;
 pub mod data;
+pub mod gather;
 pub(crate) mod keys;
 pub mod layout;
 pub mod modal;
@@ -38,6 +39,7 @@ pub struct State {
     pub new_project: new_project::State,
     pub sidebar: sidebar::State,
     pub center: center::State,
+    pub gather: gather::State,
     pub right: right::State,
     drop_hover: bool,
     /// This computer's host answered at least once (a later loss is "연결 끊김").
@@ -60,6 +62,7 @@ impl Default for State {
             new_project: new_project::State::default(),
             sidebar: sidebar::State::default(),
             center: center::State::default(),
+            gather: gather::State::default(),
             right: right::State::default(),
             drop_hover: false,
             ever_connected: false,
@@ -108,6 +111,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
     crate::views::lifecycle::tick(app, &ctx, app.shell.keys.composing);
     dropped(app, &ctx);
     layout::validate(app);
+    gather::follow(app);
     crate::presence::apply_open_request(app);
     crate::views::assistant::frame(app, &ctx);
     open_requested_overlay(app, &ctx);

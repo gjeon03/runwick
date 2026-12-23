@@ -49,6 +49,7 @@ enum Action {
     Settings,
     History,
     Timeline,
+    Gather,
     SplitWork,
     Quit,
     Activity,
@@ -126,6 +127,7 @@ fn commands(app: &App) -> Vec<Entry> {
         cmd("대화 검색", "기록과 핀", icons::HISTORY, "⌘⇧F", Action::History),
         cmd("전체 활동", "확인할 일과 실행 중인 작업", icons::ACTIVITY, "", Action::Activity),
         cmd("타임라인", "선택한 프로젝트의 타임라인", icons::CHART_GANTT, "", Action::Timeline),
+        cmd("모아 보기", "여러 프로젝트의 세션을 한 화면에서", icons::LAYERS, "", Action::Gather),
         cmd("분리해서 작업", "worktree 공간을 만들어 따로 작업", icons::GIT_BRANCH, "", Action::SplitWork),
         cmd("파일 보기", "사이드바를 파일 목록으로", icons::FOLDER_OPEN, "", Action::Files),
         cmd(
@@ -449,6 +451,7 @@ fn perform(app: &mut App, a: Action) {
             app.ui.show_panel_root(RightPanel::Activity, None);
         }
         Action::Timeline => actions::open_center_tab(app, TabKind::Timeline { project: app.ui.selected_project }),
+        Action::Gather => super::gather::open(app),
         Action::SplitWork => match app.ui.selected_ws {
             Some(ws) => app.ui.modal = Some(Modal::SplitWork { ws }),
             None => app.toast_info("먼저 작업 공간을 고르세요"),

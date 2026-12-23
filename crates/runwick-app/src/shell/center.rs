@@ -1,7 +1,7 @@
 //! Center: the selected workspace's tab bar, a notice after switching workspaces, and the
 //! focused tab or free split layout. Terminal panes get a session bar underneath.
 
-use super::{data, panes, split_picker, start, tabs, widgets};
+use super::{data, gather, panes, split_picker, start, tabs, widgets};
 use crate::App;
 use crate::icons;
 use crate::state::{TabKind, WsKey};
@@ -115,6 +115,10 @@ impl State {
         self.fresh.insert(session, Instant::now());
     }
 
+    pub(super) fn is_fresh(&self, session: uuid::Uuid) -> bool {
+        self.fresh.get(&session).is_some_and(|at| at.elapsed() < FRESH_FOR)
+    }
+
     /// Remember a workspace switch so the center can say where the other runs went.
     pub fn note_switch(&mut self, from: Option<WsKey>, to: WsKey) {
         self.notice = from.filter(|f| *f != to).map(|from| Notice { from, to, at: Instant::now() });
@@ -126,11 +130,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
         app.shell.center.rect = Some(rect);
         app.shell.center.ctx = Some(ui.ctx().clone());
-        let Some(ws) = app.ui.selected_ws else {
+        let Some(ws) = app.ui.shown() else {
             no_workspace(app, ui);
             return;
         };
-        if !sync_tabs(app, ws) {
+        if ws == WsKey::GATHER {
+            gather::sync(app);
+        } else if !sync_tabs(app, ws) {
             // Which sessions are the assistant is not known yet (only until `assistant.get` answers).
             return;
         }
@@ -158,7 +164,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.memory_mut(|m| m.request_focus(egui::Id::unique("center-pane-focus")));
         }
         if set.pane_count() == 0 {
-            ui.scope_builder(UiBuilder::new().max_rect(body), |ui| start::show_start(app, ui, ws));
+            ui.scope_builder(UiBuilder::new().max_rect(body), |ui| match ws {
+                WsKey::GATHER => gather::show_empty(app, ui),
+                ws => start::show_start(app, ui, ws),
+            });
         } else {
             panes::show(app, ui, ws, body);
             let set = app.ui.tabset(&ws).expect("rendered workspace");
@@ -218,11 +227,8 @@ fn sync_tabs(app: &mut App, ws: WsKey) -> bool {
         return true;
     }
     let sessions = tabs::SessionMap::update(&mut app.shell.center.session_map, list);
-    let fresh = &app.shell.center.fresh;
-    let keep = |id: &uuid::Uuid| {
-        fresh.get(id).is_some_and(|at| at.elapsed() < FRESH_FOR)
-            || sessions.get(id).is_some_and(|s| !s.session.archived)
-    };
+    let center = &app.shell.center;
+    let keep = |id: &uuid::Uuid| center.is_fresh(*id) || sessions.get(id).is_some_and(|s| !s.session.archived);
     let set = app.ui.tabsets.entry(crate::state::ws_storage_key(&ws)).or_default();
     let before = set.tabs.len();
     set.tabs.retain(|t| match &t.kind {

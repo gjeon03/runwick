@@ -1,6 +1,6 @@
 //! One keyboard-accessible content picker shared by split controls and pane headers.
 
-use super::{data, modal, panes, tabs, widgets};
+use super::{data, gather, modal, panes, tabs, widgets};
 use crate::App;
 use crate::icons;
 use crate::state::{TabKind, WsKey};
@@ -16,6 +16,8 @@ pub(super) struct Picker {
     return_focus: Option<egui::Id>,
 }
 
+const OTHER_SESSION: &str = "다른 세션 고르기…";
+
 enum Mode {
     Targets,
     Notes,
@@ -30,11 +32,14 @@ pub(super) fn open(app: &mut App, ws: WsKey, target: panes::Target) {
 
 pub(super) fn show(app: &mut App, ctx: &egui::Context) {
     let Some(mut picker) = app.shell.center.picker.take() else { return };
-    let ws = picker.ws;
+    let set_key = picker.ws;
     let target = picker.target;
-    if app.ui.selected_ws != Some(ws) {
+    if app.ui.shown() != Some(set_key) {
         return;
     }
+    let gathering = set_key == WsKey::GATHER;
+    // New work and files belong to the workspace of the focused pane.
+    let Some(ws) = app.ui.selected_ws else { return };
     if let Mode::Cli(tool) = picker.mode {
         if modal::show_session_chooser(app, ctx, ws, Some((target, tool))) {
             app.shell.center.picker = Some(picker);
@@ -43,11 +48,11 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         }
         return;
     }
-    let set = app.ui.tabset(&ws).cloned().unwrap_or_default();
+    let set = app.ui.tabset(&set_key).cloned().unwrap_or_default();
     let current = set.pane_tab(target.pane());
     let choices: Vec<_> = set.tabs.iter().filter(|tab| Some(tab.id) != current).collect();
 
-    let sessions = tabs::session_map(app, ws);
+    let sessions = tabs::session_map(app, set_key);
     let lines = data::tool_lines(app, ws.host, true);
     let default_tool = app
         .shell
@@ -59,7 +64,11 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
     let note_list = app.ui.selected_project.and_then(|p| crate::views::notes::project_list(app, p).data);
     let targets = matches!(picker.mode, Mode::Targets);
     let choosing_notes = matches!(picker.mode, Mode::Notes);
-    let count = if choosing_notes { 1 + note_list.as_ref().map_or(0, |n| n.len()) } else { choices.len() + 3 };
+    let count = if choosing_notes {
+        1 + note_list.as_ref().map_or(0, |n| n.len())
+    } else {
+        choices.len() + 3 + usize::from(gathering)
+    };
     let selecting = targets || choosing_notes;
     let (down, up, enter, escape) = if app.shell.keys.composing {
         (false, false, false, false)
@@ -132,7 +141,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
                 ui,
                 |ui| {
                     for (index, tab) in choices.iter().enumerate() {
-                        let look = tabs::look(app, tab, &sessions);
+                        let look = tabs::look_in(app, set_key, tab, &sessions);
                         let response = target_row(ui, &look.mark, &look.title, picker.selected == index + 1)
                             .on_hover_text(&look.tip);
                         if (up || down) && picker.selected == index + 1 {
@@ -148,6 +157,12 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
                 },
             );
             ui.separator();
+            if gathering
+                && target_row(ui, &tabs::Mark::Icon(icons::LAYERS), OTHER_SESSION, picker.selected == count - 3)
+                    .clicked()
+            {
+                activate = Some(count - 3);
+            }
             if target_row(ui, &tabs::Mark::Icon(icons::FILE_TEXT), "노트", picker.selected == count - 2).clicked() {
                 activate = Some(count - 2);
             }
@@ -176,7 +191,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         }
     }
     if let Some(id) = note {
-        panes::place_kind(app, ws, TabKind::Note { id }, target);
+        panes::place_kind(app, set_key, TabKind::Note { id }, target);
         return;
     }
     if new_note && let Some(project) = app.ui.selected_project {
@@ -184,7 +199,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         return;
     }
     if let Some(path) = file {
-        if panes::place_kind(app, ws, TabKind::Doc { ws, path: path.clone() }, target) {
+        if panes::place_kind(app, set_key, TabKind::Doc { ws, path: path.clone() }, target) {
             crate::views::docs::focus_editor(app, ws, &path);
         }
         return;
@@ -193,7 +208,10 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
         if index == 0 {
             next_mode = Some(Mode::Cli(default_tool));
         } else if let Some(tab) = choices.get(index - 1) {
-            panes::place_tab(app, ws, tab.id, target);
+            panes::place_tab(app, set_key, tab.id, target);
+            return;
+        } else if gathering && index == count - 3 {
+            gather::choose(app, Some(target));
             return;
         } else if index == count - 2 {
             next_mode = Some(Mode::Notes);

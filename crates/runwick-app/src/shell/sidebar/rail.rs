@@ -3,7 +3,7 @@
 
 use crate::App;
 use crate::icons;
-use crate::shell::{actions, data, widgets};
+use crate::shell::{actions, data, gather, widgets};
 use crate::state::{RightPanel, TabKind};
 use crate::theme::{self, c, icon_font, size};
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2};
@@ -35,6 +35,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, narrow: bool) {
             y = expand.bottom() + 8.0;
             ui.painter().hline(cx - 11.0..=cx + 11.0, y, Stroke::new(1.0, c::LINE_STRONG));
             y += 9.0;
+            let all = Rect::from_center_size(Pos2::new(cx, y + 17.0), Vec2::splat(34.0));
+            if square(ui, all, "rail-gather", "모아 보기", false, app.ui.gathering, |p, r, fg| {
+                p.text(r.center(), Align2::CENTER_CENTER, icons::LAYERS, icon_font(15.0), fg);
+            })
+            .clicked()
+            {
+                gather::open(app);
+            }
+            y += 38.0;
             // Sessions of the selected workspace.
             let tools_top = full.bottom() - 8.0 - 2.0 * 38.0;
             if let (Some(ws), Some(project)) = (app.ui.selected_ws, app.ui.selected_project) {

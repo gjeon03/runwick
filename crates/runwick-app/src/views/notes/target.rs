@@ -36,7 +36,7 @@ fn pick(focused: Option<TabId>, history: &[TabId], candidates: &[Candidate]) -> 
 }
 
 pub(super) fn track(app: &mut App) {
-    let Some(ws) = app.ui.selected_ws else { return };
+    let Some(ws) = app.ui.shown() else { return };
     let Some(tab) = app.ui.focused_tab() else { return };
     if let TabKind::Terminal { host, session } = tab.kind
         && crate::terminal::live(app, host, session).is_some_and(|l| l.phase == Phase::Running)
@@ -52,7 +52,7 @@ pub(super) fn resolve(app: &mut App, text: &str) -> Option<Target> {
     if app.feat.notes.pending_send.is_some() {
         return None;
     }
-    let ws = app.ui.selected_ws?;
+    let ws = app.ui.shown()?;
     let set = app.ui.tabset(&ws)?.clone();
     let terminals: Vec<_> = set
         .tabs
@@ -129,7 +129,7 @@ pub(super) fn send(app: &mut App, ctx: &egui::Context, target: Target, text: &st
 pub(super) fn finish_pending(app: &mut App, ctx: &egui::Context) {
     let Some(pending) = app.feat.notes.pending_send.take() else { return };
     let t = &pending.target;
-    if app.ui.selected_ws != Some(t.ws) || app.ui.focused_tab().is_none_or(|tab| tab.id != t.tab) {
+    if app.ui.shown() != Some(t.ws) || app.ui.focused_tab().is_none_or(|tab| tab.id != t.tab) {
         app.toast_info("CLI 붙여넣기를 취소했어요. 노트 내용은 그대로 있어요");
     } else if crate::terminal::live(app, t.host, t.session).is_some_and(|l| l.run != Some(t.run)) {
         app.toast_info("CLI 실행이 바뀌어 붙여넣기를 취소했어요. 노트 내용은 그대로 있어요");

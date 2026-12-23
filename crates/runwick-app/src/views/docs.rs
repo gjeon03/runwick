@@ -148,7 +148,7 @@ pub fn open(app: &mut App, ws: WsKey, path: &str, side: bool) {
     if side {
         crate::shell::panes::open_kind(app, ws, kind, crate::state::layout::Direction::Right);
     } else {
-        app.ui.open_tab(ws, kind);
+        app.ui.open_tab(app.ui.place_for(ws), kind);
     }
     focus_editor(app, ws, path);
 }

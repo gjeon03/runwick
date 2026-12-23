@@ -2,7 +2,7 @@
 //! terminal tab only hides it; the run continues. `+` opens the CLI chooser, the split button
 //! opens the directional split menu.
 
-use super::{actions, data, panes, widgets};
+use super::{actions, data, gather, panes, widgets};
 use crate::App;
 use crate::icons;
 use crate::state::layout::{Direction, Preset};
@@ -21,6 +21,8 @@ pub struct TabLook {
     pub tip: String,
     /// Tooltip of the × button (what closing does to a run).
     pub close_tip: &'static str,
+    /// Workers of the session, counted only in 모아 보기.
+    pub workers: usize,
 }
 
 const CLOSE_TIP: &str = "탭 닫기 (⌘W)";
@@ -36,6 +38,15 @@ pub enum Mark {
 pub(super) struct TabDrag {
     pub ws: WsKey,
     pub id: TabId,
+}
+
+/// [`look`] for the tab set `ws`: 모아 보기 also says where a tab comes from.
+pub(super) fn look_in(app: &mut App, ws: WsKey, tab: &Tab, sessions: &SessionMap) -> TabLook {
+    let mut look = look(app, tab, sessions);
+    if ws == WsKey::GATHER {
+        gather::label(app, tab, &mut look);
+    }
+    look
 }
 
 pub(super) fn look(app: &App, tab: &Tab, sessions: &SessionMap) -> TabLook {
@@ -69,6 +80,7 @@ pub(super) fn look(app: &App, tab: &Tab, sessions: &SessionMap) -> TabLook {
                         }
                     ),
                     close_tip: if agent { CLOSE_KEEPS_RUN } else { CLOSE_STOPS_SHELL },
+                    workers: 0,
                 }
             }
             None => TabLook {
@@ -77,6 +89,7 @@ pub(super) fn look(app: &App, tab: &Tab, sessions: &SessionMap) -> TabLook {
                 dot: None,
                 tip: "세션 정보를 불러오는 중".into(),
                 close_tip: CLOSE_KEEPS_RUN,
+                workers: 0,
             },
         },
         TabKind::Doc { ws, path } => {
@@ -87,7 +100,7 @@ pub(super) fn look(app: &App, tab: &Tab, sessions: &SessionMap) -> TabLook {
             let name = runwick_core::api::files::display_path(&name).to_string();
             let dot = crate::views::docs::tab_dot(app, *ws, path);
             let mark = Mark::Icon(crate::views::files::file_icon(path, false, false));
-            TabLook { title: name, mark, dot, tip: path.clone(), close_tip: CLOSE_TIP }
+            TabLook { title: name, mark, dot, tip: path.clone(), close_tip: CLOSE_TIP, workers: 0 }
         }
         TabKind::Timeline { .. } => simple("타임라인", icons::CHART_GANTT),
         TabKind::History => simple(&crate::views::history::tab_title(app), icons::HISTORY),
@@ -101,7 +114,14 @@ pub(super) fn look(app: &App, tab: &Tab, sessions: &SessionMap) -> TabLook {
 }
 
 fn simple(title: &str, glyph: &'static str) -> TabLook {
-    TabLook { title: title.into(), mark: Mark::Icon(glyph), dot: None, tip: title.into(), close_tip: CLOSE_TIP }
+    TabLook {
+        title: title.into(),
+        mark: Mark::Icon(glyph),
+        dot: None,
+        tip: title.into(),
+        close_tip: CLOSE_TIP,
+        workers: 0,
+    }
 }
 
 /// Tab titles and split panes share the current workspace's immutable RPC result.
@@ -126,6 +146,9 @@ impl SessionMap {
 }
 
 pub(super) fn session_map(app: &mut App, ws: WsKey) -> Arc<SessionMap> {
+    if ws == WsKey::GATHER {
+        return gather::session_map(app);
+    }
     match data::sessions_in(app, ws).data {
         Some(list) => SessionMap::update(&mut app.shell.center.session_map, list),
         None => Arc::default(),
@@ -153,6 +176,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
     let mut activate = None;
     let mut split_with = None;
     let mut rename = None;
+    let mut gathered = None;
     let mut reorder = None;
     if !set.tabs.is_empty() {
         let n = set.tabs.len() as f32;
@@ -160,7 +184,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
         let content_w = tab_w * n;
         ui.scope_builder(egui::UiBuilder::new().max_rect(tabs_rect), |ui| {
             egui::ScrollArea::horizontal()
-                .id_salt(("tabs", ws.id))
+                .id_salt(("tabs", ws))
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -172,7 +196,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                         );
                         let active = set.focused_tab() == Some(tab.id);
                         let in_split = visible_tabs.iter().any(|(_, id)| *id == tab.id);
-                        let lk = look(app, tab, &sessions);
+                        let lk = look_in(app, ws, tab, &sessions);
                         let (hit, resp) = tab_ui(ui, r, tab, &lk, active, in_split, i);
                         resp.dnd_set_drag_payload(TabDrag { ws, id: tab.id });
                         if let TabKind::Note { id } = tab.kind
@@ -222,12 +246,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                             {
                                 rename = Some((*host, *session));
                             }
+                            if let TabKind::Terminal { host, session } = tab.kind
+                                && ws != WsKey::GATHER
+                                && gather::menu_item(ui, gather::has(app, host, session))
+                            {
+                                gathered = Some((host, session));
+                            }
                             if let TabKind::Note { id } = tab.kind
                                 && widgets::menu_item(ui, icons::PENCIL, "이름 바꾸기").clicked()
                             {
                                 crate::views::notes::rename(app, id);
                             }
-                            let close_label = if matches!(tab.kind, TabKind::Terminal { .. }) {
+                            let close_label = if ws == WsKey::GATHER && matches!(tab.kind, TabKind::Terminal { .. }) {
+                                "모아 보기에서 빼기"
+                            } else if matches!(tab.kind, TabKind::Terminal { .. }) {
                                 "탭 닫기 (실행 유지)"
                             } else {
                                 "탭 닫기"
@@ -275,7 +307,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
         Rect::from_center_size(Pos2::new(tools_rect.left() + 6.0 + 13.0, tools_rect.center().y), Vec2::splat(26.0));
     let split_r = Rect::from_min_size(Pos2::new(plus.right() + 4.0, plus.top()), Vec2::new(split_w, 26.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(plus), |ui| {
-        if widgets::icon_btn(ui, icons::PLUS, "새 CLI 세션 (⌘T)", 26.0, 26.0, 14.0).clicked() {
+        if ws == WsKey::GATHER {
+            if widgets::icon_btn(ui, icons::PLUS, "모아 볼 세션 고르기", 26.0, 26.0, 14.0).clicked() {
+                gather::choose(app, None);
+            }
+        } else if widgets::icon_btn(ui, icons::PLUS, "새 CLI 세션 (⌘T)", 26.0, 26.0, 14.0).clicked() {
             actions::new_session(app);
         }
     });
@@ -333,6 +369,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
     if let Some((id, gap)) = reorder {
         app.ui.tabset_mut(&ws).reorder(id, gap);
         app.shell.center.revealed_tab = None;
+    }
+    if let Some((host, session)) = gathered {
+        gather::toggle(app, host, session);
     }
     if let Some((host, id)) = rename {
         app.ui.modal = Some(crate::state::Modal::Rename { target: crate::state::RenameTarget::Session { host, id } });
@@ -413,6 +452,13 @@ fn tab_ui(
         widgets::dot(ui, Pos2::new(right - 3.5, cy), tone.fg(), pulse, 3.5);
         right -= 14.0;
     }
+    if lk.workers > 0 {
+        let n = lk.workers.to_string();
+        painter.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, &n, font(11.5), c::TEXT_3);
+        right -= widgets::text_width(ui, &n, font(11.5)) + 3.0;
+        painter.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, icons::USERS, icon_font(11.0), c::TEXT_3);
+        right -= 17.0;
+    }
     let text_rect = Rect::from_min_max(Pos2::new(badge.right() + 7.0, r.top()), Pos2::new(right, r.bottom()));
     widgets::paint_clipped(ui, text_rect, &lk.title, font(12.5), fg, true);
     let mut hit = TabHit::None;
@@ -438,6 +484,9 @@ fn tab_ui(
     let mut tip = lk.tip.clone();
     if index < 8 {
         tip.push_str(&format!("\n⌘{}", index + 1));
+    }
+    if lk.workers > 0 {
+        tip.push_str(&format!("\n작업자 {}", lk.workers));
     }
     if let Some((_, name, _)) = lk.dot {
         tip = format!("{tip}\n상태: {name}");

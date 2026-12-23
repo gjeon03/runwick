@@ -97,7 +97,7 @@ pub fn perform(app: &mut App, command: Command) {
     if app.ui.page != Page::Work {
         return;
     }
-    let Some(ws) = app.ui.selected_ws else { return };
+    let Some(ws) = app.ui.shown() else { return };
     let Some(pane) = app.ui.tabset(&ws).and_then(|s| s.focused_pane) else { return };
     let (body, min) = dimensions(app);
     match command {
@@ -167,6 +167,7 @@ pub fn open_tab(app: &mut App, ws: WsKey, id: TabId, direction: Direction) {
 }
 
 pub fn open_kind(app: &mut App, ws: WsKey, kind: TabKind, direction: Direction) {
+    let ws = app.ui.place_for(ws);
     let Some(pane) = app.ui.tabset(&ws).and_then(|s| s.focused_pane) else {
         app.ui.open_tab(ws, kind);
         return;

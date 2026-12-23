@@ -103,7 +103,7 @@ fn pane_header(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: &mut Rect, tab
     let set = app.ui.tabset(&ws).cloned().unwrap_or_default();
     let focused = set.focused_pane == Some(pane);
     let sessions = tabs::session_map(app, ws);
-    let look = tabs::look(app, tab, &sessions);
+    let look = tabs::look_in(app, ws, tab, &sessions);
     ui.painter().rect_filled(header, CornerRadius::ZERO, if focused { c::CONTROL } else { c::NAV });
     ui.painter().hline(
         header.x_range(),

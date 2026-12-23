@@ -3,7 +3,7 @@
 //! their real results. A CLI failure keeps the new workspace and offers "CLI만 다시 시도";
 //! nothing falls back to the default workspace. Merging is the `Merge` tab (`merge`).
 
-mod merge;
+pub(crate) mod merge;
 
 pub use merge::{open_merge, show_tab as show_merge_tab};
 

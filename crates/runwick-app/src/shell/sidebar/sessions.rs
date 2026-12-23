@@ -8,7 +8,7 @@ use super::Act;
 use crate::App;
 use crate::client::HostKey;
 use crate::icons;
-use crate::shell::{actions, data, widgets};
+use crate::shell::{actions, data, gather, widgets};
 use crate::state::{RenameTarget, SidebarMode, TabKind, WsKey};
 use crate::theme::{self, Seg, Tone, c, font, icon_font};
 pub(super) use archive::{ArchiveDialog, set_archived, show_archive_dialog};
@@ -45,6 +45,12 @@ pub fn space_header(app: &mut App, ui: &mut egui::Ui) {
     let label = match &ws.remote {
         Some(r) => format!("{} · {}", ws.name, crate::remote::device_name(app, r.device_id)),
         None => ws.name.clone(),
+    };
+    // No project is selected in the list above then.
+    let project = app.ui.gathering.then(|| data::projects(app).data).flatten();
+    let label = match project.as_ref().and_then(|l| data::project_of(l, ws.project_id)) {
+        Some(p) => format!("{} · {label}", p.name),
+        None => label,
     };
     widgets::paint_clipped(ui, name_rect, &label, crate::theme::medium(12.5), c::TEXT_STRONG, true);
     ui.interact(name_rect, ui.scope_id().with("space-name"), egui::Sense::hover()).on_hover_text(data::tilde(&ws.path));
@@ -205,7 +211,8 @@ fn tree(
         .count();
     ui.push_id((ws, s.session.id), |ui| {
         let workers = Workers { count: kids.len(), asking };
-        session_row(ui, ws, project, s, live, active == Some(s.session.id), workers, open, acts);
+        let gathered = gather::has(app, ws.host, s.session.id);
+        session_row(ui, ws, project, s, live, active == Some(s.session.id), workers, open, gathered, acts);
         if open {
             for k in kids {
                 if groups.children.contains_key(&k.session.id) {
@@ -213,7 +220,8 @@ fn tree(
                 } else {
                     ui.push_id(k.session.id, |ui| {
                         let live = groups.lives.get(&k.session.id).and_then(Option::as_ref);
-                        worker_row(ui, ws, k, live, active == Some(k.session.id), acts);
+                        let gathered = gather::has(app, ws.host, k.session.id);
+                        worker_row(ui, ws, k, live, active == Some(k.session.id), gathered, acts);
                     });
                 }
             }
@@ -246,6 +254,7 @@ fn session_row(
     selected: bool,
     workers: Workers,
     open: bool,
+    gathered: bool,
     acts: &mut Vec<Act>,
 ) {
     let st = data::status(&s.session, live);
@@ -305,7 +314,7 @@ fn session_row(
     if resp.clicked() && !toggled {
         acts.push(Act::OpenSession { project, ws, session: s.session.id, hidden: s.session.hidden });
     }
-    session_menu(&resp, ws, s, live, &st, acts);
+    session_menu(&resp, ws, s, live, &st, gathered, acts);
 }
 
 fn worker_row(
@@ -314,6 +323,7 @@ fn worker_row(
     s: &SessionInfo,
     live: Option<&SessionLive>,
     selected: bool,
+    gathered: bool,
     acts: &mut Vec<Act>,
 ) {
     let st = data::status(&s.session, live);
@@ -341,7 +351,7 @@ fn worker_row(
     if resp.clicked() {
         acts.push(Act::OpenWorker(ws.host, s.session.id));
     }
-    session_menu(&resp, ws, s, live, &st, acts);
+    session_menu(&resp, ws, s, live, &st, gathered, acts);
 }
 
 fn session_menu(
@@ -350,9 +360,13 @@ fn session_menu(
     s: &SessionInfo,
     live: Option<&SessionLive>,
     st: &data::Status,
+    gathered: bool,
     acts: &mut Vec<Act>,
 ) {
     resp.context_menu(|ui| {
+        if gather::menu_item(ui, gathered) {
+            acts.push(Act::Gather(ws.host, s.session.id));
+        }
         if widgets::menu_item(ui, icons::PENCIL, "이름 바꾸기").clicked() {
             acts.push(Act::Rename(RenameTarget::Session { host: ws.host, id: s.session.id }));
         }
