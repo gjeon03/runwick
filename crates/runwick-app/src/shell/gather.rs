@@ -11,7 +11,7 @@ use crate::theme::{self, c, font, medium, ty};
 use egui::{Key, Modifiers, Pos2, Rect, RichText, Vec2};
 use runwick_core::api::projects::ProjectId;
 use runwick_core::api::sessions::{SessionId, SessionInfo, Tool};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 const SET: WsKey = WsKey::GATHER;
@@ -93,26 +93,48 @@ pub fn home(app: &mut App, set: WsKey, host: HostKey, session: SessionId) -> Opt
     Some(WsKey { host, id: info.session.workspace_id })
 }
 
-/// Drop sessions that were archived or are gone. A host that cannot be asked keeps its tabs.
+/// Drop sessions that were archived or are gone, and tabs of projects and spaces that were hidden
+/// or removed (their own tabs go too). A host that cannot be asked keeps its tabs.
 pub fn sync(app: &mut App) {
     let assistant = crate::views::assistant::kept_out(app, SET).unwrap_or_default();
+    let shown = spaces_shown(app);
+    let hidden = |ws: WsKey| shown.as_ref().is_some_and(|s| !s.contains(&ws));
     let mut gone = Vec::new();
     for host in hosts_shown(app) {
         let q = data::all_sessions(app, host);
         let Some(list) = q.data.filter(|_| q.error.is_none()) else { continue };
-        let live: BTreeSet<_> = list.iter().filter(|s| !s.session.archived).map(|s| s.session.id).collect();
+        let live: BTreeMap<_, _> =
+            list.iter().filter(|s| !s.session.archived).map(|s| (s.session.id, s.session.workspace_id)).collect();
         let set = app.ui.tabset(&SET).into_iter().flat_map(|s| s.tabs.iter());
         gone.extend(set.filter_map(|t| match t.kind {
             TabKind::Terminal { host: h, session } if h == host => {
-                let keep = live.contains(&session) || app.shell.center.is_fresh(session);
+                let keep = live.get(&session).is_some_and(|id| !hidden(WsKey { host, id: *id }))
+                    || app.shell.center.is_fresh(session);
                 (!keep || (host == HostKey::Local && assistant.contains(&session))).then_some(t.id)
             }
             _ => None,
         }));
     }
+    let set = app.ui.tabset(&SET).into_iter().flat_map(|s| s.tabs.iter());
+    gone.extend(set.filter_map(|t| match &t.kind {
+        TabKind::Doc { ws, path } if hidden(*ws) && !crate::views::docs::is_dirty(app, *ws, path) => Some(t.id),
+        TabKind::Merge { ws } if hidden(*ws) => Some(t.id),
+        _ => None,
+    }));
     for id in gone {
         app.ui.close_tab(&SET, id);
     }
+}
+
+/// The spaces of the projects in the sidebar, once both lists are known.
+fn spaces_shown(app: &mut App) -> Option<BTreeSet<WsKey>> {
+    let (projects, spaces) = (data::projects(app), data::workspaces(app));
+    if projects.error.is_some() || spaces.error.is_some() {
+        return None;
+    }
+    let (projects, spaces) = (projects.data?, spaces.data?);
+    let live: BTreeSet<_> = data::visible_projects(&projects).map(|p| p.id).collect();
+    Some(spaces.iter().filter(|w| live.contains(&w.project_id)).map(data::ws_key).collect())
 }
 
 fn hosts_shown(app: &App) -> BTreeSet<HostKey> {
@@ -126,15 +148,39 @@ pub fn follow(app: &mut App) {
     if !app.ui.gathering {
         return;
     }
-    let ws = match app.ui.focused_tab().map(|t| t.kind.clone()) {
-        Some(TabKind::Terminal { host, session }) => home(app, SET, host, session),
-        Some(TabKind::Doc { ws, .. } | TabKind::Merge { ws }) => Some(ws),
-        _ => None,
+    let Some(kind) = app.ui.focused_tab().map(|t| t.kind.clone()) else { return };
+    let (project, ws) = match (space_of(app, &kind), project_only(app, &kind)) {
+        (Some(ws), _) => {
+            let Some((project, _)) = project_of(app, ws) else { return };
+            (project, ws)
+        }
+        // A note or a timeline: any space of its project will do.
+        (None, Some(project)) if app.ui.selected_project != Some(project) => {
+            let Some(list) = data::workspaces(app).data else { return };
+            let Some(w) = super::layout::best_workspace(&list, project) else { return };
+            (project, data::ws_key(w))
+        }
+        _ => return,
     };
-    let Some(ws) = ws.filter(|ws| app.ui.selected_ws != Some(*ws)) else { return };
-    if let Some((project, _)) = project_of(app, ws) {
-        app.ui.selected_ws = Some(ws);
-        app.ui.selected_project = Some(project);
+    app.ui.selected_ws = Some(ws);
+    app.ui.selected_project = Some(project);
+}
+
+/// The workspace a tab here belongs to.
+fn space_of(app: &mut App, kind: &TabKind) -> Option<WsKey> {
+    match *kind {
+        TabKind::Terminal { host, session } => home(app, SET, host, session),
+        TabKind::Doc { ws, .. } | TabKind::Merge { ws } => Some(ws),
+        _ => None,
+    }
+}
+
+/// The project of a tab that belongs to no single workspace.
+fn project_only(app: &App, kind: &TabKind) -> Option<ProjectId> {
+    match kind {
+        TabKind::Timeline { project } => *project,
+        TabKind::Note { id } => app.feat.notes.entries.get(id)?.base.project_id,
+        _ => None,
     }
 }
 
@@ -180,18 +226,20 @@ pub(super) fn session_map(app: &mut App) -> Arc<tabs::SessionMap> {
 
 /// Say which project a tab belongs to, and how many workers its session has.
 pub(super) fn label(app: &mut App, tab: &Tab, look: &mut tabs::TabLook) {
-    let ws = match tab.kind {
-        TabKind::Terminal { host, session } => {
-            look.close_tip = "모아 보기에서 빼기 (⌘W) — 실행은 계속돼요";
-            let list = data::all_sessions(app, host).data;
-            let workers = |s: &&SessionInfo| s.session.parent_id == Some(session) && !s.session.archived;
-            look.workers = list.iter().flat_map(|l| l.iter()).filter(workers).count();
-            home(app, SET, host, session)
-        }
-        TabKind::Doc { ws, .. } | TabKind::Merge { ws } => Some(ws),
-        _ => None,
+    if let TabKind::Terminal { host, session } = tab.kind {
+        look.close_tip = "모아 보기에서 빼기 (⌘W) — 실행은 계속돼요";
+        let list = data::all_sessions(app, host).data;
+        let workers = |s: &&SessionInfo| s.session.parent_id == Some(session) && !s.session.archived;
+        look.workers = list.iter().flat_map(|l| l.iter()).filter(workers).count();
+    }
+    let name = match space_of(app, &tab.kind) {
+        Some(ws) => project_of(app, ws).map(|(_, name)| name),
+        None => project_only(app, &tab.kind).and_then(|id| {
+            let projects = data::projects(app).data?;
+            data::project_of(&projects, id).map(|p| p.name.clone())
+        }),
     };
-    if let Some((_, name)) = ws.and_then(|ws| project_of(app, ws)) {
+    if let Some(name) = name {
         look.title = format!("{} · {}", short(&name), look.title);
         look.tip = format!("{name}\n{}", look.tip);
     }
@@ -275,10 +323,10 @@ fn choices(app: &mut App) -> Vec<Choice> {
         }
     }
     let order = &mut app.shell.gather.order;
-    let place = |order: &[_], c: &Choice| order.iter().position(|k| *k == (c.host, c.session)).unwrap_or(order.len());
-    found.sort_by_key(|(at, c)| (place(order, c), std::cmp::Reverse((c.status.alive, *at))));
-    let new: Vec<_> = found.iter().map(|(_, c)| (c.host, c.session)).filter(|k| !order.contains(k)).collect();
-    order.extend(new);
+    let known: HashMap<_, _> = order.iter().enumerate().map(|(i, k)| (*k, i)).collect();
+    let place = |c: &Choice| known.get(&(c.host, c.session)).copied().unwrap_or(known.len());
+    found.sort_by_key(|(at, c)| (place(c), std::cmp::Reverse((c.status.alive, *at))));
+    order.extend(found.iter().map(|(_, c)| (c.host, c.session)).filter(|k| !known.contains_key(k)));
     found.into_iter().map(|(_, c)| c).collect()
 }
 

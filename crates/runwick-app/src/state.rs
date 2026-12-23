@@ -457,6 +457,13 @@ pub fn ws_storage_key(ws: &WsKey) -> String {
 }
 
 impl UiState {
+    /// Files open in any tab set, each once.
+    pub fn open_files(&self) -> std::collections::BTreeSet<(WsKey, String)> {
+        let tabs = self.tabsets.values().flat_map(|s| s.tabs.iter());
+        tabs.filter_map(|t| if let TabKind::Doc { ws, path } = &t.kind { Some((*ws, path.clone())) } else { None })
+            .collect()
+    }
+
     pub fn shows_conversation(&self, key: (HostKey, SessionId)) -> bool {
         self.conversation_default ^ self.alternate_session_views.contains(&key)
     }

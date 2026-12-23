@@ -147,6 +147,8 @@ fn pane_header(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: &mut Rect, tab
         |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if widgets::pill_button(ui, None, "바꾸기", 24.0, c::CONTROL).clicked() {
+                // What is offered belongs to the workspace of the focused pane.
+                app.ui.tabset_mut(&ws).focused_pane = Some(pane);
                 split_picker::open(app, ws, Target::Replace(pane));
             }
             let zoom_tip = if set.zoomed {

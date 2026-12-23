@@ -12,7 +12,7 @@
 use crate::App;
 use crate::client::{EVENT_CONN_READY, HostKey};
 use crate::shell::{data, dialog, dialog_title};
-use crate::state::{Modal, TabKind};
+use crate::state::Modal;
 use crate::theme::{self, Tone, c, font, medium};
 use egui::{CornerRadius, Margin, RichText};
 use runwick_core::api::host::{HostShutdown, Leftover, ShutdownParams};
@@ -197,17 +197,12 @@ fn ended_line(ended: Ended) -> &'static str {
 
 /// Paths of open documents with unsaved edits.
 fn unsaved_docs(app: &mut App) -> Vec<String> {
-    let docs: Vec<(crate::state::WsKey, String)> = app
-        .ui
-        .tabsets
-        .values()
-        .flat_map(|s| s.tabs.iter())
-        .filter_map(|t| match &t.kind {
-            TabKind::Doc { ws, path } => Some((*ws, path.clone())),
-            _ => None,
-        })
-        .collect();
-    docs.into_iter().filter(|(ws, path)| crate::views::docs::is_dirty(app, *ws, path)).map(|(_, p)| p).collect()
+    app.ui
+        .open_files()
+        .into_iter()
+        .filter(|(ws, path)| crate::views::docs::is_dirty(app, *ws, path))
+        .map(|(_, p)| p)
+        .collect()
 }
 
 /// How a stopped or interrupted session can come back.

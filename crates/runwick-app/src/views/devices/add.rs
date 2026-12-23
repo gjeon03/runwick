@@ -1587,7 +1587,7 @@ fn done(app: &mut App, ui: &mut egui::Ui) {
     if open {
         let key = WsKey { host, id: w.remote.as_ref().map(|r| r.remote_workspace_id).unwrap_or(w.id) };
         app.feat.devices.add = None;
-        crate::shell::actions::select_workspace(app, w.project_id, key);
+        crate::shell::actions::select_new_workspace(app, w.project_id, key);
         app.ui.page = Page::Work;
     } else if again {
         app.feat.devices.add = Some(Flow::new());

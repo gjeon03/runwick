@@ -348,9 +348,67 @@ fn a_folder_opened_just_now_stays_selected_until_the_lists_have_it() {
     let (project, ws) = (Uuid::new_v4(), WsKey { host: HOST, id: Uuid::new_v4() });
     actions::select_workspace(&mut f.app, project, ws);
     crate::shell::layout::validate(&mut f.app);
+    assert_ne!(f.app.ui.selected_ws, Some(ws), "a hidden space is not waited for");
+    actions::select_new_workspace(&mut f.app, project, ws);
+    crate::shell::layout::validate(&mut f.app);
     assert_eq!((f.app.ui.selected_ws, f.app.ui.selected_project), (Some(ws), Some(project)));
     assert!(f.app.ui.expanded_projects.contains(&project));
     crate::shell::layout::tests::age_selection(&mut f.app);
     crate::shell::layout::validate(&mut f.app);
     assert_ne!(f.app.ui.selected_ws, Some(ws), "one that never comes is given up");
+}
+
+#[test]
+fn replacing_what_a_pane_shows_uses_the_project_of_that_pane() {
+    let mut f = Fixture::gathered();
+    let first = f.app.ui.tabset(&SET).unwrap().tabs[0].id;
+    f.frame(vec![]);
+    panes::open_tab(&mut f.app, SET, first, Direction::Right);
+    f.frame(vec![]);
+    assert_eq!(f.app.ui.selected_ws, Some(f.ws[0]), "the right pane is focused");
+    f.click("바꾸기");
+    f.frame(vec![]);
+    assert_eq!(f.app.ui.selected_ws, Some(f.ws[1]), "the left one was pressed");
+}
+
+#[test]
+fn a_project_opened_when_none_was_selected_leaves_too() {
+    let mut f = Fixture::new();
+    open(&mut f.app);
+    f.app.ui.selected_ws = None;
+    actions::select_workspace(&mut f.app, f.projects[0], f.ws[0]);
+    assert!(!f.app.ui.gathering);
+}
+
+#[test]
+fn tabs_of_a_hidden_project_leave_as_its_own_tabs_do() {
+    let mut f = Fixture::gathered();
+    crate::views::docs::open(&mut f.app, f.ws[1], "README.md", false);
+    let fresh = Uuid::new_v4();
+    started(&mut f.app, f.ws[1], fresh, None);
+    let mut projects = (*data::projects(&mut f.app).data.unwrap()).clone();
+    projects[1].archived = true;
+    f.app.hub.seed::<ProjectsList>(HOST, &(), projects);
+    sync(&mut f.app);
+    assert_eq!(f.tabs(SET), [terminal(HOST, f.id(0)), terminal(HOST, fresh)]);
+}
+
+#[test]
+fn a_timeline_belongs_to_its_project() {
+    let mut f = Fixture::gathered();
+    let project = Some(f.projects[0]);
+    f.app.ui.open_tab(SET, TabKind::Timeline { project });
+    follow(&mut f.app);
+    assert_eq!((f.app.ui.selected_ws, f.app.ui.selected_project), (Some(f.ws[0]), project));
+    let texts = f.frame(vec![]);
+    assert!(names(&texts).iter().any(|t| t.starts_with("쇼핑몰 · ") && *t != "쇼핑몰 · 로그인"), "{texts:?}");
+}
+
+#[test]
+fn a_file_open_here_and_in_its_project_is_one_unsaved_file() {
+    let mut f = Fixture::gathered();
+    let doc = TabKind::Doc { ws: f.ws[1], path: "README.md".into() };
+    f.app.ui.open_tab(f.ws[1], doc.clone());
+    f.app.ui.open_tab(SET, doc);
+    assert_eq!(f.app.ui.open_files(), [(f.ws[1], "README.md".to_string())].into());
 }

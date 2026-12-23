@@ -167,17 +167,7 @@ fn status_line(ui: &mut egui::Ui, tone: Tone, chip: &str, text: &str) {
 
 /// Paths of open documents with unsaved edits in this window.
 fn unsaved_documents(app: &App) -> u32 {
-    let docs: Vec<(crate::state::WsKey, String)> = app
-        .ui
-        .tabsets
-        .values()
-        .flat_map(|s| s.tabs.iter())
-        .filter_map(|t| match &t.kind {
-            crate::state::TabKind::Doc { ws, path } => Some((*ws, path.clone())),
-            _ => None,
-        })
-        .collect();
-    docs.into_iter().filter(|(ws, path)| crate::views::docs::is_dirty(app, *ws, path)).count() as u32
+    app.ui.open_files().into_iter().filter(|(ws, path)| crate::views::docs::is_dirty(app, *ws, path)).count() as u32
         + app.feat.notes.entries.values().filter(|d| d.dirty() || d.saving.is_some()).count() as u32
 }
 

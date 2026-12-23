@@ -81,18 +81,24 @@ pub fn select_opened(app: &mut App, o: &Opened) {
     if app.ui.page == Page::Welcome {
         app.ui.page = Page::Work;
     }
-    select_workspace(app, o.project.id, ws);
+    select_new_workspace(app, o.project.id, ws);
+}
+
+/// Select a workspace made or added just now: the lists may not have it yet.
+pub fn select_new_workspace(app: &mut App, project: ProjectId, ws: WsKey) {
+    app.shell.layout.note_selected(ws);
+    select_workspace(app, project, ws);
 }
 
 /// Select a workspace: its tabs and files replace the center (other workspaces keep running).
 pub fn select_workspace(app: &mut App, project: ProjectId, ws: WsKey) {
     // Leaving 모아 보기 is no switch between spaces of one project: no notice about it.
-    let prev = app.ui.selected_ws.filter(|_| !std::mem::take(&mut app.ui.gathering));
+    let left = std::mem::take(&mut app.ui.gathering);
+    let prev = app.ui.selected_ws.filter(|_| !left);
     let changed = prev != Some(ws);
     app.ui.selected_project = Some(project);
     app.ui.selected_ws = Some(ws);
     app.ui.expanded_projects.insert(project);
-    app.shell.layout.note_selected(ws);
     if app.ui.page == Page::Settings {
         app.ui.page = Page::Work;
     }
@@ -314,6 +320,11 @@ pub(super) fn start_session_in_pane(
                 if gathering && app.ui.gathering {
                     super::gather::started(app, ws, info.session.id, pane);
                     return;
+                }
+                if gathering {
+                    // The person went to a project meanwhile: it waits in 모아 보기 too.
+                    app.ui.ensure_tab(WsKey::GATHER, TabKind::Terminal { host: ws.host, session: info.session.id });
+                    app.ui.tabset_mut(&WsKey::GATHER).repair();
                 }
                 if let Some(pane) = pane.filter(|_| !gathering) {
                     select_workspace(app, project, ws);

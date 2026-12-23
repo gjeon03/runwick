@@ -659,9 +659,9 @@ fn open_created(app: &mut App, with_session: bool) {
     };
     let Some(ws) = out.workspace else { return };
     let key = WsKey { host: HostKey::Local, id: ws.id };
-    match out.session.filter(|_| with_session) {
-        Some(s) => actions::open_session(app, ws.project_id, key, s.session.id, false),
-        None => actions::select_workspace(app, ws.project_id, key),
+    actions::select_new_workspace(app, ws.project_id, key);
+    if let Some(s) = out.session.filter(|_| with_session) {
+        actions::open_session(app, ws.project_id, key, s.session.id, false);
     }
     app.toast_info(&format!("{} 공간을 만들었어요 · {}", ws.name, data::tilde(&ws.path)));
 }
