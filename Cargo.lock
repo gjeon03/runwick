@@ -3219,7 +3219,7 @@ dependencies = [
 
 [[package]]
 name = "runwick"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3239,7 +3239,7 @@ dependencies = [
 
 [[package]]
 name = "runwick-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -3270,7 +3270,7 @@ dependencies = [
 
 [[package]]
 name = "runwick-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "libc",
@@ -3283,7 +3283,7 @@ dependencies = [
 
 [[package]]
 name = "runwick-host"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "alacritty_terminal",
  "anyhow",

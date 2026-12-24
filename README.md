@@ -118,7 +118,7 @@ Codex는 새 실행과 재개 모두 `--no-daemon`으로 시작해, 도구 명�
 
 ## 문서
 
-배포 기준은 **v0.2.0**입니다. [v0.2.0 릴리스](https://github.com/gjeon03/runwick/releases/tag/v0.2.0) · [요청 권한 코드](crates/runwick-host/src/router.rs)
+배포 기준은 **v0.2.1**입니다. [v0.2.1 릴리스](https://github.com/gjeon03/runwick/releases/tag/v0.2.1) · [요청 권한 코드](crates/runwick-host/src/router.rs)
 
 기획 문서와 디자인 시안에는 구현 전 제안이 포함되어 있습니다. 확정된 결정과 구현 상태, 남은 검증은 결정 기록에서 확인할 수 있습니다. [결정 기록](docs/decisions.md)
 
