@@ -101,7 +101,7 @@ fn step(host: &Host, rt: &Rt, now: Instant, due: &mut impl FnMut(Instant)) -> Wo
             } else {
                 (None, false)
             };
-            st.input_prompt = prompt;
+            st.set_input_prompt(prompt, now);
             let next = found.map(|(kind, text)| match &st.attention {
                 Some(a) if a.kind == kind && a.text == text => a.clone(),
                 _ => Attention { kind, text, since: runwick_core::now() },
@@ -129,6 +129,10 @@ fn step(host: &Host, rt: &Rt, now: Instant, due: &mut impl FnMut(Instant)) -> Wo
         && let Some(t) = st.last_output
     {
         due(t + BUSY_WINDOW);
+        // Its start screen may go on printing: see `at_first_prompt`.
+        if let Some(t) = st.input_prompt_since.filter(|_| !st.has_input) {
+            due(t + BUSY_WINDOW);
+        }
     }
 
     // Keep the screen file current: once output pauses, or every so often while it streams.

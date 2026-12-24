@@ -8,7 +8,7 @@
 
 use super::draft::{Attempts, Input};
 use super::env::{self, EnvOverlay};
-use super::rt::{Rt, RtState};
+use super::rt::{Rt, RtState, focus_report};
 use super::{codex, pty, record};
 use crate::host::Host;
 use runwick_core::api::sessions::{Phase, RunIdentity, Session, StartErrorKind, Tool};
@@ -143,6 +143,7 @@ pub fn start(host: &Arc<Host>, rt: &Arc<Rt>, launch: Launch<'_>, overlay: &EnvOv
     st.attention = None;
     st.typed_line = false;
     st.scanner = Default::default();
+    st.input_prompt_since = None;
     st.has_input = initial_input(&launch);
     let old = st.chat.take();
     // Windows ask how a session runs also when it never was a chat.
@@ -371,7 +372,8 @@ fn on_message(st: &mut RtState, line: &[u8]) -> Option<uuid::Uuid> {
         st.phase = Phase::Running;
     }
     st.attention = asks;
-    st.input_prompt = st.chatting().is_some_and(|c| c.idle());
+    let idle = st.chatting().is_some_and(|c| c.idle());
+    st.set_input_prompt(idle, Instant::now());
     st.last_output = Some(Instant::now());
     st.last_output_at = Some(runwick_core::now());
     st.unread |= after.ended;
@@ -466,7 +468,8 @@ fn write_window(
             Err(e) => return Err(e),
         };
         let mut st = rt.lock();
-        if st.run.as_ref().is_some_and(|r| r.identity == run) {
+        // That a window looks at it asks the program nothing.
+        if !focus_report(data) && st.run.as_ref().is_some_and(|r| r.identity == run) {
             st.has_input = true;
         }
         remaining = &remaining[n..];
@@ -740,6 +743,23 @@ mod tests {
         drop(rx);
         assert!(!st.send_input(b"disconnected".to_vec()));
         assert!(!st.has_input);
+    }
+
+    #[test]
+    fn a_cli_nobody_asked_anything_is_not_busy_once_its_prompt_stands() {
+        use super::super::rt::BUSY_WINDOW;
+        let rt = Rt::new(uuid::Uuid::new_v4(), Tool::Claude, super::super::term::Size::clamped(80, 24));
+        let mut st = rt.lock();
+        let _rx = input_channel(&mut st);
+        let now = Instant::now();
+        (st.last_output, st.input_prompt_since) = (Some(now), None);
+        assert!(st.busy(now), "still starting");
+        st.input_prompt_since = Some(now);
+        assert!(st.busy(now), "the prompt was drawn just now");
+        st.input_prompt_since = now.checked_sub(BUSY_WINDOW);
+        assert!(!st.busy(now), "only its start screen moves");
+        assert!(st.send_input(b"task\r".to_vec()));
+        assert!(st.busy(now), "asked: output is work");
     }
 
     #[test]

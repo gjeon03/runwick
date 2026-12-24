@@ -51,7 +51,8 @@ pub fn with_next_input(script: &str) -> String {
 /// A fake agent CLI: shows Claude Code's input box and works on every input (a line, or a whole
 /// paste) by printing progress for ~2 s, writes what it got to `got-<n>.txt`, then prints
 /// `ANSWER: …`. An input starting with `approve` first shows a Claude-style permission prompt
-/// (cleared once answered, like the real dialog).
+/// (cleared once answered, like the real dialog). In a folder with a file `snow`, something moves
+/// above the box until the first input, as on the start screen of Claude Code 2.1.358 in December.
 const FAKE_AGENT: &str = r#"#!/bin/sh
 case " $* " in *" stream-json "*) exec "$0-chat" "$@";; esac
 stty -echo 2>/dev/null
@@ -69,8 +70,11 @@ work() {
 }
 # The input box of Claude Code 2.1.319: `❯` between two rules.
 idle() { printf '────────────────────\r\n❯ \r\n────────────────────\r\n'; }
+[ -e snow ] && printf 'Welcome\r\n\r\n'
 idle
+if [ -e snow ]; then ( while :; do printf '\0337\033[1;40H*\0338'; sleep 0.1; done ) & snow=$!; fi
 while next; do
+  if [ -n "$snow" ]; then kill $snow; snow=; fi
   case "$line" in
     approve*) printf 'Do you want to proceed?\r\n> 1. Yes\r\n  2. No\r\n'; IFS= read -r ans; printf '\033[2J\033[H'; work "$line";;
     hang*) i=0; while [ $i -lt 8 ]; do printf 'program output %s\r\n' "$i"; sleep 0.2; i=$((i+1)); done; IFS= read -r x; work "$x";;

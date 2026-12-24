@@ -313,6 +313,11 @@ impl Manager {
             && attention::ready_for_input(rt.tool, &st.screen.model().screen_lines(), st.screen.model().cursor_row())
     }
 
+    /// See [`rt::RtState::at_first_prompt`].
+    pub fn at_first_prompt(&self, id: SessionId) -> bool {
+        self.get(id).is_some_and(|rt| rt.lock().at_first_prompt(Instant::now()))
+    }
+
     /// The person left typed text in the session's input without sending it.
     pub fn typed_line(&self, id: SessionId) -> bool {
         self.get(id).is_some_and(|rt| rt.lock().typed_line)

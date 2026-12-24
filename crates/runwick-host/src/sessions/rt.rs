@@ -69,8 +69,8 @@ pub struct RtState {
     pub unread: bool,
     /// Prompt recognised on the screen (approval, trust/login).
     pub attention: Option<Attention>,
-    /// An agent's input prompt is on the screen (`attention::ready_for_input`).
-    pub input_prompt: bool,
+    /// Since when an agent's input prompt is on the screen (`attention::ready_for_input`).
+    pub input_prompt_since: Option<Instant>,
     /// Processes still alive after the run was stopped (see `stop`).
     pub leftovers: Vec<String>,
     pub(super) leftover_processes: Vec<super::pty::Proc>,
@@ -118,7 +118,7 @@ impl RtState {
             owner: None,
             unread: false,
             attention: None,
-            input_prompt: false,
+            input_prompt_since: None,
             leftovers: Vec::new(),
             leftover_processes: Vec::new(),
             bell_at: None,
@@ -190,7 +190,21 @@ impl RtState {
         if let Some(chat) = self.chatting() {
             return chat.working();
         }
-        self.run.is_some() && self.last_output.is_some_and(|t| now.duration_since(t) < BUSY_WINDOW)
+        self.run.is_some()
+            && self.last_output.is_some_and(|t| now.duration_since(t) < BUSY_WINDOW)
+            && !self.at_first_prompt(now)
+    }
+
+    /// An agent CLI waits at its input prompt and nobody has asked it anything in this run: what it
+    /// still prints is its start screen (Claude Code 2.1.358 lets it snow there for over a minute).
+    pub fn at_first_prompt(&self, now: Instant) -> bool {
+        self.run.is_some()
+            && !self.has_input
+            && self.input_prompt_since.is_some_and(|t| now.duration_since(t) >= BUSY_WINDOW)
+    }
+
+    pub fn set_input_prompt(&mut self, shown: bool, now: Instant) {
+        self.input_prompt_since = shown.then(|| self.input_prompt_since.unwrap_or(now));
     }
 
     /// The runtime state has been used for a run (or a failed start) on this host.
@@ -237,7 +251,7 @@ impl RtState {
                 .filter(|r| !r.chat)
                 .and_then(|r| super::pty::foreground_group(&r.master).map(|g| g != r.pid))
                 .unwrap_or(false),
-            input_prompt: self.run.is_some() && self.input_prompt,
+            input_prompt: self.run.is_some() && self.input_prompt_since.is_some(),
             leftovers: self.leftovers.clone(),
         }
     }

@@ -3,7 +3,8 @@
 //! While any request is open the loop looks at each one about once a second; with none open it
 //! sleeps until a request changes (no idle wake-ups).
 //!
-//! - **Delivery** (queued → delivered): only when the worker's CLI is running and quiet, shows
+//! - **Delivery** (queued → delivered): only when the worker's CLI is running and quiet (or was
+//!   never asked anything and stands at its input prompt, whatever its start screen does), shows
 //!   no prompt for the person, nobody typed into it just now, a person is not talking to it
 //!   directly, its parent is not held, earlier requests to it are finished, and — for work an
 //!   agent assigned — the automatic assignment limit has room ([`in_use`]). The text goes in as
@@ -324,7 +325,7 @@ pub fn blocked(host: &Host, t: &Timing, id: SessionId, tool: Tool, live: Option<
         return l.foreground_job.then_some(Blocked::Job);
     }
     let quiet = l.last_output_at.is_none_or(|o| elapsed(o, runwick_core::now()) >= t.ready_quiet);
-    if l.busy || !quiet {
+    if l.busy || !quiet && !host.sessions.at_first_prompt(id) {
         return Some(Blocked::Works);
     }
     // Typed only where the CLI shows its own input prompt; any other screen (a dialog, a

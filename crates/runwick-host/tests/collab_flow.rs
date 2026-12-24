@@ -851,6 +851,18 @@ async fn instructions_are_typed_only_at_the_input_prompt() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_screen_that_keeps_moving_does_not_hold_back_the_first_instruction() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    std::fs::write(dir.join("snow"), "").unwrap();
+    let parent = t.parent(ws).await;
+    let d = t.call::<CollabDelegate>(delegate(parent, Tool::Claude, "first task")).await.unwrap();
+    let r = t.until(d.request.id, "done", |r| r.status == ReqStatus::Done).await;
+    let got = std::fs::read_to_string(dir.join("got-1.txt")).unwrap();
+    assert!(got.starts_with("first task"), "{got} {:?}", r.reason);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_line_the_person_left_unsent_is_never_submitted() {
     let t = T::new();
     let (ws, dir) = t.repo();
