@@ -47,6 +47,11 @@ fn pane(app: &mut App, ui: &mut egui::Ui, ws: WsKey, mut rect: Rect, tab: Tab, i
     );
     child.set_clip_rect(content.intersect(ui.clip_rect()));
     if let Some((host, session)) = term
+        && app.ui.tabset(&ws).is_some_and(|s| s.focused_tab() != Some(tab.id))
+    {
+        crate::terminal::unfocus(app, host, session);
+    }
+    if let Some((host, session)) = term
         && app.ui.tabset(&ws).is_some_and(|s| s.focused_tab() == Some(tab.id))
         && (app.shell.center.focus_content || child.memory(|m| m.focused().is_none()))
         && app.ui.modal.is_none()

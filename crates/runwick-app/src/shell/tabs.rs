@@ -322,7 +322,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
         let resp = widgets::icon_btn(ui, icons::CHEVRON_DOWN, "새 CLI나 노트 열기", ADD_MENU_W, 26.0, 11.0);
         crate::terminal::verify::target("tab-add-menu", resp.rect);
         egui::Popup::menu(&resp).show(|ui| {
-            ui.set_min_width(200.0);
+            // Its hint and separator would fill the popup's very wide default.
+            ui.set_width(220.0);
             if ws == WsKey::GATHER && widgets::menu_item(ui, icons::LAYERS, "세션 고르기…").clicked() {
                 gather::choose(app, None);
             }

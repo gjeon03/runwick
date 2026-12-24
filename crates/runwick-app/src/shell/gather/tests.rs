@@ -101,6 +101,10 @@ impl Fixture {
         let mut out = self.ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
             crate::shell::center::prepare_panes(app, &ctx);
             follow(app);
+            app.ui.sync_panel();
+            if let Some(panel) = app.ui.right {
+                crate::shell::right::show_docked(app, ui, &panel);
+            }
             crate::shell::center::show(app, ui);
             modal::show_container(app, &ctx);
         });
@@ -456,6 +460,9 @@ fn the_tab_bar_menu_starts_a_cli_and_says_when_there_is_no_note() {
     f.click(crate::icons::CHEVRON_DOWN);
     let texts = f.frame(vec![]);
     assert!(names(&texts).contains(&"아직 노트가 없어요"), "{texts:?}");
+    let (_, arrow) = texts.iter().find(|(t, _)| t == crate::icons::CHEVRON_DOWN).unwrap();
+    let (_, first) = texts.iter().find(|(t, _)| t == "새 CLI  ⌘T").unwrap();
+    assert!(arrow.x - first.x < 260.0, "the menu is as narrow as the others: {} {}", arrow.x, first.x);
     f.click("새 CLI  ⌘T");
     assert!(matches!(f.app.ui.modal, Some(Modal::NewSession { ws }) if ws == f.ws[0]));
 }
@@ -490,4 +497,31 @@ fn a_long_note_title_does_not_widen_the_menu() {
     let (_, new) = texts.iter().find(|(t, _)| t == "새 노트").unwrap();
     let (_, long) = texts.iter().find(|(t, _)| t.starts_with("아주 긴 제목")).unwrap();
     assert!(long.x - new.x < 150.0, "{} {}", long.x, new.x);
+}
+
+#[test]
+fn a_press_that_takes_no_keyboard_leaves_it_with_the_pane_that_had_it() {
+    let mut f = Fixture::gathered();
+    let first = f.app.ui.tabset(&SET).unwrap().tabs[0].id;
+    panes::open_tab(&mut f.app, SET, first, Direction::Right);
+    for s in &mut f.sessions {
+        let live = serde_json::json!({
+            "id": s.session.id, "phase": "running", "busy": false, "attention": null, "last_output_at": null,
+            "cols": 80, "rows": 24, "pid": 1, "input_owner": null, "unread": false,
+        });
+        s.live = Some(serde_json::from_value(live).unwrap());
+    }
+    f.seed();
+    f.app.ui.sync_panel();
+    f.app.ui.show_panel_root(RightPanel::Workers, None);
+    let right = Some((HOST, f.id(0)));
+    f.frame(vec![]);
+    f.frame(vec![]);
+    assert_eq!((f.app.ui.focused_session(), crate::terminal::focused_session(&f.app)), (right, right));
+    // The pane at the left was never used. A press on plain text of the panel takes the keyboard from
+    // the terminal for a moment, as a button does.
+    f.click("작업자 0");
+    f.frame(vec![]);
+    f.frame(vec![]);
+    assert_eq!((f.app.ui.focused_session(), crate::terminal::focused_session(&f.app)), (right, right));
 }

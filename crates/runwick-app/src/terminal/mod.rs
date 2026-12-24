@@ -204,6 +204,14 @@ pub fn focus(app: &mut App, host: HostKey, session: SessionId) {
     }
 }
 
+/// Another pane is in use: a wish for the keyboard that was not met by now is over, or this
+/// terminal would take it the next time nothing has it.
+pub(crate) fn unfocus(app: &mut App, host: HostKey, session: SessionId) {
+    if let Some(v) = app.terms.views.get_mut(&(host, session)) {
+        v.want_focus = false;
+    }
+}
+
 /// The terminal that has keyboard focus (shortcuts like Cmd+F belong to it then).
 pub fn focused_session(app: &App) -> Option<(HostKey, SessionId)> {
     app.terms.views.iter().find(|(_, v)| v.has_focus).map(|(k, _)| *k)

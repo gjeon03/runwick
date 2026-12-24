@@ -92,7 +92,7 @@ impl View {
             viewing_sent: None,
             pending_resize: None,
             sent_size: None,
-            want_focus: true,
+            want_focus: false,
             has_focus: false,
             preedit: String::new(),
             suppress_text: false,
