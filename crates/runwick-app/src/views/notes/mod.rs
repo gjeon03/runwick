@@ -9,7 +9,9 @@ use crate::App;
 use crate::client::HostKey;
 use crate::state::{RightPanel, TabKind, WsKey};
 pub(crate) use list::create_in_pane;
-pub use list::{create, open, project_list, rename, show_sidebar, timeline_list};
+#[cfg(test)]
+pub(crate) use list::seed_list;
+pub use list::{create, menu, open, project_list, rename, show_sidebar, timeline_list};
 use model::{Draft, Flush};
 use runwick_core::api::notes::*;
 use runwick_core::api::projects::ById;

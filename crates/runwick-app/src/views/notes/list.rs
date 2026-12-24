@@ -43,6 +43,14 @@ pub fn project_list(app: &mut App, project: ProjectId) -> Query<Vec<Note>> {
     Query { data: app.feat.notes.lists.get(&project).map(|c| c.data.clone()), error: None, loading: false }
 }
 
+/// Gives tests a loaded note list without a host.
+#[cfg(test)]
+pub(crate) fn seed_list(app: &mut App, project: ProjectId, notes: Vec<Note>) {
+    let versions = notes.iter().map(|n| (n.id, n.updated_at)).collect();
+    notes.iter().for_each(|n| observe(app, n.clone()));
+    app.feat.notes.lists.insert(project, CachedList { versions, data: std::sync::Arc::new(notes) });
+}
+
 fn workspace_for(app: &mut App, project: ProjectId) -> Option<crate::state::WsKey> {
     let list = crate::shell::data::workspaces(app).data?;
     if let Some(ws) = app.ui.selected_ws
@@ -172,6 +180,40 @@ pub(super) fn recover(app: &mut App, draft: Draft, extra: Option<Uuid>) {
 struct Drag {
     project: ProjectId,
     id: Uuid,
+}
+
+/// Notes part of the tab bar's add menu: a new note, then the project's notes in sidebar order.
+pub fn menu(app: &mut App, ui: &mut egui::Ui) {
+    use crate::icons;
+    use crate::shell::widgets;
+    use crate::theme::{c, font};
+    let Some(project) = app.ui.selected_project else { return };
+    if widgets::menu_item(ui, icons::FILE_PLUS, "새 노트").clicked() {
+        create(app);
+    }
+    widgets::menu_sep(ui);
+    ui.label(egui::RichText::new("노트 열기").font(font(12.0)).color(c::TEXT_3));
+    let q = project_list(app, project);
+    let Some(notes) = q.data else {
+        let text = q.error.map_or_else(|| "노트를 불러오고 있어요…".to_string(), |e| e.message);
+        widgets::empty_note(ui, &text);
+        return;
+    };
+    if notes.is_empty() {
+        widgets::empty_note(ui, "아직 노트가 없어요");
+        return;
+    }
+    let mut chosen = None;
+    egui::ScrollArea::vertical().id_salt("tab-menu-notes").max_height(280.0).show(ui, |ui| {
+        for note in super::model::ordered(&notes) {
+            if widgets::menu_item_clipped(ui, icons::FILE_TEXT, &note.title).clicked() {
+                chosen = Some(note.id);
+            }
+        }
+    });
+    if let Some(id) = chosen {
+        open(app, id);
+    }
 }
 
 pub fn show_sidebar(app: &mut App, ui: &mut egui::Ui) {

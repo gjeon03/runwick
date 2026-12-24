@@ -412,3 +412,82 @@ fn a_file_open_here_and_in_its_project_is_one_unsaved_file() {
     f.app.ui.open_tab(SET, doc);
     assert_eq!(f.app.ui.open_files(), [(f.ws[1], "README.md".to_string())].into());
 }
+
+fn note(project: ProjectId, title: &str, position: i64) -> runwick_core::api::notes::Note {
+    let now = runwick_core::now();
+    runwick_core::api::notes::Note {
+        id: Uuid::new_v4(),
+        project_id: Some(project),
+        title: title.into(),
+        body: String::new(),
+        position,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+#[test]
+fn the_tab_bar_menu_opens_a_note_of_the_project_as_a_tab() {
+    let mut f = Fixture::new();
+    let (late, early) = (note(f.projects[0], "회의", 2), note(f.projects[0], "할 일", 1));
+    let id = late.id;
+    crate::views::notes::seed_list(&mut f.app, f.projects[0], vec![late, early]);
+    crate::views::notes::seed_list(&mut f.app, f.projects[1], vec![note(f.projects[1], "초고", 1)]);
+    let kind = terminal(HOST, f.id(0));
+    f.app.ui.open_tab(f.ws[0], kind.clone());
+    f.click(crate::icons::CHEVRON_DOWN);
+    let texts = f.frame(vec![]);
+    let texts = names(&texts);
+    let at = |label: &str| texts.iter().position(|t| *t == label).unwrap_or_else(|| panic!("no {label} in {texts:?}"));
+    assert!(at("새 CLI  ⌘T") < at("새 노트") && at("새 노트") < at("할 일") && at("할 일") < at("회의"));
+    assert!(!texts.contains(&"초고"), "notes of another project stay out");
+    f.click("회의");
+    assert_eq!(f.tabs(f.ws[0]), [kind, TabKind::Note { id }]);
+    let texts = f.frame(vec![]);
+    assert!(!names(&texts).contains(&"새 CLI  ⌘T"), "the menu closed");
+}
+
+#[test]
+fn the_tab_bar_menu_starts_a_cli_and_says_when_there_is_no_note() {
+    let mut f = Fixture::new();
+    crate::views::notes::seed_list(&mut f.app, f.projects[0], vec![]);
+    let kind = terminal(HOST, f.id(0));
+    f.app.ui.open_tab(f.ws[0], kind);
+    f.click(crate::icons::CHEVRON_DOWN);
+    let texts = f.frame(vec![]);
+    assert!(names(&texts).contains(&"아직 노트가 없어요"), "{texts:?}");
+    f.click("새 CLI  ⌘T");
+    assert!(matches!(f.app.ui.modal, Some(Modal::NewSession { ws }) if ws == f.ws[0]));
+}
+
+#[test]
+fn the_tab_bar_menu_here_offers_sessions_and_notes_of_the_focused_project() {
+    let mut f = Fixture::gathered();
+    let n = note(f.projects[1], "초고", 1);
+    let id = n.id;
+    crate::views::notes::seed_list(&mut f.app, f.projects[0], vec![note(f.projects[0], "회의", 1)]);
+    crate::views::notes::seed_list(&mut f.app, f.projects[1], vec![n]);
+    f.click(crate::icons::CHEVRON_DOWN);
+    let texts = f.frame(vec![]);
+    let texts = names(&texts);
+    assert!(texts.contains(&"세션 고르기…") && texts.contains(&"새 CLI  ⌘T") && !texts.contains(&"회의"), "{texts:?}");
+    f.click("초고");
+    assert!(f.tabs(SET).contains(&TabKind::Note { id }), "it opened here");
+    assert!(f.tabs(f.ws[1]).is_empty(), "and not in its project");
+}
+
+#[test]
+fn a_long_note_title_does_not_widen_the_menu() {
+    let mut f = Fixture::new();
+    let title = "아주 긴 제목 ".repeat(20);
+    crate::views::notes::seed_list(&mut f.app, f.projects[0], vec![note(f.projects[0], &title, 1)]);
+    let kind = terminal(HOST, f.id(0));
+    f.app.ui.open_tab(f.ws[0], kind);
+    f.click(crate::icons::CHEVRON_DOWN);
+    f.frame(vec![]);
+    let texts = f.frame(vec![]);
+    // Texts are returned with their centers: an uncut title would be centered far from the row start.
+    let (_, new) = texts.iter().find(|(t, _)| t == "새 노트").unwrap();
+    let (_, long) = texts.iter().find(|(t, _)| t.starts_with("아주 긴 제목")).unwrap();
+    assert!(long.x - new.x < 150.0, "{} {}", long.x, new.x);
+}

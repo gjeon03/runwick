@@ -171,6 +171,25 @@ fn menu_item_colored(ui: &mut Ui, glyph: &str, text: &str, color: Color32) -> Re
     resp
 }
 
+/// Menu entry for a title of any length: cut to the menu's width, whole in the tooltip.
+pub fn menu_item_clipped(ui: &mut Ui, glyph: &str, text: &str) -> Response {
+    let w = ui.available_width().clamp(180.0, 260.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
+    let t = text.to_string();
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::MenuItem, true, &t));
+    if resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(rect, CornerRadius::same(size::RADIUS_SM), c::CONTROL);
+    }
+    let icon = Pos2::new(rect.left() + 14.0, rect.center().y);
+    ui.painter().text(icon, Align2::CENTER_CENTER, glyph, icon_font(13.0), c::TEXT);
+    let area = Rect::from_min_max(Pos2::new(rect.left() + 28.0, rect.top()), rect.max - Vec2::new(8.0, 0.0));
+    let cut = paint_clipped(ui, area, text, font(ty::BODY), c::TEXT, true);
+    if resp.clicked() {
+        ui.close();
+    }
+    if cut { resp.on_hover_text(text) } else { resp }
+}
+
 /// Where a dragged row will land: a line above or below `r` while reordering a list.
 pub fn drop_line(ui: &Ui, r: Rect, below: bool) {
     ui.painter().hline(r.shrink(2.0).x_range(), if below { r.bottom() } else { r.top() }, Stroke::new(2.0, c::EMBER));

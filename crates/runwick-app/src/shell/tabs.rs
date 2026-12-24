@@ -1,6 +1,6 @@
 //! Tab bar of the selected workspace (38): tool mark, title, state dot, close. Closing a
-//! terminal tab only hides it; the run continues. `+` opens the CLI chooser, the split button
-//! opens the directional split menu.
+//! terminal tab only hides it; the run continues. `+` opens the CLI chooser, the arrow next
+//! to it offers notes too, the split button opens the directional split menu.
 
 use super::{actions, data, gather, panes, widgets};
 use crate::App;
@@ -25,6 +25,8 @@ pub struct TabLook {
     pub workers: usize,
 }
 
+/// Width of the arrow next to `+`.
+const ADD_MENU_W: f32 = 18.0;
 const CLOSE_TIP: &str = "탭 닫기 (⌘W)";
 const CLOSE_KEEPS_RUN: &str = "탭 닫기 (⌘W) — 실행은 계속돼요";
 const CLOSE_STOPS_SHELL: &str = "탭 닫기 (⌘W) — 셸도 종료해요. 명령이 실행 중이면 먼저 물어봐요";
@@ -164,7 +166,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
     let visible_tabs = set.panes();
     let split_label = "나누기";
     let split_w = widgets::text_width(ui, split_label, font(ty::SMALL)) + 37.0;
-    let tools_w = 6.0 + 26.0 + 4.0 + split_w + 6.0;
+    let tools_w = 6.0 + 26.0 + ADD_MENU_W + 4.0 + split_w + 6.0;
     let tabs_rect = Rect::from_min_max(bar.min, Pos2::new(bar.right() - tools_w, bar.bottom() - 1.0));
     let tools_rect =
         Rect::from_min_max(Pos2::new(tabs_rect.right(), bar.top()), Pos2::new(bar.right(), bar.bottom() - 1.0));
@@ -305,7 +307,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
     // Keep the shared strip compact while exposing layout actions in one menu.
     let plus =
         Rect::from_center_size(Pos2::new(tools_rect.left() + 6.0 + 13.0, tools_rect.center().y), Vec2::splat(26.0));
-    let split_r = Rect::from_min_size(Pos2::new(plus.right() + 4.0, plus.top()), Vec2::new(split_w, 26.0));
+    let add_menu = Rect::from_min_size(plus.right_top(), Vec2::new(ADD_MENU_W, 26.0));
+    let split_r = Rect::from_min_size(Pos2::new(add_menu.right() + 4.0, plus.top()), Vec2::new(split_w, 26.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(plus), |ui| {
         if ws == WsKey::GATHER {
             if widgets::icon_btn(ui, icons::PLUS, "모아 볼 세션 고르기", 26.0, 26.0, 14.0).clicked() {
@@ -314,6 +317,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
         } else if widgets::icon_btn(ui, icons::PLUS, "새 CLI 세션 (⌘T)", 26.0, 26.0, 14.0).clicked() {
             actions::new_session(app);
         }
+    });
+    ui.scope_builder(egui::UiBuilder::new().max_rect(add_menu), |ui| {
+        let resp = widgets::icon_btn(ui, icons::CHEVRON_DOWN, "새 CLI나 노트 열기", ADD_MENU_W, 26.0, 11.0);
+        crate::terminal::verify::target("tab-add-menu", resp.rect);
+        egui::Popup::menu(&resp).show(|ui| {
+            ui.set_min_width(200.0);
+            if ws == WsKey::GATHER && widgets::menu_item(ui, icons::LAYERS, "세션 고르기…").clicked() {
+                gather::choose(app, None);
+            }
+            if widgets::menu_item(ui, icons::SQUARE_TERMINAL, "새 CLI  ⌘T").clicked() {
+                actions::new_session(app);
+            }
+            crate::views::notes::menu(app, ui);
+        });
     });
     ui.scope_builder(egui::UiBuilder::new().max_rect(split_r), |ui| {
         let resp = widgets::pill_button(
