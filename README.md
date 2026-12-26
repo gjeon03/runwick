@@ -136,7 +136,7 @@ Codex는 새 실행과 재개 모두 `--no-daemon`으로 시작해, 도구 명�
 
 ## 알려진 한계
 
-- **배포 번들** — v0.2.0 ZIP의 SHA-256을 배포 체크섬과 대조했습니다. 압축 안의 실행 파일은 arm64이며 `codesign --verify --strict --deep`을 통과했습니다. 서명 플래그는 `adhoc,runtime`, 번들의 최소 OS는 11.0입니다. Developer ID 서명과 공증은 미적용 상태입니다. [배포 파일](https://github.com/gjeon03/runwick/releases/tag/v0.2.0) · [릴리스 워크플로](.github/workflows/release.yml) · [번들 스크립트](scripts/bundle-macos.sh)
+- **배포 번들** — v0.2.1 ZIP의 SHA-256을 배포 체크섬과 대조했습니다. 압축 안의 실행 파일은 arm64이며 `codesign --verify --strict --deep`을 통과했습니다. 서명 플래그는 `adhoc,runtime`, 번들의 최소 OS는 11.0입니다. Developer ID 서명과 공증은 미적용 상태입니다. [배포 파일](https://github.com/gjeon03/runwick/releases/tag/v0.2.1) · [릴리스 워크플로](.github/workflows/release.yml) · [번들 스크립트](scripts/bundle-macos.sh)
 - **로컬 검증** — macOS 27.0.1(arm64) 한 대에서 임시 데이터 폴더와 합성 기록으로 대화 검색, 핀 표시, 원래 공간의 대화 원문을 확인했습니다. 대표 화면은 이 개발 빌드에서 캡처했습니다.
 - **실제 CLI 검증** — Claude Code 2.1.319와 codex-cli 0.167.0으로 양방향 위임, Codex 간 위임, 호스트 재시작 후 대화 재개를 확인했습니다. 개발판의 Claude Code 2.1.346 비서는 세션 시작·이동·종료 확인을 통과했습니다. codex-cli 0.177.1 비서는 신뢰 표시가 없는 폴더에서 권한 상승이 거절돼 `ctl`에 연결하지 못했습니다. [협업 시험 기록](docs/decisions.md) · [비서 시험 기록](docs/assistant.md)
 - **원격 연결 검증** — 한 Mac에서 시뮬레이션 기기로 원격 경로를 시험했습니다. 두 Mac 사이 실제 SSH 연결과 연결 복구는 실기기 검증이 남아 있습니다.
