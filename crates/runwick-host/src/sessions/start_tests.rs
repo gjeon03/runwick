@@ -25,7 +25,7 @@ fn crash_fixture() {
     let ready = dir.join("ready");
     let started = record::record_start(&store, id, &runwick_core::now(), 4, Some("next"), Uuid::nil(), || {
         if phase == "uncommitted" {
-            std::fs::write(&ready, "transaction in progress").unwrap();
+            say(&ready, "transaction in progress");
             loop {
                 std::thread::park();
             }
@@ -38,16 +38,23 @@ fn crash_fixture() {
     })
     .unwrap();
     match (phase.as_str(), started) {
-        ("failed", Err(_)) => std::fs::write(ready, "exec failed").unwrap(),
+        ("failed", Err(_)) => say(&ready, "exec failed"),
         ("confirmed", Ok(child)) => {
             // The parent reaps its host and cleans up the real test process after checking it.
-            std::fs::write(ready, child.id().to_string()).unwrap();
+            say(&ready, &child.id().to_string());
         }
         _ => panic!("unexpected start outcome"),
     }
     loop {
         std::thread::park();
     }
+}
+
+/// The parent kills this process as soon as the file is there, so it appears complete.
+fn say(file: &Path, text: &str) {
+    let partial = file.with_extension("partial");
+    std::fs::write(&partial, text).unwrap();
+    std::fs::rename(partial, file).unwrap();
 }
 
 #[test]

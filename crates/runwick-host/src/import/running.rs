@@ -221,6 +221,15 @@ mod tests {
         }
     }
 
+    /// Wait for the file a script writes once it runs; on a busy computer that takes seconds.
+    fn started(file: &Path) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::fs::read(file).map_or(true, |text| text.is_empty()) {
+            assert!(std::time::Instant::now() < deadline, "{} did not start", file.display());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     struct Home {
         dir: tempfile::TempDir,
         roots: Roots,
@@ -252,12 +261,7 @@ mod tests {
             cmd.args(args).current_dir(&self.cwd).stdin(std::process::Stdio::piped());
             let cli = Cli(cmd.spawn().unwrap());
             let up = bin.join(format!("{name}.up"));
-            for _ in 0..200 {
-                if up.exists() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
+            started(&up);
             cli
         }
 
@@ -345,7 +349,7 @@ mod tests {
         let h = Home::new();
         let file = h.roots.codex.join(format!("rollout-2026-12-28T10-00-00-{A}.jsonl"));
         let script = h.roots.codex.join("codex");
-        std::fs::write(&script, "trap '' HUP\nexec 9>>\"$1\"\n/bin/sleep 60\n").unwrap();
+        std::fs::write(&script, "trap '' HUP\nexec 9>>\"$1\"\necho up > \"$0.up\"\n/bin/sleep 60\n").unwrap();
         let (mut master, mut slave) = (0, 0);
         // SAFETY: both descriptors are written by the call and owned here afterwards.
         assert_eq!(
@@ -358,7 +362,7 @@ mod tests {
         let mut server = std::process::Command::new("/bin/bash");
         server.arg(&script).arg(&file).stdin(std::process::Stdio::null()).stdout(slave.try_clone().unwrap());
         let mut server = server.spawn().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        started(&script.with_file_name("codex.up"));
         // SAFETY: the name is copied at once; `revoke` is what closing a terminal does to its users.
         assert_eq!(unsafe { revoke(libc::ptsname(master.as_raw_fd())) }, 0);
         let state = h.state(Tool::Codex);
@@ -403,12 +407,12 @@ mod tests {
                 .arg(std::env::current_exe().unwrap())
                 .spawn()
                 .unwrap();
-            let pid = (0..100).find_map(|_| {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                std::fs::read_to_string(&said).ok()?.trim().parse::<u32>().ok()
-            });
-            let pid = pid.expect("the command runs");
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            started(&said);
+            let pid = std::fs::read_to_string(&said).unwrap().trim().parse::<u32>().unwrap();
+            // The shell writes its pid at once; the command is there when it carries its name.
+            while process::cmdline(pid).is_none_or(|(args, _)| !args.iter().any(|a| a == "--ignored")) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
             let found = conversation_above(&h.roots, pid);
             let _ = std::process::Command::new("/bin/kill").arg(pid.to_string()).status();
             let _ = server.kill();
