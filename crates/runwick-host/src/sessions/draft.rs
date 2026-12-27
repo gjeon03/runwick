@@ -117,6 +117,8 @@ impl DraftWrite {
                     break incomplete(written, "터미널의 붙여넣기 모드가 바뀌었어요. 현재 화면을 확인해 주세요.");
                 }
                 st.owner = Some(self.client);
+                // Before the write: the answer can be here before the write returns.
+                st.has_input = true;
             }
             match writer.write(&bytes[written..]) {
                 Ok(0) => break incomplete(written, "터미널이 입력을 받지 않았어요."),
@@ -124,7 +126,6 @@ impl DraftWrite {
                     written += n;
                     let mut st = rt.lock();
                     if st.run.as_ref().is_some_and(|r| r.identity == self.run) {
-                        st.has_input = true;
                         // A newer key already queued by a window has newer input-line state.
                         if st.last_input.is_none_or(|last| last <= self.queued) {
                             st.last_input = Some(self.queued);

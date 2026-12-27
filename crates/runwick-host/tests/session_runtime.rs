@@ -633,9 +633,10 @@ fn overlapping_restarts_keep_one_shell_and_reject_stale_stop_and_archive() {
     wait_prompt(&mut c, id);
     // Let the old shell tell us exactly when a restart owns its stop. Release it after the
     // competing requests have received their answers (normal stop has its own time bound).
+    // It keeps busy: some shells (dash) run no trap while they wait for input.
     c.input(
         id,
-        "trap 'echo STOPPING_$((17)); while test ! -e proceed; do sleep 0.05; done; exit' HUP; echo READY_$((17))\r",
+        "trap 'echo STOPPING_$((17)); while test ! -e proceed; do sleep 0.05; done; exit' HUP; echo READY_$((17)); while :; do sleep 0.05; done\r",
     );
     c.wait_output(id, "READY_17", 1);
     let restart = Restart { id, resume: false, cols: 80, rows: 24 };

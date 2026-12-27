@@ -451,7 +451,7 @@ fn write_window(
     let mut remaining = data;
     while !remaining.is_empty() {
         {
-            let st = rt.lock();
+            let mut st = rt.lock();
             if st.owner != Some(client)
                 || st.run.as_ref().is_none_or(|r| r.identity != run)
                 || !st
@@ -460,6 +460,9 @@ fn write_window(
             {
                 return Ok(());
             }
+            // Before the write: the answer can be here before the write returns. That a window
+            // looks at it asks the program nothing.
+            st.has_input |= !focus_report(data);
         }
         let n = match writer.write(remaining) {
             Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
@@ -467,11 +470,6 @@ fn write_window(
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         };
-        let mut st = rt.lock();
-        // That a window looks at it asks the program nothing.
-        if !focus_report(data) && st.run.as_ref().is_some_and(|r| r.identity == run) {
-            st.has_input = true;
-        }
         remaining = &remaining[n..];
     }
     Ok(())
@@ -725,6 +723,37 @@ mod tests {
             assert!(!st.unread);
             assert!(st.bell_at.is_none());
         }
+    }
+
+    /// A program that answers before the write returns.
+    struct Quick<'a>(&'a Rt);
+
+    impl Write for Quick<'_> {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            on_output(self.0, &mut self.0.lock(), b"done\r\n");
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_faster_than_the_write_is_unread() {
+        use super::super::{attach, on_run_input};
+        use runwick_core::api::sessions::Attach;
+        let (mut ctx, _, id, rt) = super::super::archive_tests::fixture();
+        let (tx, _frames) = tokio::sync::mpsc::unbounded_channel();
+        ctx.client = Arc::new(crate::host::Client::new(1, tx));
+        ctx.client.interactive.store(true, std::sync::atomic::Ordering::Relaxed);
+        let rx = input_channel(&mut rt.lock());
+        let params = Attach { id, cols: 80, rows: 24, interactive: true };
+        let run = attach(ctx.clone(), params, true).await.unwrap().run.unwrap();
+        on_run_input(&ctx.host, &ctx.client, id, run, b"task\r".to_vec());
+        let Input::Window { client, run, data } = rx.try_recv().unwrap() else { panic!() };
+        write_window(&rt, &mut Quick(&rt), client, run, &data).unwrap();
+        assert!(rt.lock().unread);
     }
 
     #[test]

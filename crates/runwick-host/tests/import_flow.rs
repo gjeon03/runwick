@@ -8,6 +8,7 @@ use runwick_core::api::import::*;
 use runwick_core::api::projects::{ById, ProjectsList};
 use runwick_core::api::sessions::*;
 use runwick_core::rpc::codes;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -29,8 +30,8 @@ impl Terminal {
 
     /// A Claude Code that does not say which conversation it has (another version, for example).
     fn silent(cwd: &Path) -> Terminal {
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args(["-c", "exec -a claude /bin/sleep 120"]).current_dir(cwd).stdin(Stdio::null());
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg0("claude").arg("120").current_dir(cwd).stdin(Stdio::null());
         let t = Terminal(cmd.spawn().unwrap());
         std::thread::sleep(Duration::from_millis(300));
         t

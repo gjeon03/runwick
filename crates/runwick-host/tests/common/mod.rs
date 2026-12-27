@@ -147,7 +147,7 @@ while IFS= read -r line; do
       # Like the real one, it looks for a login only when it starts.
       if [ -n "$login" ]; then say '{"id":"account","result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}'
       else say '{"id":"account","result":{"account":null,"requiresOpenaiAuth":true}}'; fi;;
-    *'"method":"thread/start"'*) thread=$(uuidgen | tr A-Z a-z); say '{"id":"thread","result":{"thread":{"id":"'"$thread"'"}}}';;
+    *'"method":"thread/start"'*) thread=$( (cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen) | tr A-Z a-z); say '{"id":"thread","result":{"thread":{"id":"'"$thread"'"}}}';;
     *'"method":"thread/resume"'*) thread=$(field threadId); echo "resumed $thread" >> started.txt
       # A conversation is saved with its first message, not before.
       if [ -e "rollout-$thread" ]; then say '{"id":"thread","result":{"thread":{"id":"'"$thread"'"}}}'
