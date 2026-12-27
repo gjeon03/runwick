@@ -5,6 +5,7 @@ pub mod actions;
 mod center;
 pub mod data;
 pub mod gather;
+pub mod import;
 pub(crate) mod keys;
 pub mod layout;
 pub mod modal;
@@ -40,6 +41,7 @@ pub struct State {
     pub sidebar: sidebar::State,
     pub center: center::State,
     pub gather: gather::State,
+    pub import: import::State,
     pub right: right::State,
     drop_hover: bool,
     /// This computer's host answered at least once (a later loss is "연결 끊김").
@@ -63,6 +65,7 @@ impl Default for State {
             sidebar: sidebar::State::default(),
             center: center::State::default(),
             gather: gather::State::default(),
+            import: import::State::default(),
             right: right::State::default(),
             drop_hover: false,
             ever_connected: false,
@@ -137,6 +140,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         Page::Work => work(app, ui),
     }
     crate::views::collab::show_overlays(app, &ctx);
+    import::show_cards(app, &ctx);
     modal::show_container(app, &ctx);
     crate::views::refresh::show_overlay(app, &ctx);
     palette::show(app, &ctx);

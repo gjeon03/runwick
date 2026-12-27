@@ -171,6 +171,7 @@ done
 pub struct Env {
     pub bin: PathBuf,
     pub claude: PathBuf,
+    pub codex: PathBuf,
 }
 
 pub fn env() -> &'static Env {
@@ -185,6 +186,8 @@ pub fn env() -> &'static Env {
         std::fs::create_dir_all(&home).unwrap();
         let claude = dir.join("claude");
         std::fs::create_dir_all(&claude).unwrap();
+        let codex = dir.join("codex");
+        std::fs::create_dir_all(&codex).unwrap();
         let bin = dir.join("fakebin");
         std::fs::create_dir_all(&bin).unwrap();
         for (name, body) in
@@ -197,7 +200,11 @@ pub fn env() -> &'static Env {
         }
         // The login shell of the person, whose Claude Code keeps its files in a folder of the test.
         let shell = dir.join("sh");
-        let body = format!("#!/bin/sh\nexport CLAUDE_CONFIG_DIR='{}'\nexec /bin/sh \"$@\"\n", claude.display());
+        let body = format!(
+            "#!/bin/sh\nexport CLAUDE_CONFIG_DIR='{}'\nexport CODEX_HOME='{}'\nexec /bin/sh \"$@\"\n",
+            claude.display(),
+            codex.display()
+        );
         std::fs::write(&shell, body).unwrap();
         std::fs::set_permissions(&shell, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         // Set before any host thread starts; every test goes through here first.
@@ -206,7 +213,7 @@ pub fn env() -> &'static Env {
             std::env::set_var("RUNWICK_SOCKET", dir.join("h.sock"));
             std::env::set_var("SHELL", &shell);
         }
-        Env { bin, claude }
+        Env { bin, claude, codex }
     })
 }
 

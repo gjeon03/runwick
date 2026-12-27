@@ -254,6 +254,11 @@ pub fn proc(pid: u32) -> Option<Proc> {
     info(pid).filter(|i| !i.zombie).map(|i| Proc { pid, start: i.start })
 }
 
+/// When the process started, in milliseconds since 1970; only macOS says.
+pub fn started_at_ms(p: &Proc) -> Option<u64> {
+    cfg!(target_os = "macos").then_some(p.start / 1000)
+}
+
 /// Living descendants of `roots` (children, their children, …) by parent pid, roots excluded.
 /// Unlike the session, this follows processes that started their own session. Only the
 /// processes' own family: anything else of the same user (a shared daemon that was already
@@ -326,7 +331,7 @@ pub fn carrying_env(var: &str, value: &str, skip: &[u32]) -> Vec<Member> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn all_pids() -> Vec<u32> {
+pub(crate) fn all_pids() -> Vec<u32> {
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     if count <= 0 {
         return Vec::new();
@@ -366,7 +371,7 @@ fn process_name(pid: u32) -> String {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn all_pids() -> Vec<u32> {
+pub(crate) fn all_pids() -> Vec<u32> {
     std::fs::read_dir("/proc")
         .map(|d| d.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect())
         .unwrap_or_default()

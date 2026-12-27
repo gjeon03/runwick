@@ -4,7 +4,7 @@ use crate::store::{Store, db_err, opt_ts, ts_from_sql, ts_to_sql};
 use runwick_core::Ts;
 use runwick_core::api::chat::Mode;
 use runwick_core::api::sessions::{Session, SessionId, SessionQuery, Tool};
-use runwick_core::rpc::RpcError;
+use runwick_core::rpc::{RpcError, codes};
 use rusqlite::{OptionalExtension, Row, params};
 use uuid::Uuid;
 
@@ -66,8 +66,18 @@ pub(super) fn from_row(r: &Row) -> rusqlite::Result<Stored> {
 /// Record a new session in one transaction with what the host says about it: that it is the
 /// assistant (`assistant::mark`), or that an assistant started it (`assistant::own`).
 pub fn insert(store: &Store, s: &Session, origin: &super::Origin) -> Result<(), RpcError> {
-    store
+    let taken = store
         .tx(|c| {
+            // Two sessions with one conversation would both write its transcript.
+            if origin.import.is_some()
+                && c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE provider_conv_id = ?1 AND origin_device IS NULL)",
+                    [&s.provider_conv_id],
+                    |r| r.get(0),
+                )?
+            {
+                return Ok(true);
+            }
             c.execute(
                 "INSERT INTO sessions (id, project_id, workspace_id, title, title_user_set, tool, provider_conv_id,
                     parent_id, role, cwd, created_at, last_active_at, hidden, archived, env_version, was_running,
@@ -96,9 +106,16 @@ pub fn insert(store: &Store, s: &Session, origin: &super::Origin) -> Result<(), 
                 let mode = if origin.chat { Mode::Chat } else { Mode::Terminal };
                 crate::chat::save(c, s.id, mode)?;
             }
-            origin.owner.map_or(Ok(()), |owner| crate::assistant::own(c, s.id, owner))
+            origin.owner.map_or(Ok(()), |owner| crate::assistant::own(c, s.id, owner))?;
+            Ok(false)
         })
-        .map_err(db_err)
+        .map_err(db_err)?;
+    if taken { Err(RpcError::new(codes::BUSY, "이미 Runwick에 있는 대화예요")) } else { Ok(()) }
+}
+
+/// Take back a session whose first run never started; nothing refers to it yet.
+pub fn delete(store: &Store, id: SessionId) -> Result<(), RpcError> {
+    store.with(|c| c.execute("DELETE FROM sessions WHERE id = ?1", [id])).map(|_| ()).map_err(db_err)
 }
 
 pub fn get(store: &Store, id: SessionId) -> Result<Stored, RpcError> {

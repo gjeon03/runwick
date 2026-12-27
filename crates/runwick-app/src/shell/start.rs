@@ -87,6 +87,9 @@ pub fn show_start(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                     app.ui.sidebar_mode = SidebarMode::Files;
                     app.ui.sidebar_collapsed = false;
                 }
+                if ws.host == HostKey::Local && link(ui, "터미널 대화 가져오기").clicked() {
+                    super::import::open(app);
+                }
                 let readme = std::path::Path::new(&w.path).join("README.md");
                 if ws.host == HostKey::Local && readme.is_file() && link(ui, "README.md 열기").clicked() {
                     app.ui.open_tab(ws, TabKind::Doc { ws, path: "README.md".into() });

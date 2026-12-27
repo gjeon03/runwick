@@ -46,6 +46,7 @@ enum Action {
     Note(uuid::Uuid),
     OpenFolder,
     NewProject,
+    Import,
     Settings,
     History,
     Timeline,
@@ -124,6 +125,7 @@ fn commands(app: &App) -> Vec<Entry> {
         cmd("새 세션", "선택한 작업 공간에서 CLI 시작", icons::PLUS, "⌘T", Action::NewSession),
         cmd("폴더 열기", "폴더를 프로젝트로 열기", icons::FOLDER_PLUS, "⌘O", Action::OpenFolder),
         cmd("새 프로젝트", "새 폴더를 만들어 프로젝트로 추가", icons::FOLDER_GIT_2, "", Action::NewProject),
+        cmd("터미널 대화 가져오기", "터미널에서 하던 대화를 여기서 이어하기", icons::DOWNLOAD, "", Action::Import),
         cmd("대화 검색", "기록과 핀", icons::HISTORY, "⌘⇧F", Action::History),
         cmd("전체 활동", "확인할 일과 실행 중인 작업", icons::ACTIVITY, "", Action::Activity),
         cmd("타임라인", "선택한 프로젝트의 타임라인", icons::CHART_GANTT, "", Action::Timeline),
@@ -441,6 +443,7 @@ fn perform(app: &mut App, a: Action) {
         Action::NewSession => actions::new_session(app),
         Action::OpenFolder => actions::open_folder_dialog(app),
         Action::NewProject => super::new_project::open(app),
+        Action::Import => super::import::open(app),
         Action::Settings => actions::open_settings(app, None),
         Action::History => {
             app.ui.page = crate::state::Page::Work;

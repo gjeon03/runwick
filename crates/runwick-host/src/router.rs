@@ -100,6 +100,9 @@ const WITHOUT_WINDOW: &[&str] = &[
     // Only a window of another Runwick build may use it (checked in `gui_token`).
     "host.restart_for_update",
     "sessions.get",
+    // A CLI in an ordinary terminal asks the person to take over its conversation (`import::ask`).
+    // It names nothing and only makes a request appear; every other import method is a window's.
+    "import.ask",
 ];
 
 pub fn allowed_without_window(method: &str) -> bool {
@@ -130,6 +133,7 @@ pub fn build() -> Router {
     crate::devices::register(&mut r);
     crate::assistant::register(&mut r);
     crate::chat::register(&mut r);
+    crate::import::register(&mut r);
     r
 }
 
@@ -171,6 +175,13 @@ mod window_tests {
             assert!(allowed_without_window(m) && r.has(m), "{m}");
         }
         for m in [
+            runwick_core::api::import::ImportFind::NAME,
+            runwick_core::api::import::ImportOpen::NAME,
+            runwick_core::api::import::ImportPending::NAME,
+            runwick_core::api::import::ImportAccept::NAME,
+            runwick_core::api::import::ImportDismiss::NAME,
+            runwick_core::api::import::ImportSkill::NAME,
+            runwick_core::api::import::ImportSetSkill::NAME,
             AssistantGet::NAME,
             AssistantStart::NAME,
             AssistantFocus::NAME,

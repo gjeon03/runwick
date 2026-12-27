@@ -18,7 +18,7 @@ pub mod env;
 mod handoff;
 mod live;
 mod page;
-mod pty;
+pub(crate) mod pty;
 pub(crate) mod record;
 mod rt;
 mod run;
@@ -30,6 +30,7 @@ mod stop;
 mod survivors;
 pub mod term;
 
+pub(crate) use codex::open_for_writing;
 pub use live::visible;
 
 use crate::host::{Client, ClientId, Ctx, Host};
@@ -484,6 +485,11 @@ impl Manager {
             .clone()
     }
 
+    fn forget(&self, id: SessionId) {
+        self.rts.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        screens::remove(id);
+    }
+
     fn all(&self) -> Vec<Arc<Rt>> {
         self.rts.lock().map(|m| m.values().cloned().collect()).unwrap_or_default()
     }
@@ -668,6 +674,16 @@ pub(crate) struct Origin {
     pub chat: bool,
     /// The assistant that starts it for the person.
     pub owner: Option<SessionId>,
+    /// The new session continues a conversation its CLI already has.
+    pub import: Option<Imported>,
+}
+
+/// A conversation from outside Runwick (`crate::import`).
+#[derive(Debug, Clone)]
+pub(crate) struct Imported {
+    pub conversation: String,
+    /// Where it was started; its CLI finds it only from there.
+    pub cwd: String,
 }
 
 pub(crate) async fn start_session_from(
@@ -685,13 +701,17 @@ pub(crate) async fn start_session_from(
         project_id: ws.project_id,
         workspace_id: ws.id,
         title: title.map(str::to_string).unwrap_or_else(|| p.tool.label().to_string()),
-        title_user_set: title.is_some(),
+        // The name of an imported conversation is the CLI's, not one the person chose here.
+        title_user_set: title.is_some() && origin.import.is_none(),
         tool: p.tool,
-        provider_conv_id: (p.tool == Tool::Claude).then(|| Uuid::new_v4().to_string()),
+        provider_conv_id: match &origin.import {
+            Some(i) => Some(i.conversation.clone()),
+            None => (p.tool == Tool::Claude).then(|| Uuid::new_v4().to_string()),
+        },
         parent_id: p.parent_id,
         source_session_id: origin.source,
         role: p.role.clone(),
-        cwd: ws.path.clone(),
+        cwd: origin.import.as_ref().map_or_else(|| ws.path.clone(), |i| i.cwd.clone()),
         created_at: runwick_core::now(),
         last_active_at: None,
         ended_at: None,
@@ -713,20 +733,28 @@ pub(crate) async fn start_session_from(
     let rt = host.sessions.get_or_create(session.id, session.tool, Size::clamped(p.cols, p.rows));
     let launch_session = session.clone();
     let prompt = p.initial_prompt.clone();
-    launch(&host, &rt, &change, false, move |host, rt, overlay| {
+    let resume = origin.import.is_some();
+    launch(&host, &rt, &change, resume, move |host, rt, overlay| {
         run::start(
             host,
             rt,
-            run::Launch {
-                session: &launch_session,
-                resume: false,
-                initial_prompt: prompt.as_deref(),
-                chat: origin.chat,
-            },
+            run::Launch { session: &launch_session, resume, initial_prompt: prompt.as_deref(), chat: origin.chat },
             overlay,
         )
     })
     .await;
+    if resume {
+        let failed = rt.lock().error.clone();
+        if let Some((_, message)) = failed {
+            // Nothing ran: an import that failed leaves no session behind.
+            host.sessions.forget(session.id);
+            record::delete(&host.store, session.id)?;
+            host.bus.changed(&[topic::SESSIONS]);
+            return Err(RpcError::new(codes::UNSUPPORTED, message));
+        }
+        let seq = rt.lock().run_seq;
+        tokio::spawn(watch_resume(host.clone(), rt.clone(), seq, session.tool, 0));
+    }
     host.bus.changed(&[topic::SESSIONS]);
     Ok(info(&host, record::get(&host.store, session.id)?))
 }

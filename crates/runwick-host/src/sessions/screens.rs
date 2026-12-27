@@ -197,6 +197,11 @@ fn slot(id: SessionId) -> Slot {
     slots.entry(id).or_default().clone()
 }
 
+/// Forget the saved screen of a session that is gone.
+pub fn remove(id: SessionId) {
+    let _ = std::fs::remove_file(path(id));
+}
+
 /// Write `<cols> <rows>\n` followed by snapshot bytes, replacing the previous file atomically.
 /// `version` orders snapshots of one session (its content counter when taken).
 pub fn save(id: SessionId, version: u64, size: Size, snapshot: &[u8]) -> std::io::Result<()> {

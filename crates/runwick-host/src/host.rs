@@ -205,6 +205,8 @@ pub struct Host {
     pub(crate) records: std::sync::OnceLock<Arc<crate::records::Collector>>,
     pub tools: crate::tools::ToolCache,
     pub assistant: crate::assistant::Runtime,
+    /// Held while one conversation from a terminal is checked and opened.
+    pub(crate) importing: tokio::sync::Mutex<()>,
     next_client: AtomicU64,
     /// Set by `host.shutdown`; the server loop exits when notified.
     pub shutdown: tokio::sync::Notify,
@@ -221,6 +223,7 @@ impl Host {
             records: Default::default(),
             tools: Default::default(),
             assistant: Default::default(),
+            importing: Default::default(),
             next_client: AtomicU64::new(1),
             shutdown: tokio::sync::Notify::new(),
         })

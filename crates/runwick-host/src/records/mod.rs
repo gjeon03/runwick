@@ -12,8 +12,8 @@
 mod capture;
 mod conversation;
 mod db;
-mod locate;
-mod parse;
+pub(crate) mod locate;
+pub(crate) mod parse;
 mod pins;
 pub(crate) mod repair;
 mod search;

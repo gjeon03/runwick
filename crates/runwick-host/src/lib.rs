@@ -12,6 +12,7 @@ pub mod files;
 pub mod git;
 pub mod gui_token;
 pub mod host;
+pub mod import;
 pub mod mcp;
 pub mod meta;
 pub mod notes;
@@ -105,6 +106,7 @@ pub async fn serve_at(home: &std::path::Path, sock: &std::path::Path) -> anyhow:
     records::boot(&host);
     collab::boot(&host);
     assistant::boot(&host);
+    import::boot(&host);
     backup::boot();
     sync::boot(&host);
     server::serve(host.clone(), router, listener).await;

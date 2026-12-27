@@ -146,6 +146,11 @@ fn primary_thread(open: &WritableFile, cwd: &Path) -> Option<Option<Uuid>> {
     open.path.file_name()?.to_str()?.ends_with(&format!("-{id}.jsonl")).then_some(Some(id))
 }
 
+/// Regular files `pid` has open for writing; `None` when that could not be read.
+pub fn open_for_writing(pid: u32) -> Option<Vec<PathBuf>> {
+    writable_files(pid).map(|files| files.into_iter().map(|f| f.path).collect())
+}
+
 #[cfg(target_os = "macos")]
 fn writable_files(pid: u32) -> Option<Vec<WritableFile>> {
     use std::mem::{size_of, size_of_val};

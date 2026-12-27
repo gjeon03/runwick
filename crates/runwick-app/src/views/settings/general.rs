@@ -26,6 +26,8 @@ pub struct State {
     menubar_draft: Option<bool>,
     /// Default assistant CLI shown while its save is on its way.
     assistant_tool_draft: Option<Tool>,
+    /// Import skill choice shown while its save is on its way.
+    import_draft: Option<bool>,
 }
 
 static TERMINAL_FONT: AtomicU32 = AtomicU32::new(0);
@@ -155,6 +157,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 toggle(ui, &mut p.option_as_meta, "Option 키를 Meta로 사용");
             },
         );
+        divider(ui);
+        import_row(app, ui);
     });
     group(ui, "파일", |ui| external_editor(app, ui));
     group(ui, "실행과 종료", |ui| {
@@ -190,6 +194,45 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         save(app, &ctx, p);
     }
     shortcuts(ui);
+}
+
+/// `터미널에서 가져오기`: a skill for Claude Code and Codex, so the person can ask for it in a
+/// terminal. The files are named before anything is written.
+fn import_row(app: &mut App, ui: &mut egui::Ui) {
+    use runwick_core::api::import::{ImportSetSkill, ImportSkill, SetSkill};
+    let q = app.hub.query::<ImportSkill>(HostKey::Local, &());
+    let shown = app.feat.settings.general.import_draft.or(q.data.as_ref().map(|s| s.on));
+    let mut changed = None;
+    row(
+        ui,
+        "터미널에서 가져오기",
+        "켜면 일반 터미널의 Claude Code와 Codex에 “이 대화를 Runwick에서 이어서 하게 해줘”라고 말할 수 있어요. 가져오기 전에 이 창에서 한 번 물어봐요.",
+        |ui| match shown {
+            Some(mut on) => {
+                if toggle(ui, &mut on, "터미널에서 가져오기") {
+                    changed = Some(on);
+                }
+            }
+            None => {
+                let text = if q.error.is_some() { "확인 불가" } else { "확인하는 중…" };
+                ui.label(RichText::new(text).font(font(12.0)).color(c::TEXT_3));
+            }
+        },
+    );
+    if let Some(state) = &q.data {
+        let files = state.files.iter().map(|f| crate::shell::data::tilde(f)).collect::<Vec<_>>().join("\n");
+        let what = if state.on { "끄면 지우는 스킬 파일" } else { "켜면 추가하는 스킬 파일" };
+        ui.label(RichText::new(format!("{what}\n{files}")).font(font(12.0)).color(c::TEXT_3));
+    }
+    if let Some(on) = changed {
+        app.feat.settings.general.import_draft = Some(on);
+        app.hub.call::<ImportSetSkill>(HostKey::Local, SetSkill { on }, |app, res| {
+            app.feat.settings.general.import_draft = None;
+            if let Err(e) = res {
+                app.toast_error(&e.message);
+            }
+        });
+    }
 }
 
 /// Whether the menu bar icon stays after the window closes (host kv, missing = on; macOS).
@@ -513,6 +556,21 @@ mod tests {
             "last_used_at": null, "path_exists": true
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn turning_on_the_import_skill_names_its_files_first() {
+        use runwick_core::api::import::{ImportSkill, SkillState};
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        for (on, expected) in [(false, "켜면 추가하는"), (true, "끄면 지우는")] {
+            let state = SkillState { on, files: vec!["/c/skills/runwick-import/SKILL.md".into()] };
+            app.hub.seed::<ImportSkill>(HostKey::Local, &(), state);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| import_row(&mut app, ui));
+            out.textures_delta.clear();
+            let texts = format!("{:?}", out.shapes);
+            assert!(texts.contains(expected) && texts.contains("/c/skills/runwick-import/SKILL.md"));
+        }
     }
 
     #[test]

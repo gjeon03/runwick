@@ -1,10 +1,12 @@
 //! `runwick` opens the app. `runwick host` runs the background host that keeps CLI runs alive.
 //! Inside a Runwick terminal, `runwick delegate|workers|wait|result|send|report|status` let an
 //! agent CLI hand work to other CLIs (see `agent`). `runwick menubar` keeps Runwick in the macOS
-//! menu bar while the window is closed (see `menubar`).
+//! menu bar while the window is closed (see `menubar`). `runwick import`, in an ordinary terminal's
+//! CLI, asks to continue that conversation in Runwick (see `import`).
 
 mod agent;
 mod ctl;
+mod import;
 mod menubar;
 
 use clap::{Parser, Subcommand};
@@ -38,6 +40,8 @@ enum Command {
         #[command(subcommand)]
         cmd: ctl::CtlCommand,
     },
+    /// 터미널의 이 대화를 Runwick에서 이어서 하기 / Continue this terminal conversation in Runwick
+    Import,
     #[command(flatten)]
     Agent(agent::AgentCommand),
 }
@@ -65,6 +69,7 @@ fn main() -> anyhow::Result<()> {
         }
         Some(Command::Menubar(args)) => menubar::run(&exe, args),
         Some(Command::Ctl { cmd }) => std::process::exit(ctl::run(cmd)),
+        Some(Command::Import) => std::process::exit(import::run()),
         Some(Command::Agent(cmd)) => std::process::exit(agent::run(cmd)),
     }
 }

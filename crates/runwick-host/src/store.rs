@@ -57,6 +57,7 @@ pub fn all_migrations() -> Vec<Migration> {
             instance BLOB NOT NULL, scope TEXT NOT NULL, pid INTEGER NOT NULL, birth INTEGER NOT NULL
          );",
     ));
+    v.extend_from_slice(crate::import::MIGRATIONS);
     v
 }
 

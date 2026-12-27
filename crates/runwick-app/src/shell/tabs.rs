@@ -2,7 +2,7 @@
 //! terminal tab only hides it; the run continues. `+` opens the CLI chooser, the arrow next
 //! to it offers notes too, the split button opens the directional split menu.
 
-use super::{actions, data, gather, panes, widgets};
+use super::{actions, data, gather, import, panes, widgets};
 use crate::App;
 use crate::icons;
 use crate::state::layout::{Direction, Preset};
@@ -319,7 +319,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
         }
     });
     ui.scope_builder(egui::UiBuilder::new().max_rect(add_menu), |ui| {
-        let resp = widgets::icon_btn(ui, icons::CHEVRON_DOWN, "새 CLI나 노트 열기", ADD_MENU_W, 26.0, 11.0);
+        let resp = widgets::icon_btn(ui, icons::CHEVRON_DOWN, "새 CLI, 터미널 대화, 노트 열기", ADD_MENU_W, 26.0, 11.0);
         crate::terminal::verify::target("tab-add-menu", resp.rect);
         egui::Popup::menu(&resp).show(|ui| {
             // Its hint and separator would fill the popup's very wide default.
@@ -329,6 +329,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
             }
             if widgets::menu_item(ui, icons::SQUARE_TERMINAL, "새 CLI  ⌘T").clicked() {
                 actions::new_session(app);
+            }
+            if import::available(app) && widgets::menu_item(ui, icons::DOWNLOAD, "터미널 대화 가져오기…").clicked()
+            {
+                import::open(app);
             }
             crate::views::notes::menu(app, ui);
         });

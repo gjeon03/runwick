@@ -11,6 +11,7 @@ pub mod devices;
 pub mod env;
 pub mod files;
 pub mod host;
+pub mod import;
 pub mod mcp;
 pub mod notes;
 pub mod prefs;

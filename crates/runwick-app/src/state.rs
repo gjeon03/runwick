@@ -318,6 +318,8 @@ pub enum Modal {
     NewProject,
     /// Choose sessions for 모아 보기.
     Gather,
+    /// Continue a conversation from an ordinary terminal.
+    Import,
     /// Rename something inline-confirmed.
     Rename { target: RenameTarget },
 }
