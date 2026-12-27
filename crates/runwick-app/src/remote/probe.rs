@@ -439,6 +439,23 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    /// By hand: puts this version on a real device, as adding one does.
+    /// `RW_DEVICE=mini RW_APP=dist/Runwick.app cargo test -p runwick-app a_real_device -- --ignored --nocapture`
+    #[test]
+    #[ignore = "installs Runwick on a device (RW_DEVICE, RW_APP)"]
+    fn a_real_device_gets_and_runs_this_version() {
+        let device = std::env::var("RW_DEVICE").expect("RW_DEVICE");
+        let exe = Path::new(&std::env::var("RW_APP").expect("RW_APP")).join("Contents/MacOS/runwick");
+        let platform = login(&device, None, false).unwrap();
+        println!("{} · before: {:?}", platform.label(), find_runwick(&device, None).unwrap());
+        let source = Source::find(&platform, &exe).expect("a Runwick for it");
+        let began = Instant::now();
+        let new = install(&device, None, &source).unwrap();
+        println!("{source:?} → {new:?} in {:?}", began.elapsed());
+        assert_eq!(new.version, runwick_core::VERSION);
+        assert_eq!(find_runwick(&device, None).unwrap(), Some(new));
+    }
+
     #[test]
     fn installing_replaces_the_old_one_only_with_a_whole_new_one() {
         let home = tempdir();

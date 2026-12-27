@@ -395,6 +395,7 @@ fn pick(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
                     .min_size(egui::vec2(0.0, 32.0))
                     .align(egui::Align2::LEFT_CENTER),
             );
+            crate::terminal::verify::target("device-address", r.rect);
             if r.changed() {
                 f.peer = None;
                 f.use_sim = false;
@@ -998,7 +999,7 @@ fn prepare(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
             "Runwick이 없어요",
             &format!("실행을 유지하려면 {name}에 Runwick이 필요해요. {copy}을 ~/.runwick/bin에 복사해요."),
             |ui| {
-                act_install |= small_button(ui, "설치").clicked();
+                act_install |= mark("설치", small_button(ui, "설치")).clicked();
             },
         ),
         Ready::Missing => check_row(
@@ -1332,6 +1333,7 @@ fn dir_row(
     let on = f.chosen.as_ref().is_some_and(|c| c.path == d.path);
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 46.0), egui::Sense::click());
+    crate::terminal::verify::target(&format!("folder:{label}"), rect);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, label));
     let painter = ui.painter();
     if on {

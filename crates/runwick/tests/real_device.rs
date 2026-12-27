@@ -9,6 +9,7 @@
 use runwick_core::api::env::{EnvSet, SetVar};
 use runwick_core::api::host::{Hello, HostHello, HostShutdown, HostWindowStatus, ShutdownParams};
 use runwick_core::api::projects::{ById, OpenFolder, ProjectsOpen};
+use runwick_core::api::records::{ConversationQuery, RecordsConversationPage};
 use runwick_core::api::sessions::*;
 use runwick_core::api::tools::{ToolsList, ToolsQuery};
 use runwick_core::rpc::{Message, Method, ResBody, RpcError};
@@ -151,5 +152,56 @@ fn a_device_is_a_window_away_and_keeps_its_runs() {
 
     w.call::<SessionsStop>(Stop { id, force: false }).unwrap();
     assert_ne!(w.call::<SessionsGet>(ById { id }).unwrap().live.unwrap().phase, Phase::Running);
+    w.call::<HostShutdown>(ShutdownParams { stop_runs: true }).unwrap();
+}
+
+/// Sends one short question to the real Claude Code there. `RW_DEVICE_FOLDER`: an empty folder.
+#[test]
+#[ignore = "asks the real CLI on a device (RW_DEVICE, RW_DEVICE_FOLDER)"]
+fn claude_code_answers_on_a_device_and_is_recorded() {
+    let device = std::env::var("RW_DEVICE").expect("RW_DEVICE");
+    let exe = std::env::var("RW_DEVICE_EXE").expect("RW_DEVICE_EXE");
+    let mut w = Window::open(&device, &exe);
+    let path = std::env::var("RW_DEVICE_FOLDER").expect("RW_DEVICE_FOLDER");
+    let opened = w.call::<ProjectsOpen>(OpenFolder { path }).unwrap();
+    let start = StartSession {
+        workspace_id: opened.workspace.id,
+        tool: Tool::Claude,
+        title: None,
+        initial_prompt: Some("What is 6000+789? Answer with the number only.".into()),
+        parent_id: None,
+        role: None,
+        cols: 100,
+        rows: 30,
+        chat: false,
+    };
+    let id = w.call::<SessionsStart>(start).unwrap().session.id;
+    w.call::<SessionsAttach>(Attach { id, cols: 100, rows: 30, interactive: true }).unwrap();
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut trusted = false;
+    let answer = loop {
+        let text = w.call::<SessionsScreenText>(ScreenQuery { id, scrollback: 200 }).unwrap();
+        // "No, exit" is chosen at first: move to "Yes" and confirm only once it is chosen.
+        if !trusted && text.contains("❯ No, exit") {
+            w.type_in(id, "\x1b[B");
+        } else if !trusted && text.contains("❯ Yes, I trust this folder") {
+            w.type_in(id, "\r");
+            trusted = true;
+        }
+        let page = w.call::<RecordsConversationPage>(ConversationQuery { session_id: id, before: None, until: None });
+        if let Some(m) = page.unwrap().messages.iter().find(|m| m.text.contains("6789")) {
+            break m.text.clone();
+        }
+        if Instant::now() > end {
+            w.call::<SessionsStop>(Stop { id, force: true }).unwrap();
+            w.call::<HostShutdown>(ShutdownParams { stop_runs: true }).unwrap();
+            panic!("no answer: {text}");
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    println!("recorded answer: {answer}");
+    let live = w.call::<SessionsGet>(ById { id }).unwrap();
+    println!("conversation {:?}, unread {:?}", live.session.provider_conv_id, live.live.map(|l| l.unread));
+    w.call::<SessionsStop>(Stop { id, force: false }).unwrap();
     w.call::<HostShutdown>(ShutdownParams { stop_runs: true }).unwrap();
 }
