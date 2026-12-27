@@ -2,14 +2,15 @@
 //! does not look as expected counts as "cannot tell", never as "not running".
 //!
 //! - Claude Code writes `<config>/sessions/<pid>.json` for each running CLI.
-//! - Codex keeps the transcript of its conversation open for writing.
+//! - Codex keeps the transcript of its conversation open for writing. With its shared background
+//!   server it is the server that does, also after the terminal's CLI ended.
 
 use crate::gui_token::proc as process;
 use crate::records::locate::Roots;
 use crate::sessions::{open_for_writing, pty};
 use runwick_core::api::import::Running;
-use runwick_core::api::sessions::Tool;
-use std::collections::HashSet;
+use runwick_core::api::sessions::{SessionId, Tool};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -18,53 +19,74 @@ const START_SLACK_MS: u64 = 2_000;
 /// Parent processes looked at, at most.
 const MAX_DEPTH: usize = 32;
 
+/// Subcommands of Codex without a terminal of a person. A server can hold conversations that are
+/// long over, and one of a terminal it does not show.
+const CODEX_PROGRAMS: &[&str] = &["app-server", "exec-server", "remote-control", "mcp-server", "exec", "e"];
+
 /// The CLIs running on this computer at one moment.
 #[derive(Default)]
 pub struct Scan {
-    claude: HashSet<String>,
-    /// Folders of Claude Code processes that say nothing (usable) about their conversation.
-    silent_claude: Vec<PathBuf>,
-    codex: HashSet<String>,
-    /// Folders of Codex processes whose open files could not be read.
-    silent_codex: Vec<PathBuf>,
+    held: HashMap<(Tool, String), Running>,
+    /// Conversations a run of Runwick has open, also one it changed to by itself (`/clear`).
+    ours: HashMap<(Tool, String), SessionId>,
+    /// Folders of CLIs that say nothing (usable) about their conversation.
+    silent: Vec<(Tool, PathBuf)>,
 }
 
 impl Scan {
-    /// `ours`: the processes of Runwick's own runs, whose conversations Runwick knows.
-    pub fn now(roots: &Roots, ours: &HashSet<u32>) -> Self {
+    /// `runs`: the processes of Runwick's own runs.
+    pub fn now(roots: &Roots, runs: &HashMap<u32, SessionId>) -> Self {
         let mut scan = Scan::default();
-        for pid in pty::all_pids() {
-            let Some(tool) = cli(pid) else { continue };
-            let open = conversations(roots, tool, pid);
-            let (held, silent) = match tool {
-                Tool::Claude => (&mut scan.claude, &mut scan.silent_claude),
-                _ => (&mut scan.codex, &mut scan.silent_codex),
-            };
-            match open {
-                Some(ids) => held.extend(ids),
-                None if within(pid, ours) => {}
-                None => silent.extend(folder(pid)),
+        let clis: Vec<(u32, Tool)> = pty::all_pids().into_iter().filter_map(|pid| Some((pid, cli(pid)?))).collect();
+        // The npm launcher of Codex only waits for the program it started.
+        let launchers: HashSet<u32> = clis
+            .iter()
+            .filter(|(_, t)| *t == Tool::Codex)
+            .filter_map(|(pid, _)| crate::collab::parent_pid(*pid))
+            .collect();
+        for (pid, tool) in clis {
+            let program = tool == Tool::Codex && codex_program(pid);
+            let state = if program { Running::Unknown } else { Running::Yes };
+            let open = conversations(roots, tool, pid).unwrap_or_default();
+            let run = above(pid).find_map(|p| runs.get(&p));
+            if open.is_empty() && run.is_none() && !program && !launchers.contains(&pid) {
+                scan.silent.extend(folder(pid).map(|dir| (tool, real(&dir))));
+            }
+            for id in open {
+                scan.hold(tool, id, state, run);
             }
         }
         // A file of Claude Code counts whatever its process is called.
         for pid in claude_pids(roots) {
-            scan.claude.extend(claude_conversation(roots, pid));
+            if let Some(id) = claude_conversation(roots, pid) {
+                scan.hold(Tool::Claude, id, Running::Yes, above(pid).find_map(|p| runs.get(&p)));
+            }
         }
         scan
     }
 
-    pub fn of(&self, tool: Tool, conversation: &str, cwd: &str) -> Running {
-        let (held, silent) = match tool {
-            Tool::Claude => (&self.claude, &self.silent_claude),
-            _ => (&self.codex, &self.silent_codex),
-        };
-        if held.contains(conversation) {
-            Running::Yes
-        } else if silent.iter().any(|dir| dir == Path::new(cwd)) {
-            Running::Unknown
-        } else {
-            Running::No
+    fn hold(&mut self, tool: Tool, id: String, state: Running, run: Option<&SessionId>) {
+        let key = (tool, id);
+        if let Some(session) = run {
+            self.ours.insert(key.clone(), *session);
         }
+        let known = self.held.entry(key).or_insert(state);
+        if state == Running::Yes {
+            *known = state;
+        }
+    }
+
+    /// The Runwick session that has the conversation open.
+    pub fn session(&self, tool: Tool, conversation: &str) -> Option<SessionId> {
+        self.ours.get(&(tool, conversation.to_string())).copied()
+    }
+
+    pub fn of(&self, tool: Tool, conversation: &str, cwd: &str) -> Running {
+        if let Some(state) = self.held.get(&(tool, conversation.to_string())) {
+            return *state;
+        }
+        let cwd = real(Path::new(cwd));
+        if self.silent.iter().any(|(t, dir)| *t == tool && *dir == cwd) { Running::Unknown } else { Running::No }
     }
 }
 
@@ -79,12 +101,18 @@ pub fn conversation_above(roots: &Roots, pid: u32) -> Option<Result<(Tool, Strin
     })
 }
 
-fn above(pid: u32) -> impl Iterator<Item = u32> {
-    std::iter::successors(Some(pid), |p| crate::collab::parent_pid(*p).filter(|up| *up > 1 && up != p)).take(MAX_DEPTH)
+/// As the disk spells it: the same name can be written in composed or separate letters.
+fn real(dir: &Path) -> PathBuf {
+    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
 }
 
-fn within(pid: u32, runs: &HashSet<u32>) -> bool {
-    above(pid).any(|p| runs.contains(&p))
+fn codex_program(pid: u32) -> bool {
+    let args = process::cmdline(pid).map(|(args, _)| args).unwrap_or_default();
+    args.iter().skip(1).any(|a| CODEX_PROGRAMS.contains(&a.as_str()))
+}
+
+fn above(pid: u32) -> impl Iterator<Item = u32> {
+    std::iter::successors(Some(pid), |p| crate::collab::parent_pid(*p).filter(|up| *up > 1 && up != p)).take(MAX_DEPTH)
 }
 
 /// What `pid` has open; `None` when it does not say.
@@ -211,8 +239,8 @@ mod tests {
             Home { dir, roots, cwd }
         }
 
-        /// A running script called `name`. It keeps `$1` open for writing, as Codex does.
-        fn cli(&self, name: &str, file: Option<&Path>) -> Cli {
+        /// A running script called `name`. It keeps `$1` (unless empty) open for writing, as Codex does.
+        fn cli(&self, name: &str, args: &[&str]) -> Cli {
             use std::os::unix::fs::PermissionsExt;
             let bin = self.dir.path().join("bin");
             std::fs::create_dir_all(&bin).unwrap();
@@ -221,7 +249,7 @@ mod tests {
             std::fs::write(&script, body).unwrap();
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
             let mut cmd = Command::new(&script);
-            cmd.args(file).current_dir(&self.cwd).stdin(std::process::Stdio::piped());
+            cmd.args(args).current_dir(&self.cwd).stdin(std::process::Stdio::piped());
             let cli = Cli(cmd.spawn().unwrap());
             let up = bin.join(format!("{name}.up"));
             for _ in 0..200 {
@@ -239,7 +267,7 @@ mod tests {
         }
 
         fn state(&self, tool: Tool) -> Running {
-            Scan::now(&self.roots, &HashSet::new()).of(tool, A, &self.cwd.to_string_lossy())
+            Scan::now(&self.roots, &HashMap::new()).of(tool, A, &self.cwd.to_string_lossy())
         }
     }
 
@@ -247,10 +275,10 @@ mod tests {
     fn claude_code_runs_while_the_process_of_its_file_lives() {
         let h = Home::new();
         assert_eq!(h.state(Tool::Claude), Running::No);
-        let cli = h.cli("claude", None);
+        let cli = h.cli("claude", &[]);
         let now = chrono::Utc::now().timestamp_millis();
         assert_eq!(h.state(Tool::Claude), Running::Unknown, "it does not say which conversation it has");
-        let elsewhere = Scan::now(&h.roots, &HashSet::new()).of(Tool::Claude, A, "/elsewhere");
+        let elsewhere = Scan::now(&h.roots, &HashMap::new()).of(Tool::Claude, A, "/elsewhere");
         assert_eq!(elsewhere, Running::No, "a CLI in another folder");
         h.says(cli.0.id(), now);
         assert_eq!(h.state(Tool::Claude), Running::Yes);
@@ -262,7 +290,7 @@ mod tests {
     #[test]
     fn a_file_older_than_its_process_belongs_to_an_earlier_one() {
         let h = Home::new();
-        let cli = h.cli("claude", None);
+        let cli = h.cli("claude", &[]);
         h.says(cli.0.id(), chrono::Utc::now().timestamp_millis() - 600_000);
         assert_eq!(h.state(Tool::Claude), if cfg!(target_os = "macos") { Running::Unknown } else { Running::Yes });
     }
@@ -270,9 +298,14 @@ mod tests {
     #[test]
     fn our_own_runs_are_not_a_reason_to_doubt() {
         let h = Home::new();
-        let cli = h.cli("claude", None);
-        let scan = Scan::now(&h.roots, &HashSet::from([cli.0.id()]));
-        assert_eq!(scan.of(Tool::Claude, A, &h.cwd.to_string_lossy()), Running::No);
+        let cli = h.cli("claude", &[]);
+        let session = uuid::Uuid::now_v7();
+        let scan = || Scan::now(&h.roots, &HashMap::from([(cli.0.id(), session)]));
+        assert_eq!(scan().of(Tool::Claude, A, &h.cwd.to_string_lossy()), Running::No);
+        assert_eq!(scan().session(Tool::Claude, A), None);
+        // `/clear` in it: a conversation Runwick has no record of.
+        h.says(cli.0.id(), chrono::Utc::now().timestamp_millis());
+        assert_eq!(scan().session(Tool::Claude, A), Some(session));
     }
 
     #[test]
@@ -281,10 +314,41 @@ mod tests {
         let file = h.roots.codex.join(format!("rollout-2026-12-28T10-00-00-{A}.jsonl"));
         std::fs::write(&file, "").unwrap();
         assert_eq!(h.state(Tool::Codex), Running::No);
-        let cli = h.cli("codex", Some(&file));
+        let cli = h.cli("codex", &[file.to_str().unwrap()]);
         assert_eq!(h.state(Tool::Codex), Running::Yes);
         assert_eq!(conversation_above(&h.roots, cli.0.id()), Some(Ok((Tool::Codex, A.into()))));
         drop(cli);
         assert_eq!(h.state(Tool::Codex), Running::No);
+    }
+
+    #[test]
+    fn a_codex_server_cannot_tell_whether_the_terminal_ended() {
+        let h = Home::new();
+        let file = h.roots.codex.join(format!("rollout-2026-12-28T10-00-00-{A}.jsonl"));
+        std::fs::write(&file, "").unwrap();
+        let server = h.cli("codex", &[file.to_str().unwrap(), "app-server"]);
+        assert_eq!(h.state(Tool::Codex), Running::Unknown);
+        drop(server);
+        let _idle = h.cli("codex", &["", "app-server"]);
+        assert_eq!(h.state(Tool::Codex), Running::No, "a server without the conversation");
+    }
+
+    #[test]
+    fn a_codex_that_leaves_writing_to_a_server_is_a_reason_to_doubt() {
+        let h = Home::new();
+        let _cli = h.cli("codex", &[]);
+        assert_eq!(h.state(Tool::Codex), Running::Unknown);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_is_the_same_in_composed_and_separate_letters() {
+        let mut h = Home::new();
+        h.cwd = h.cwd.join("\u{1112}\u{1161}\u{11ab}");
+        std::fs::create_dir_all(&h.cwd).unwrap();
+        let _cli = h.cli("claude", &[]);
+        let composed = h.cwd.with_file_name("한");
+        let scan = Scan::now(&h.roots, &HashMap::new());
+        assert_eq!(scan.of(Tool::Claude, A, composed.to_str().unwrap()), Running::Unknown);
     }
 }

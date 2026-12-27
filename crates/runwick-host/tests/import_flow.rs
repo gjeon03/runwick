@@ -75,7 +75,7 @@ async fn opened(t: &T, id: Uuid) -> SessionId {
         let all = t.call::<ImportPending>(()).await.unwrap();
         match &all.iter().find(|i| i.id == id).expect("still kept").step {
             Step::Opened { session } => return *session,
-            Step::Waiting => tokio::time::sleep(Duration::from_millis(100)).await,
+            Step::Waiting | Step::Opening => tokio::time::sleep(Duration::from_millis(100)).await,
             other => panic!("{other:?}"),
         }
     }
@@ -257,4 +257,132 @@ async fn accepting_from_an_unknown_folder_adds_it_as_a_project() {
     assert!(matches!(done.step, Step::Opened { .. }), "{done:?}");
     assert_eq!(t.call::<ProjectsList>(()).await.unwrap().len(), 1);
     assert_eq!(Path::new(&sessions(&t).await[0].session.cwd), sub);
+}
+
+/// Every CLI started from now on is this script.
+fn cli(t: &T, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = common::scratch::dir();
+    let file = bin.join("claude");
+    std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    t.host.sessions.set_env_hook(std::sync::Arc::new(move |_| runwick_host::sessions::env::EnvOverlay {
+        version: 0,
+        set: vec![("PATH".into(), path.clone())],
+        unset: vec![],
+    }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cli_that_refuses_the_conversation_leaves_no_session() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let id = talk(&dir, "로그인");
+    for (body, chat, reason) in [
+        ("echo 'No conversation found with session ID: x'; exec sleep 60", false, "No conversation found"),
+        ("echo 'broken settings'; exit 1", false, "broken settings"),
+        ("echo 'No conversation found with session ID: x' >&2; exit 1", true, "No conversation found"),
+        ("echo 'broken settings' >&2; exit 1", true, "broken settings"),
+    ] {
+        cli(&t, body);
+        let refused = t.call::<ImportOpen>(ImportStart { chat, ..wants(ws, &id) }).await.unwrap_err();
+        assert!(refused.message.contains(reason), "{}", refused.message);
+        assert!(sessions(&t).await.is_empty(), "{body} chat {chat}");
+    }
+    assert!(t.call::<ImportPending>(()).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn declining_while_it_opens_takes_it_back() {
+    let t = std::sync::Arc::new(T::new());
+    let (ws, dir) = t.repo();
+    let id = talk(&dir, "로그인");
+    cli(&t, "echo $$ > started; exec sleep 60");
+    let opening = tokio::spawn({
+        let (t, p) = (t.clone(), wants(ws, &id));
+        async move { t.call::<ImportOpen>(p).await }
+    });
+    let started = dir.join("started");
+    for _ in 0..100 {
+        if started.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let row = t.call::<ImportPending>(()).await.unwrap().remove(0);
+    assert_eq!(row.step, Step::Opening);
+    assert!(t.call::<ImportDismiss>(ById { id: row.id }).await.unwrap());
+    assert_eq!(opening.await.unwrap().unwrap_err().code, codes::NOT_FOUND);
+    assert!(sessions(&t).await.is_empty());
+    let pid = std::fs::read_to_string(started).unwrap();
+    let alive = Command::new("/bin/kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap();
+    assert!(!alive.success(), "its CLI ended too");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asking_again_after_a_failure_asks_again() {
+    let t = T::new();
+    let (_, dir) = t.repo();
+    let id = talk(&dir, "로그인");
+    let terminal = Terminal::claude(&id, &dir);
+    terminal_asks(&t, &terminal).await;
+    let card = t.call::<ImportPending>(()).await.unwrap().remove(0);
+    cli(&t, "exit 1");
+    let accept = Accept { id: card.id, chat: false, ended: false };
+    assert_eq!(t.call::<ImportAccept>(accept).await.unwrap().step, Step::Waiting);
+    drop(terminal);
+    let step = || async { t.call::<ImportPending>(()).await.unwrap().remove(0).step };
+    for _ in 0..100 {
+        if !matches!(step().await, Step::Waiting | Step::Opening) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(matches!(step().await, Step::Failed { .. }));
+    let terminal = Terminal::claude(&id, &dir);
+    terminal_asks(&t, &terminal).await;
+    assert_eq!(step().await, Step::Asking);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_that_runs_in_runwick_leads_to_its_session() {
+    let t = T::new();
+    let (ws, dir) = t.repo();
+    let p = StartSession {
+        workspace_id: ws,
+        tool: Tool::Claude,
+        title: None,
+        initial_prompt: None,
+        parent_id: None,
+        role: None,
+        cols: 100,
+        rows: 30,
+        chat: false,
+    };
+    let session = t.call::<SessionsStart>(p).await.unwrap().session.id;
+    // `/clear` in it began a conversation Runwick has no record of.
+    let id = talk(&dir, "새 이야기");
+    let sessions_dir = env().claude.join("sessions");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    let pid = t.pid_of(session);
+    let v = serde_json::json!({"pid": pid, "sessionId": id, "startedAt": runwick_core::now().timestamp_millis()});
+    std::fs::write(sessions_dir.join(format!("{pid}.json")), v.to_string()).unwrap();
+    let found = t.call::<ImportFind>(InWorkspace { workspace_id: ws }).await.unwrap();
+    assert_eq!(found[0].session, Some(session));
+    assert_eq!(t.call::<ImportOpen>(wants(ws, &id)).await.unwrap().step, Step::Opened { session });
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_korean_folder_is_found_however_the_disk_spells_it() {
+    let t = T::new();
+    let base = std::fs::canonicalize(common::scratch::dir()).unwrap();
+    let apart = base.join("\u{1112}\u{1161}\u{11ab}");
+    std::fs::create_dir_all(&apart).unwrap();
+    let opened = runwick_host::projects::open_folder(&t.host.store, &apart.to_string_lossy()).unwrap();
+    // Claude Code writes the folder in composed letters.
+    talk(&base.join("한"), "한글 폴더");
+    let found = t.call::<ImportFind>(InWorkspace { workspace_id: opened.workspace.id }).await.unwrap();
+    assert_eq!(found.iter().map(|f| f.title.as_str()).collect::<Vec<_>>(), ["한글 폴더"]);
 }

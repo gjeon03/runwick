@@ -85,8 +85,21 @@ pub fn register(r: &mut Router) {
 
 /// Go on waiting for the CLIs that were still running when the host stopped.
 pub fn boot(host: &Arc<Host>) {
-    for row in all(&host.store).unwrap_or_default().into_iter().filter(|r| r.import.step == Step::Waiting) {
-        tokio::spawn(watch(host.clone(), row.import.id));
+    for row in all(&host.store).unwrap_or_default() {
+        let id = row.import.id;
+        let done = match row.import.step {
+            Step::Waiting => {
+                tokio::spawn(watch(host.clone(), id));
+                continue;
+            }
+            // The host stopped in the middle of it.
+            Step::Opening if row.asked => set_step(&host.store, id, &Step::Asking),
+            Step::Opening => remove(&host.store, id),
+            _ => continue,
+        };
+        if let Err(e) = done {
+            tracing::warn!("import: cannot settle an unfinished one: {}", e.message);
+        }
     }
 }
 
@@ -170,18 +183,16 @@ fn step_json(step: &Step) -> String {
     serde_json::to_string(step).unwrap_or_default()
 }
 
-/// False when the import is gone (the person declined it meanwhile).
-fn update(store: &Store, s: &Stored) -> Result<bool, RpcError> {
-    let i = &s.import;
-    store
-        .with(|c| {
-            c.execute(
-                "UPDATE imports SET step = ?2, workspace_id = ?3, chat = ?4 WHERE id = ?1",
-                params![i.id, step_json(&i.step), i.workspace_id, s.chat],
-            )
-        })
-        .map(|n| n == 1)
-        .map_err(db_err)
+/// Where and how the person wants it. False when the import is gone (declined meanwhile).
+fn choose(store: &Store, id: Uuid, workspace: Option<WorkspaceId>, chat: bool) -> Result<bool, RpcError> {
+    let sql = "UPDATE imports SET workspace_id = ?2, chat = ?3 WHERE id = ?1";
+    store.with(|c| c.execute(sql, params![id, workspace, chat])).map(|n| n == 1).map_err(db_err)
+}
+
+/// False when the import is gone.
+fn set_step(store: &Store, id: Uuid, step: &Step) -> Result<bool, RpcError> {
+    let sql = "UPDATE imports SET step = ?2 WHERE id = ?1";
+    store.with(|c| c.execute(sql, params![id, step_json(step)])).map(|n| n == 1).map_err(db_err)
 }
 
 fn remove(store: &Store, id: Uuid) -> Result<bool, RpcError> {
@@ -222,9 +233,9 @@ fn home_of<'a>(list: &'a [Workspace], cwd: &Path) -> Option<&'a Workspace> {
 }
 
 fn scan(host: &Host, roots: &Roots) -> Scan {
-    let ours = host.sessions.running_ids().into_iter();
-    let ours = ours.filter_map(|id| host.sessions.live(host, id)?.pid).collect();
-    Scan::now(roots, &ours)
+    let runs = host.sessions.running_ids().into_iter();
+    let runs = runs.filter_map(|id| Some((host.sessions.live(host, id)?.pid?, id))).collect();
+    Scan::now(roots, &runs)
 }
 
 async fn find(host: &Arc<Host>, workspace: WorkspaceId) -> Result<Vec<Found>, RpcError> {
@@ -242,7 +253,7 @@ async fn find(host: &Arc<Host>, workspace: WorkspaceId) -> Result<Vec<Found>, Rp
             .map(|c| {
                 Ok(Found {
                     running: scan.of(c.tool, &c.id, &c.cwd),
-                    session: holder(&host.store, c.tool, &c.id)?,
+                    session: holder(&host.store, c.tool, &c.id)?.or_else(|| scan.session(c.tool, &c.id)),
                     tool: c.tool,
                     conversation: c.id,
                     title: c.title,
@@ -287,16 +298,14 @@ async fn open(host: &Arc<Host>, p: ImportStart) -> Result<Import, RpcError> {
             cwd: c.cwd,
             workspace_id: Some(ws.id),
             folder: ws.path,
-            step: Step::Waiting,
+            step: Step::Opening,
         },
         chat: p.chat,
         asked: false,
     };
-    let mut row = keep(&host.store, &new)?;
-    row.import.workspace_id = Some(ws.id);
-    row.chat = p.chat;
-    let id = row.import.id;
-    let done = proceed(host, row, false).await;
+    let id = keep(&host.store, &new)?.import.id;
+    choose(&host.store, id, Some(ws.id), p.chat)?;
+    let done = proceed(host, id, false).await;
     if done.is_err() {
         // The dialog shows why; nothing is left waiting.
         remove(&host.store, id)?;
@@ -305,33 +314,46 @@ async fn open(host: &Arc<Host>, p: ImportStart) -> Result<Import, RpcError> {
     done
 }
 
+fn gone() -> RpcError {
+    RpcError::not_found("이미 처리했거나 취소한 요청이에요")
+}
+
 async fn accept(host: &Arc<Host>, p: Accept) -> Result<Import, RpcError> {
-    let gone = || RpcError::not_found("이미 처리한 요청이에요");
-    let mut row = get(&host.store, p.id)?.ok_or_else(gone)?;
-    row.chat = p.chat;
-    if row.import.workspace_id.is_none() {
-        let opened = crate::projects::open_folder(&host.store, &row.import.folder)?;
-        row.import.workspace_id = Some(opened.workspace.id);
+    let import = get(&host.store, p.id)?.ok_or_else(gone)?.import;
+    let mut workspace = import.workspace_id;
+    if workspace.is_none() {
+        workspace = Some(crate::projects::open_folder(&host.store, &import.folder)?.workspace.id);
         host.bus.changed(&[topic::PROJECTS, topic::WORKSPACES]);
     }
-    proceed(host, row, p.ended).await
+    choose(&host.store, p.id, workspace, p.chat)?;
+    let done = proceed(host, p.id, p.ended).await;
+    if done.is_err() {
+        // Back to the question, to try again.
+        let step = if import.step == Step::Opening { Step::Asking } else { import.step };
+        set_step(&host.store, p.id, &step)?;
+        host.bus.changed(&[TOPIC]);
+    }
+    done
 }
 
 /// The person wants it: open it now, or say what it waits for. A finished one is not kept, its
 /// caller shows it.
-async fn proceed(host: &Arc<Host>, mut row: Stored, ended: bool) -> Result<Import, RpcError> {
-    let step = advance(host, &row, ended).await?;
-    row.import.step = step;
-    if matches!(row.import.step, Step::Opened { .. }) {
-        remove(&host.store, row.import.id)?;
-    } else {
-        update(&host.store, &row)?;
-        if row.import.step == Step::Waiting {
-            tokio::spawn(watch(host.clone(), row.import.id));
+async fn proceed(host: &Arc<Host>, id: Uuid, ended: bool) -> Result<Import, RpcError> {
+    let (row, next) = advance(host, id, ended).await?;
+    let mut import = row.import;
+    import.step = next.step();
+    if let Next::Open { .. } = next {
+        if !remove(&host.store, id)? {
+            return Err(take_back(host, next).await);
         }
+    } else if !set_step(&host.store, id, &import.step)? {
+        return Err(gone());
+    }
+    if import.step == Step::Waiting {
+        tokio::spawn(watch(host.clone(), id));
     }
     host.bus.changed(&[TOPIC]);
-    Ok(row.import)
+    Ok(import)
 }
 
 /// Wait until the terminal's CLI ended, then open the conversation for whichever window looks.
@@ -339,59 +361,110 @@ async fn watch(host: Arc<Host>, id: Uuid) {
     let mut doubts = 0;
     loop {
         tokio::time::sleep(POLL).await;
-        let Ok(Some(mut row)) = get(&host.store, id) else { return };
-        if row.import.step != Step::Waiting {
+        if !matches!(get(&host.store, id), Ok(Some(row)) if row.import.step == Step::Waiting) {
             return;
         }
-        let step = match advance(&host, &row, false).await {
-            Ok(Step::Waiting) => {
+        let next = match advance(&host, id, false).await {
+            Ok((_, Next::Wait)) => {
                 doubts = 0;
                 continue;
             }
-            Ok(Step::Unsure) if doubts < DOUBTS => {
+            Ok((_, Next::Doubt)) if doubts < DOUBTS => {
                 doubts += 1;
                 continue;
             }
-            Ok(step) => step,
-            Err(e) => Step::Failed { reason: e.message },
+            Ok((_, next)) => next,
+            Err(e) => Next::Fail(e.message),
         };
-        row.import.step = step;
-        if let Err(e) = update(&host.store, &row) {
-            tracing::warn!("import: cannot save its state: {}", e.message);
+        match set_step(&host.store, id, &next.step()) {
+            Ok(true) => {}
+            Ok(false) => {
+                take_back(&host, next).await;
+            }
+            Err(e) => tracing::warn!("import: cannot save its state: {}", e.message),
         }
         host.bus.changed(&[TOPIC]);
         return;
     }
 }
 
+/// What came of a look at the conversation.
+#[derive(Debug, Clone)]
+enum Next {
+    Wait,
+    Doubt,
+    Open { session: SessionId, new: bool, started: bool },
+    Fail(String),
+}
+
+impl Next {
+    fn step(&self) -> Step {
+        match self {
+            Next::Wait => Step::Waiting,
+            Next::Doubt => Step::Unsure,
+            Next::Open { session, .. } => Step::Opened { session: *session },
+            Next::Fail(reason) => Step::Failed { reason: reason.clone() },
+        }
+    }
+}
+
+/// The person called it off while it was opening: undo what was done for it.
+async fn take_back(host: &Arc<Host>, next: Next) -> RpcError {
+    let undone = match next {
+        Next::Open { session, new: true, .. } => sessions::discard(host, session).await,
+        Next::Open { session, started: true, .. } => sessions::stop_session(host, session, true).await,
+        _ => Ok(()),
+    };
+    if let Err(e) = undone {
+        tracing::warn!("import: cannot undo a declined one: {}", e.message);
+    }
+    gone()
+}
+
 /// Look whether the conversation is free and open it at once if so. One at a time: nothing else
 /// may open the same conversation between the look and the start.
-async fn advance(host: &Arc<Host>, row: &Stored, ended: bool) -> Result<Step, RpcError> {
+async fn advance(host: &Arc<Host>, id: Uuid, ended: bool) -> Result<(Stored, Next), RpcError> {
     let _one = host.importing.lock().await;
+    // Read under the lock: it may have been declined, or opened, while this waited.
+    let row = get(&host.store, id)?.ok_or_else(gone)?;
     let i = &row.import;
-    let held = holder(&host.store, i.tool, &i.conversation)?;
-    if let Some(session) = held
-        && (!row.asked || host.sessions.running_ids().contains(&session))
-    {
-        return show_again(host, session).map(|()| Step::Opened { session });
+    let shown = |session| Next::Open { session, new: false, started: false };
+    if let Step::Opened { session } = i.step {
+        return Ok((row, shown(session)));
     }
     let (h, tool, conversation, cwd) = (host.clone(), i.tool, i.conversation.clone(), i.cwd.clone());
-    let state = blocking(move || Ok(scan(&h, &Roots::from_login_env()).of(tool, &conversation, &cwd))).await?;
+    let (state, ours) = blocking(move || {
+        let scan = scan(&h, &Roots::from_login_env());
+        Ok((scan.of(tool, &conversation, &cwd), scan.session(tool, &conversation)))
+    })
+    .await?;
+    let held = holder(&host.store, i.tool, &i.conversation)?;
+    if let Some(session) = held.or(ours)
+        && (!row.asked || host.sessions.running_ids().contains(&session))
+    {
+        show_again(host, session)?;
+        return Ok((row, shown(session)));
+    }
     match state {
-        Running::Yes => return Ok(Step::Waiting),
-        Running::Unknown if !ended => return Ok(Step::Unsure),
+        Running::Yes => return Ok((row, Next::Wait)),
+        Running::Unknown if !ended => return Ok((row, Next::Doubt)),
         _ => {}
     }
-    let session = match held {
+    if !set_step(&host.store, id, &Step::Opening)? {
+        return Err(gone());
+    }
+    host.bus.changed(&[TOPIC]);
+    let next = match held {
         // Runwick had it before the person went on in the terminal.
         Some(session) => {
             show_again(host, session)?;
             let p = Restart { id: session, resume: true, cols: COLS, rows: ROWS };
-            sessions::restart_expected(host.clone(), p, None).await?.session.id
+            sessions::restart_expected(host.clone(), p, None).await?;
+            Next::Open { session, new: false, started: true }
         }
-        None => start(host, row).await?,
+        None => Next::Open { session: start(host, &row).await?, new: true, started: true },
     };
-    Ok(Step::Opened { session })
+    Ok((row, next))
 }
 
 /// The session is back in the lists if it was archived or its tab was closed.
@@ -460,7 +533,14 @@ async fn ask(ctx: Ctx) -> Result<Asked, RpcError> {
         None => crate::git::find_repo_root(&cwd).unwrap_or(cwd).to_string_lossy().into_owned(),
     };
     let rows = all(&ctx.host.store)?;
-    let known = rows.iter().any(|r| r.import.tool == tool && r.import.conversation == c.id);
+    let mut known = false;
+    for r in rows.iter().filter(|r| r.import.tool == tool && r.import.conversation == c.id) {
+        // One that is over (and nobody took note of) makes room for the new request.
+        known = !matches!(r.import.step, Step::Failed { .. } | Step::Opened { .. });
+        if !known {
+            remove(&ctx.host.store, r.import.id)?;
+        }
+    }
     if !known && rows.iter().filter(|r| r.import.step == Step::Asking).count() >= MAX_ASKING {
         return Err(RpcError::new(codes::BUSY, "답을 기다리는 요청이 많아요. Runwick 창에서 먼저 답해 주세요"));
     }

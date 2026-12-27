@@ -181,6 +181,7 @@ fn make(src: &Source, dir: &Path, staging: &Path, reason: Option<&str>) -> Resul
         // The search index can be rebuilt from the messages; leave it out of the archive.
         c.execute_batch(
             "DELETE FROM session_processes;
+             DELETE FROM imports;
              DROP TABLE IF EXISTS messages_fts_new;
              INSERT INTO messages_fts(messages_fts) VALUES('delete-all');
              UPDATE record_index_check SET verified = NOT EXISTS(SELECT 1 FROM messages);

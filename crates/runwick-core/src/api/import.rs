@@ -61,6 +61,8 @@ pub enum Step {
     Waiting,
     /// The person has to say that the terminal's CLI ended.
     Unsure,
+    /// Its CLI is starting.
+    Opening,
     Opened {
         session: SessionId,
     },

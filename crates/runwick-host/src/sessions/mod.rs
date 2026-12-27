@@ -744,12 +744,10 @@ pub(crate) async fn start_session_from(
     })
     .await;
     if resume {
-        let failed = rt.lock().error.clone();
-        if let Some((_, message)) = failed {
-            // Nothing ran: an import that failed leaves no session behind.
-            host.sessions.forget(session.id);
-            record::delete(&host.store, session.id)?;
-            host.bus.changed(&[topic::SESSIONS]);
+        // The person (or the import, called off meanwhile) may stop it from here on.
+        drop(change);
+        if let Err(message) = resumed(&host, &rt).await {
+            discard(&host, session.id).await?;
             return Err(RpcError::new(codes::UNSUPPORTED, message));
         }
         let seq = rt.lock().run_seq;
@@ -757,6 +755,57 @@ pub(crate) async fn start_session_from(
     }
     host.bus.changed(&[topic::SESSIONS]);
     Ok(info(&host, record::get(&host.store, session.id)?))
+}
+
+/// How long an imported conversation may take to show that it opened; a slow one counts as open.
+const RESUMED: Duration = Duration::from_secs(6);
+
+/// Wait until the CLI of a first run that resumes shows its input (or asks the person something);
+/// `Err` with the reason when it did not start, refused the conversation or ended.
+async fn resumed(host: &Host, rt: &Rt) -> Result<(), String> {
+    let deadline = Instant::now() + RESUMED;
+    loop {
+        let chat;
+        {
+            let st = rt.lock();
+            if let Some((_, message)) = &st.error {
+                return Err(message.clone());
+            }
+            // What a chat's CLI complains about is not on a screen.
+            let text = match &st.chat {
+                Some(chat) => chat.complaint(),
+                None => st.screen.text(RESUME_SCROLLBACK).unwrap_or_default(),
+            };
+            if !st.run_active() || attention::resume_failures(rt.tool, &text) > 0 {
+                let said =
+                    text.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("이유를 알리지 않고 끝났어요");
+                let said: String = said.chars().take(200).collect();
+                return Err(format!("{}에서 이 대화를 열지 못했어요: {said}", rt.tool.label()));
+            }
+            chat = st.chatting().map(|c| c.ready());
+        }
+        let asks = host.sessions.live(host, rt.id).is_some_and(|l| l.attention.is_some());
+        let ready = chat.unwrap_or_else(|| host.sessions.ready_for_input(rt.id));
+        if asks || ready || Instant::now() >= deadline {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
+/// Take back a session that was only just made: end its run and leave nothing of it.
+pub(crate) async fn discard(host: &Arc<Host>, id: SessionId) -> Result<(), RpcError> {
+    if let Some(rt) = host.sessions.get(id)
+        && let Some(out) = stop::stop(&rt, Duration::ZERO).await
+        && !out.leftovers.is_empty()
+    {
+        rt.lock().leftovers = out.leftovers;
+        return Err(RpcError::new(codes::BUSY, "실행의 프로세스가 남아 있어 세션을 지우지 못했어요"));
+    }
+    host.sessions.forget(id);
+    record::delete(&host.store, id)?;
+    host.bus.changed(&[topic::SESSIONS]);
+    Ok(())
 }
 
 /// Start a run on a blocking thread; a failure becomes the session's visible error.

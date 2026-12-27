@@ -117,6 +117,7 @@ fn link(ui: &mut egui::Ui, text: &str) -> egui::Response {
         ui.add(egui::Label::new(RichText::new(text).font(font(12.5)).color(c::TEXT).underline()).sense(Sense::click()));
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     theme::focus_ring(ui, &resp, CornerRadius::same(3));
+    crate::terminal::verify::target(text, resp.rect);
     resp
 }
 

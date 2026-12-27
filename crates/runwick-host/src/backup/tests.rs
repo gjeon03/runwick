@@ -88,6 +88,25 @@ fn a_process_receipt_stays_in_the_live_database_only() {
 }
 
 #[test]
+fn what_waits_for_a_terminal_is_not_backed_up_or_restored() {
+    let live = Live::new();
+    live.message("synthetic");
+    let columns = "SELECT group_concat(name) FROM pragma_table_info('imports') WHERE \"notnull\" OR pk";
+    let columns: String = live.store.with(|c| c.query_row(columns, [], |r| r.get(0))).unwrap();
+    let values = vec!["'x'"; columns.split(',').count()].join(",");
+    live.store.with(|c| c.execute(&format!("INSERT INTO imports({columns}) VALUES({values})"), [])).unwrap();
+    let (archive, _) = archive::create(&live.src(), &live.home.join("backups"), None).unwrap();
+    let check = live.home.join("checked-import");
+    archive::verify(&archive, &check).unwrap();
+    let count = "SELECT count(*) FROM imports";
+    let snapshot = Store::open(&check.join(archive::DB_FILE)).unwrap();
+    assert_eq!(snapshot.with(|c| c.query_row(count, [], |r| r.get::<_, i64>(0))).unwrap(), 0);
+    drop(snapshot);
+    super::restore::activate(&live.store, &check).unwrap();
+    assert_eq!(live.count(count), 1, "a restore leaves what waits here alone");
+}
+
+#[test]
 fn handoff_links_survive_a_backup_snapshot_and_restore_open() {
     let live = Live::new();
     live.message("original request");

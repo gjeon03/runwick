@@ -76,6 +76,7 @@ impl Default for State {
 
 pub fn on_connected(app: &mut App, host: HostKey) {
     if host == HostKey::Local {
+        import::on_connected(app);
         app.shell.ever_connected = true;
         layout::on_connected(app);
     }

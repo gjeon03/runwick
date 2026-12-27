@@ -20,6 +20,8 @@ fn skipped(name: &str) -> bool {
         || name == "record_search_state"
         || name == "session_list_state"
         || name == "session_processes"
+        // What waits for a CLI running now means nothing later or elsewhere.
+        || name == "imports"
         || name.starts_with("messages_fts")
         || KEPT_TABLES.contains(&name)
 }

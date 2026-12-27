@@ -196,6 +196,11 @@ impl Chat {
         self.stopping = None;
     }
 
+    /// The error output of the CLI.
+    pub fn complaint(&self) -> String {
+        plain(&self.heard)
+    }
+
     pub fn ready(&self) -> bool {
         self.ready
     }

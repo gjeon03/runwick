@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 /// Most conversations of one tool offered at once, newest first.
 const MAX_FOUND: usize = 200;
-/// How far into a file the first message of the person is looked for.
-const HEAD: u64 = 4 * 1024 * 1024;
+/// How far into a file the first message of the person is looked for (pictures are part of it).
+const HEAD: u64 = 32 * 1024 * 1024;
 /// How much of the end is searched for Claude Code's title, which it writes again and again.
 const TAIL: u64 = 256 * 1024;
 /// Claude Code shortens longer folder names.
@@ -82,7 +82,12 @@ fn transcripts(dir: &Path) -> impl Iterator<Item = (SystemTime, PathBuf)> {
 }
 
 fn claude_files(root: &Path, folder: &Path) -> Vec<(SystemTime, PathBuf)> {
-    let mut name = claude_dir_name(&folder.to_string_lossy());
+    let folder = folder.to_string_lossy();
+    // Claude Code composes the letters of other scripts, the disk may keep them apart (Korean on
+    // macOS): compare up to there, a letter that may carry an accent left out. The folder in the
+    // transcript decides.
+    let plain = folder.find(|ch: char| !ch.is_ascii()).map_or(folder.len(), |at| at.saturating_sub(1));
+    let mut name = claude_dir_name(&folder[..plain]);
     name.truncate(CLAUDE_DIR_MAX);
     entries(root)
         .filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&name)))

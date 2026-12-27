@@ -63,6 +63,11 @@ pub fn open(app: &mut App) {
     });
 }
 
+/// Answers that were on their way are lost with the connection.
+pub fn on_connected(app: &mut App) {
+    app.shell.import.handling.clear();
+}
+
 fn explain(e: RpcError) -> String {
     if e.code == codes::UNKNOWN_METHOD { OLD_HOST.into() } else { e.message }
 }
@@ -274,10 +279,16 @@ fn card(i: &Import) -> Option<Card> {
         Step::Unsure => Card {
             title: "터미널에서 이 대화를 끝냈나요?".into(),
             text: format!(
-                "이 폴더에서 실행 중인 {tool}가 어떤 대화를 쓰는지 알 수 없어요. 같은 대화를 두 곳에서 쓰면 기록이 엉킬 수 있어요."
+                "{tool}에서 이 대화를 아직 쓰고 있는지 확인할 수 없어요. 두 곳에서 함께 쓰면 기록이 엉킬 수 있으니 끝낸 뒤 열어 주세요."
             ),
             no: "취소",
             yes: Some(("끝냈어요, 열기", true)),
+        },
+        Step::Opening => Card {
+            title: "대화를 여는 중이에요".into(),
+            text: "CLI가 준비되면 바로 보여 드려요.".into(),
+            no: "취소",
+            yes: None,
         },
         Step::Failed { reason } => {
             Card { title: "대화를 가져오지 못했어요".into(), text: reason.clone(), no: "닫기", yes: None }
@@ -286,7 +297,7 @@ fn card(i: &Import) -> Option<Card> {
     })
 }
 
-/// Cards of waiting imports, at the top right over the work; one that finished opens its session
+/// Cards of waiting imports, at the top right below the tabs and their menus; one that finished opens its session
 /// in the first window that takes note of it.
 pub fn show_cards(app: &mut App, ctx: &egui::Context) {
     let Some(list) = app.hub.query::<ImportPending>(HostKey::Local, &()).data else { return };
@@ -298,14 +309,18 @@ pub fn show_cards(app: &mut App, ctx: &egui::Context) {
             dismiss(app, i.id, Some(session));
         }
     }
-    let cards: Vec<_> = list.iter().filter_map(|i| Some((i, card(i)?))).take(MAX_CARDS).collect();
+    // The dialog says it itself.
+    let opening = app.shell.import.busy.clone();
+    let told = |i: &Import| i.step == Step::Opening && opening.as_ref() == Some(&i.conversation);
+    let cards: Vec<_> = list.iter().filter(|i| !told(i)).filter_map(|i| Some((i, card(i)?))).take(MAX_CARDS).collect();
     if cards.is_empty() {
         return;
     }
     let mut answer = None;
     egui::Area::new(egui::Id::unique("import-cards"))
-        .order(egui::Order::Foreground)
-        .anchor(Align2::RIGHT_TOP, Vec2::new(-16.0, 56.0))
+        // Menus and dialogs stay above.
+        .order(egui::Order::Middle)
+        .anchor(Align2::RIGHT_TOP, Vec2::new(-16.0, 104.0))
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             for (i, card) in &cards {
@@ -352,7 +367,9 @@ fn draw(ui: &mut egui::Ui, i: &Import, card: &Card, busy: bool) -> Option<bool> 
                 egui::Label::new(RichText::new(data::tilde(&i.cwd)).font(font(ty::SMALL)).color(c::TEXT_3)).truncate(),
             );
             ui.add(egui::Label::new(RichText::new(&card.text).font(font(12.5)).color(c::TEXT_2)).wrap());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // A row of its own height: the layout alone would take all that is left of the window.
+            let row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
+            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
                     if let Some((label, _)) = card.yes {
                         let b = theme::primary_button(ui, label);
@@ -389,7 +406,9 @@ fn dismiss(app: &mut App, id: Uuid, session: Option<SessionId>) {
     app.hub.call::<ImportDismiss>(HostKey::Local, ById { id }, move |app, res| match (res, session) {
         (Ok(true), Some(session)) => show_session(app, session),
         (Ok(_), _) => {}
-        (Err(e), _) => {
+        // An opened one is tried again after the next connection ([`on_connected`]), not every frame.
+        (Err(_), Some(_)) => {}
+        (Err(e), None) => {
             app.shell.import.handling.remove(&id);
             app.toast_error(&e.message);
         }
@@ -500,6 +519,15 @@ mod tests {
     }
 
     #[test]
+    fn a_card_is_as_high_as_what_it_says() {
+        let mut s = Screen::new();
+        s.1.hub.seed::<ImportPending>(HostKey::Local, &(), vec![import(Step::Waiting, true)]);
+        s.texts();
+        let r = s.0.memory(|m| m.area_rect(egui::Id::unique("import-cards"))).unwrap();
+        assert!(r.top() >= 100.0 && r.height() < 220.0, "{r:?}");
+    }
+
+    #[test]
     fn cards_ask_and_tell_what_happens_next() {
         let mut s = Screen::new();
         let mut shows = |i: Import| {
@@ -517,6 +545,15 @@ mod tests {
         assert!(waiting.contains("/exit") && !waiting.contains("가져오기"), "{waiting}");
         assert!(shows(import(Step::Unsure, true)).contains("끝냈어요, 열기"));
         assert!(shows(import(Step::Failed { reason: "이유".into() }, true)).contains("이유"));
+        assert!(shows(import(Step::Opening, true)).contains("여는 중"));
+        s.1.shell.import.busy = Some("c".into());
+        s.1.hub.seed::<ImportPending>(HostKey::Local, &(), vec![import(Step::Opening, true)]);
+        assert!(!s.texts().contains("여는 중이에요"), "the dialog says it");
+        s.1.shell.import.busy = None;
+        let mut shows = |i: Import| {
+            s.1.hub.seed::<ImportPending>(HostKey::Local, &(), vec![i]);
+            s.texts()
+        };
         assert_eq!(shows(import(Step::Opened { session: Uuid::new_v4() }, true)), "", "its session opens instead");
     }
 }
