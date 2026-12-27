@@ -41,7 +41,7 @@ pub(super) fn register(r: &mut Router) {
 fn atomic<T>(store: &Store, f: impl FnOnce(&Connection) -> Result<T, RpcError>) -> Result<T, RpcError> {
     store
         .with(|c| {
-            let tx = c.unchecked_transaction()?;
+            let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
             match f(&tx) {
                 Ok(out) => {
                     tx.commit()?;

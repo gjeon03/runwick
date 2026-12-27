@@ -109,7 +109,7 @@ fn restoring_from_another_connection_keeps_the_read_snapshot_and_expires_the_liv
     let mut q =
         PageQuery { search: SearchQuery { text: "만료".into(), limit: 1, ..Default::default() }, after: None };
     d.store
-        .tx(|tx| {
+        .snapshot(|tx| {
             let first = search::page::read_snapshot(&d.store, tx, &q)?;
             assert_eq!(first.hits[0].id, d.ids[4]);
             q.after = first.next;
@@ -128,6 +128,17 @@ fn restoring_from_another_connection_keeps_the_read_snapshot_and_expires_the_liv
     q.after = fresh.next;
     crate::backup::restore::activate(&writer, &backup).unwrap();
     assert!(search::page::read(&d.store, &q).unwrap().stale);
+}
+
+#[test]
+fn searching_does_not_wait_for_another_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live.db");
+    let d = data_in(Store::open(&path).unwrap());
+    let q = PageQuery { search: SearchQuery { text: "만료".into(), limit: 1, ..Default::default() }, after: None };
+    let writer = Store::open(&path).unwrap();
+    let found = writer.tx(|_| search::page::read(&d.store, &q)).unwrap();
+    assert_eq!(found.hits[0].id, d.ids[4]);
 }
 
 #[test]

@@ -128,10 +128,21 @@ impl Store {
         f(&conn)
     }
 
-    /// Run `f` inside a transaction.
-    pub fn tx<T>(&self, f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    /// Run `f` on one unchanging view of the data. Only for reading: it never waits for a writer,
+    /// such as the index check, which can take long.
+    pub fn snapshot<T>(&self, f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// Run `f` inside a transaction that writes. It takes the write lock at once: one that reads first and
+    /// writes later is refused without waiting when another connection wrote in between.
+    pub fn tx<T>(&self, f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let out = f(&tx)?;
         tx.commit()?;
         Ok(out)
@@ -206,6 +217,27 @@ mod tests {
             assert_eq!(error.code, runwick_core::rpc::codes::INTERNAL);
             assert_eq!(error.message, "기록을 저장하지 못했어요. 잠시 후 다시 시도해 주세요");
         }
+    }
+
+    /// The index check writes through its own connection while requests are served.
+    #[test]
+    fn a_transaction_that_reads_first_is_not_refused_by_another_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runwick.db");
+        let store = Store::open(&path).unwrap();
+        let other = Connection::open(&path).unwrap();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let note = |c: &Connection, name: &str| {
+            c.execute("INSERT INTO schema_migrations (name, applied_at) VALUES (?1, '')", [name])
+        };
+        store
+            .tx(|tx| {
+                tx.query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get::<_, i64>(0))?;
+                let _ = note(&other, "other");
+                note(tx, "ours")
+            })
+            .unwrap();
+        note(&other, "other, afterwards").unwrap();
     }
 
     #[test]

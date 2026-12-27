@@ -8,7 +8,7 @@ use rusqlite::{Connection, Transaction, params_from_iter, types::Value};
 use uuid::Uuid;
 
 pub(in crate::records) fn read(store: &Store, q: &PageQuery) -> rusqlite::Result<SearchPage> {
-    store.tx(|tx| read_snapshot(store, tx, q))
+    store.snapshot(|tx| read_snapshot(store, tx, q))
 }
 
 pub(in crate::records) fn read_snapshot(
