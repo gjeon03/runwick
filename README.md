@@ -122,7 +122,7 @@ Codex는 새 실행과 재개 모두 `--no-daemon`으로 시작해, 도구 명�
 
 ## 문서
 
-배포 기준은 **v0.2.3**입니다. [v0.2.3 릴리스](https://github.com/gjeon03/runwick/releases/tag/v0.2.3) · [요청 권한 코드](crates/runwick-host/src/router.rs)
+배포 기준은 **v0.2.4**입니다. [v0.2.4 릴리스](https://github.com/gjeon03/runwick/releases/tag/v0.2.4) · [요청 권한 코드](crates/runwick-host/src/router.rs)
 
 기획 문서와 디자인 시안에는 구현 전 제안이 포함되어 있습니다. 확정된 결정과 구현 상태, 남은 검증은 결정 기록에서 확인할 수 있습니다. [결정 기록](docs/decisions.md)
 
@@ -144,7 +144,7 @@ Codex는 새 실행과 재개 모두 `--no-daemon`으로 시작해, 도구 명�
 - **로컬 검증** — macOS 27.0.1(arm64) 한 대에서 임시 데이터 폴더와 합성 기록으로 대화 검색, 핀 표시, 원래 공간의 대화 원문을 확인했습니다. 대표 화면은 이 개발 빌드에서 캡처했습니다.
 - **실제 CLI 검증** — Claude Code 2.1.319와 codex-cli 0.167.0으로 양방향 위임, Codex 간 위임, 호스트 재시작 후 대화 재개를 확인했습니다. 개발판의 Claude Code 2.1.346 비서는 세션 시작·이동·종료 확인을 통과했습니다. codex-cli 0.177.1 비서는 신뢰 표시가 없는 폴더에서 권한 상승이 거절돼 `ctl`에 연결하지 못했습니다. [협업 시험 기록](docs/decisions.md) · [비서 시험 기록](docs/assistant.md)
 - **원격 연결 검증** — 한 Mac에서 시뮬레이션 기기로 원격 경로를 시험했습니다. 두 Mac 사이 실제 SSH 연결은 실기기 검증이 남아 있습니다.
-- **리눅스 기기** — Ubuntu 24.04(x86_64) 한 대에 실제 SSH로 설치·연결하고, 셸 작업 중 연결을 끊었다가 다시 이어 결과를 확인했습니다. glibc 2.28 이상이 필요하며(Alpine 제외), ARM64용 파일은 빌드만 하고 실행해 보지 않았습니다. 리눅스에서 창을 띄우는 것은 지원하지 않습니다. 로그아웃할 때 사용자 프로세스를 끝내도록 설정한 서버(`KillUserProcesses=yes`)에서는 연결이 끊기면 실행도 끝날 수 있습니다.
+- **리눅스 기기** — Ubuntu 24.04(x86_64) 한 대에 실제 SSH로 설치·연결하고, 셸 작업 중 연결을 끊었다가 다시 이어 결과를 확인했습니다. Claude Code 2.1.358과 codex-cli 0.164.0의 채팅 답변과 기록 저장, 실행이 있는 이전 버전의 업데이트도 확인했습니다. glibc 2.28 이상이 필요하며(Alpine 제외), ARM64용 파일은 빌드만 하고 실행해 보지 않았습니다. 리눅스에서 창을 띄우는 것은 지원하지 않습니다. 로그아웃할 때 사용자 프로세스를 끝내도록 설정한 서버(`KillUserProcesses=yes`)에서는 연결이 끊기면 실행도 끝날 수 있습니다.
 - **세션 새로고침 검증** — 설정을 바꾼 뒤 새로고침하는 경로의 Claude Code `--resume`은 가짜 CLI로 시험했습니다. 이 설정 변경 경로는 실제 CLI 검증이 남아 있습니다.
 - **분리된 프로세스** — 실행 종료 시 세션에서 완전히 떨어져 나간 프로그램은 종료하지 않고 **계속 실행 중**으로 알립니다. 새 Codex 실행은 공유 서버를 사용하지 않아 자식 도구·MCP 서버가 종료 대상 계보에 포함됩니다. 다른 실행의 공유 서버는 건드리지 않습니다. 다만 Apple 기본 프로그램(예: `/usr/bin/perl`)으로 떨어져 나간 경우에는 macOS가 정보를 숨겨 알리지 못합니다.
 - **Git 설정 경쟁** — 호스트가 저장소 설정의 실행 항목을 끄더라도, 같은 순간에 설정 파일을 바꿔 치는 경쟁은 완전히 막지 못합니다. 해당 폴더에 쓸 수 있는 프로그램이 계속 경쟁하는 경우에 해당합니다.
@@ -165,6 +165,6 @@ Runwick is a macOS-native workroom for Claude Code, Codex, and shell sessions, b
 - Browse a daily timeline of sessions, pins, commits, files, and collaboration, then pick up where you left off. Runwick does not analyze records with AI.
 - Delegate work between CLIs and separate work with Git worktrees.
 - Back up and sync records through a private GitHub repository, excluding stored secrets.
-- Access another Mac's workspaces over SSH; real two-Mac connectivity still needs validation.
+- Use another Mac's or a Linux computer's workspaces over SSH; the app installs a windowless Runwick on Linux. Real two-Mac connectivity still needs validation.
 
 **Install:** Download the ZIP from [Releases](https://github.com/gjeon03/runwick/releases), move `Runwick.app` to `/Applications`, then right-click → Open on first launch (ad-hoc signed; not notarized). If blocked, run `xattr -dr com.apple.quarantine /Applications/Runwick.app`. The ZIP contains an Apple Silicon (arm64) binary for macOS 11+. It requires separately installed Claude Code and/or Codex CLI to use those tools. See [known limitations](#알려진-한계) before use.

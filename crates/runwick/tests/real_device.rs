@@ -155,10 +155,13 @@ fn a_device_is_a_window_away_and_keeps_its_runs() {
     w.call::<HostShutdown>(ShutdownParams { stop_runs: true }).unwrap();
 }
 
-/// Sends one short question to the real Claude Code there. `RW_DEVICE_FOLDER`: an empty folder.
+/// Sends one short question to the real CLI there (`RW_DEVICE_TOOL=codex`, else Claude Code; with
+/// `RW_DEVICE_CHAT=1` as a chat). `RW_DEVICE_FOLDER`: an empty folder.
 #[test]
 #[ignore = "asks the real CLI on a device (RW_DEVICE, RW_DEVICE_FOLDER)"]
-fn claude_code_answers_on_a_device_and_is_recorded() {
+fn a_cli_answers_on_a_device_and_is_recorded() {
+    let tool = if std::env::var("RW_DEVICE_TOOL").is_ok_and(|t| t == "codex") { Tool::Codex } else { Tool::Claude };
+    let chat = std::env::var("RW_DEVICE_CHAT").is_ok_and(|v| v == "1");
     let device = std::env::var("RW_DEVICE").expect("RW_DEVICE");
     let exe = std::env::var("RW_DEVICE_EXE").expect("RW_DEVICE_EXE");
     let mut w = Window::open(&device, &exe);
@@ -166,14 +169,14 @@ fn claude_code_answers_on_a_device_and_is_recorded() {
     let opened = w.call::<ProjectsOpen>(OpenFolder { path }).unwrap();
     let start = StartSession {
         workspace_id: opened.workspace.id,
-        tool: Tool::Claude,
+        tool,
         title: None,
         initial_prompt: Some("What is 6000+789? Answer with the number only.".into()),
         parent_id: None,
         role: None,
         cols: 100,
         rows: 30,
-        chat: false,
+        chat,
     };
     let id = w.call::<SessionsStart>(start).unwrap().session.id;
     w.call::<SessionsAttach>(Attach { id, cols: 100, rows: 30, interactive: true }).unwrap();
