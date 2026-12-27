@@ -1,13 +1,14 @@
 //! Checks for adding a device, each a blocking call for a background thread: where the SSH
 //! address leads, whether it answers, the host key, logging in, and whether Runwick is ready
-//! there (with an optional copy of this computer's executable when the platform matches).
+//! there (with an optional copy: this computer's executable when the platform matches, or the
+//! windowless one the app carries for Linux).
 //! Nothing here changes SSH settings; a first-seen host key is remembered by ssh itself
 //! (`StrictHostKeyChecking=accept-new`) only after the person confirmed its fingerprint.
 
 use super::proc;
 use super::ssh::{self, Failure, Kind, SshOpts, sh_quote};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -214,7 +215,8 @@ impl Platform {
             other => other,
         };
         let arch = match self.arch.as_str() {
-            "aarch64" => "Apple 실리콘·ARM",
+            "aarch64" if self.os == "macos" => "Apple 실리콘",
+            "aarch64" => "ARM64",
             "x86_64" => "x86_64",
             other => other,
         };
@@ -282,9 +284,45 @@ pub fn find_runwick(target: &str, port: Option<u16>) -> Result<Option<Installed>
     Ok(parse_find(&out.stdout))
 }
 
-/// Copy this computer's executable to `~/.runwick/bin/runwick` on the device (same platform
-/// only; the caller checks). Replaces it atomically and returns what runs there now.
-pub fn install(target: &str, port: Option<u16>, local_exe: &Path) -> Result<Installed, Failure> {
+/// A Runwick of this version for a device.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// This computer's own executable.
+    Same(PathBuf),
+    /// One without a window for another platform, gzipped, from the app's bundle.
+    Packed(PathBuf),
+}
+
+impl Source {
+    /// What can be installed on a device of `platform`. `exe`: this computer's executable.
+    pub fn find(platform: &Platform, exe: &Path) -> Option<Source> {
+        if *platform == Platform::local() {
+            return Some(Source::Same(exe.to_path_buf()));
+        }
+        // Runwick.app/Contents/MacOS/runwick → Contents/Resources/devices
+        let file = format!("runwick-{}-{}.gz", platform.os, platform.arch);
+        let packed = exe.canonicalize().ok()?.parent()?.with_file_name("Resources").join("devices").join(file);
+        packed.is_file().then_some(Source::Packed(packed))
+    }
+}
+
+/// Unpacks (when packed), makes it executable, replaces the old one atomically, and shows what
+/// runs there now. A packed file that arrived damaged replaces nothing.
+fn finish_script(packed: bool) -> String {
+    let unpack =
+        if packed { "gzip -dc runwick.partial.gz > runwick.partial && rm -f runwick.partial.gz && " } else { "" };
+    format!(
+        "cd \"$HOME/.runwick/bin\" && {unpack}chmod 755 runwick.partial && mv -f runwick.partial runwick && echo \"$HOME/.runwick/bin/runwick\" && ./runwick --version"
+    )
+}
+
+/// Put `source` at `~/.runwick/bin/runwick` on the device (the caller chose it for the device's
+/// platform). Replaces it atomically and returns what runs there now.
+pub fn install(target: &str, port: Option<u16>, source: &Source) -> Result<Installed, Failure> {
+    let (file, packed) = match source {
+        Source::Same(p) => (p, false),
+        Source::Packed(p) => (p, true),
+    };
     let o = SshOpts::default();
     let prep = run_ssh(target, port, &o, "mkdir -p \"$HOME/.runwick/bin\"", Duration::from_secs(20))?;
     if !prep.ok() {
@@ -295,7 +333,8 @@ pub fn install(target: &str, port: Option<u16>, local_exe: &Path) -> Result<Inst
     if let Some(p) = port {
         c.args(["-P", &p.to_string()]);
     }
-    c.arg("--").arg(local_exe).arg(format!("{}:.runwick/bin/runwick.partial", scp_host(target)));
+    let partial = if packed { "runwick.partial.gz" } else { "runwick.partial" };
+    c.arg("--").arg(file).arg(format!("{}:.runwick/bin/{partial}", scp_host(target)));
     let out = proc::run(c, None, Duration::from_secs(300))
         .map_err(|e| Failure::new(Kind::Other, format!("scp를 실행하지 못했어요: {e}")))?;
     if !out.ok() {
@@ -303,8 +342,8 @@ pub fn install(target: &str, port: Option<u16>, local_exe: &Path) -> Result<Inst
             ssh::classify(&out.stderr, out.code).unwrap_or_else(|| Failure::new(Kind::Other, "복사하지 못했어요"))
         );
     }
-    let finish = "cd \"$HOME/.runwick/bin\" && chmod 755 runwick.partial && mv -f runwick.partial runwick && echo \"$HOME/.runwick/bin/runwick\" && ./runwick --version";
-    let out = run_ssh(target, port, &o, finish, Duration::from_secs(30))?;
+    let finish = format!("sh -c {}", sh_quote(&finish_script(packed)));
+    let out = run_ssh(target, port, &o, &finish, Duration::from_secs(30))?;
     match (out.ok(), parse_find(&out.stdout)) {
         (true, Some(i)) => Ok(i),
         _ => Err(ssh::classify(&out.stderr, out.code)
@@ -380,6 +419,51 @@ mod tests {
         assert_eq!(parse_find("RUNWICK_MISSING\n"), None);
         assert_eq!(parse_find(""), None);
         assert!(FIND.contains("\"$HOME/.runwick/bin/runwick\"") && !FIND.contains('\''), "safe inside sh -c '…'");
+    }
+
+    #[test]
+    fn a_device_gets_a_runwick_for_its_platform() {
+        let d = tempdir();
+        let exe = d.join("Runwick.app/Contents/MacOS/runwick");
+        let devices = d.join("Runwick.app/Contents/Resources/devices");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&devices).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        let packed = devices.join("runwick-linux-x86_64.gz");
+        std::fs::write(&packed, "").unwrap();
+        let find = |s, m| Source::find(&Platform::from_uname(s, m), &exe);
+        assert_eq!(Source::find(&Platform::local(), &exe), Some(Source::Same(exe.clone())));
+        assert_eq!(find("Linux", "x86_64"), Some(Source::Packed(packed)));
+        assert_eq!(find("Linux", "riscv64"), None);
+        assert_eq!(find("FreeBSD", "amd64"), None);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn installing_replaces_the_old_one_only_with_a_whole_new_one() {
+        let home = tempdir();
+        let bin = home.join(".runwick/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let run = |packed| {
+            let o = Command::new("/bin/sh").args(["-c", &finish_script(packed)]).env("HOME", &home).output().unwrap();
+            (o.status.success(), parse_find(&String::from_utf8_lossy(&o.stdout)))
+        };
+        let new = |v: &str| format!("#!/bin/sh\necho runwick {v}\n");
+        std::fs::write(bin.join("runwick.partial"), new("1.0.0")).unwrap();
+        assert_eq!(run(false).1.unwrap().version, "1.0.0");
+        std::fs::write(bin.join("runwick.partial"), new("2.0.0")).unwrap();
+        assert!(Command::new("gzip").arg(bin.join("runwick.partial")).status().unwrap().success());
+        assert_eq!(run(true).1.unwrap().version, "2.0.0");
+        std::fs::write(bin.join("runwick.partial.gz"), "cut off").unwrap();
+        assert!(!run(true).0);
+        assert_eq!(std::fs::read_to_string(bin.join("runwick")).unwrap(), new("2.0.0"));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    fn tempdir() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("runwick-probe-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&d).unwrap();
+        d.canonicalize().unwrap()
     }
 
     #[test]

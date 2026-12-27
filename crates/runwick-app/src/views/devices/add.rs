@@ -6,7 +6,7 @@
 use super::{Mark, background, card, card_head, check_row, mark, small_button};
 use crate::App;
 use crate::client::{ConnState, HostKey};
-use crate::remote::probe::{self, HostKey as SshKey, Installed, Platform, Resolved};
+use crate::remote::probe::{self, HostKey as SshKey, Installed, Platform, Resolved, Source};
 use crate::remote::ssh::{self, Failure, Route};
 use crate::remote::tailscale::{self, Found, Peer};
 use crate::remote::{self};
@@ -885,6 +885,8 @@ fn find_runwick(app: &mut App, ctx: &egui::Context) {
 fn install(app: &mut App, ctx: &egui::Context) {
     let exe = app.exe.clone();
     let Some(f) = flow(app) else { return };
+    let Check::Ok(platform) = &f.login else { return };
+    let Some(source) = Source::find(platform, &exe) else { return };
     let (target, port, id) = (f.target.clone(), f.port, f.id);
     remote::forget(app, id);
     if let Some(f) = flow(app) {
@@ -894,7 +896,7 @@ fn install(app: &mut App, ctx: &egui::Context) {
     bg(
         app,
         ctx,
-        move || probe::install(&target, port, &exe),
+        move || probe::install(&target, port, &source),
         |app, res| {
             let Some(f) = flow(app) else { return };
             f.ready = match res {
@@ -952,7 +954,17 @@ fn prepare(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
     let problem = identity_problem(app, id);
     let connected = conn.is_connected() && problem.is_none();
     let tools = if connected { app.hub.query::<ToolsList>(host, &ToolsQuery::default()).data } else { None };
-    let platform_ok = flow(app).is_some_and(|f| matches!(&f.login, Check::Ok(p) if *p == Platform::local()));
+    let exe = app.exe.clone();
+    let source = flow(app).and_then(|f| match &f.login {
+        Check::Ok(p) => Source::find(p, &exe),
+        _ => None,
+    });
+    let platform_ok = source.is_some();
+    // Which Runwick would be copied.
+    let copy = match &source {
+        Some(Source::Packed(_)) => format!("{}용 Runwick {}", platform_name(app), runwick_core::VERSION),
+        _ => format!("이 컴퓨터의 Runwick {}", runwick_core::VERSION),
+    };
     let Some(f) = flow(app) else { return };
     if connected && f.connected_at.is_none() {
         f.connected_at = Some(std::time::Instant::now());
@@ -984,9 +996,7 @@ fn prepare(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
             ui,
             Mark::Ask,
             "Runwick이 없어요",
-            &format!(
-                "실행을 유지하려면 {name}에 Runwick이 필요해요. 이 컴퓨터의 Runwick {ours}을 ~/.runwick/bin에 복사해요."
-            ),
+            &format!("실행을 유지하려면 {name}에 Runwick이 필요해요. {copy}을 ~/.runwick/bin에 복사해요."),
             |ui| {
                 act_install |= small_button(ui, "설치").clicked();
             },
@@ -1008,7 +1018,7 @@ fn prepare(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
             Mark::Ask,
             &format!("Runwick 버전이 달라요 · {name} {} · 이 컴퓨터 {ours}", i.version),
             &if platform_ok {
-                format!("같은 버전이어야 연결해요. 이 컴퓨터의 Runwick {ours}을 ~/.runwick/bin에 복사할 수 있어요.")
+                format!("같은 버전이어야 연결해요. {copy}을 ~/.runwick/bin에 복사할 수 있어요.")
             } else {
                 format!("같은 버전이어야 연결해요. {name}의 Runwick을 {ours}로 바꾼 뒤 다시 확인하세요.")
             },
@@ -1087,6 +1097,15 @@ fn prepare(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
     } else if next && let Some(f) = flow(app) {
         f.step = Step::Folder;
     }
+}
+
+/// The device's system as the person knows it (`Linux`).
+fn platform_name(app: &mut App) -> String {
+    let label = flow(app).and_then(|f| match &f.login {
+        Check::Ok(p) => Some(p.label()),
+        _ => None,
+    });
+    label.and_then(|l| l.split(" · ").next().map(str::to_string)).unwrap_or_default()
 }
 
 fn tool_line(t: &runwick_core::api::tools::ToolInfo, name: &str) -> (Mark, String, String) {

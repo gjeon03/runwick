@@ -229,7 +229,7 @@ fn has_sshd_ancestor(pid: u32) -> bool {
             Some(p) if p > 1 && p != cur => cur = p,
             _ => return false,
         }
-        if proc::name(cur).is_some_and(|n| n.starts_with("sshd")) {
+        if proc::is_sshd(cur) {
             return true;
         }
     }
@@ -396,6 +396,26 @@ pub(crate) mod proc {
         Some(std::fs::canonicalize(&p).unwrap_or(p))
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn is_sshd(pid: u32) -> bool {
+        name(pid).is_some_and(|n| n.starts_with("sshd"))
+    }
+
+    /// Linux hides the executable of `sshd` from other users, and any program can call itself
+    /// that. The part of `sshd` that logged the person in runs as root, which a program cannot.
+    #[cfg(not(target_os = "macos"))]
+    pub fn is_sshd(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/status")).is_ok_and(|s| root_sshd(&s))
+    }
+
+    /// `/proc/<pid>/status` of an `sshd` (also `sshd-session`) whose real user is root.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn root_sshd(status: &str) -> bool {
+        let field = |name: &str| status.lines().find_map(|l| l.strip_prefix(name)).map(str::trim);
+        field("Name:").is_some_and(|n| n.starts_with("sshd"))
+            && field("Uid:").is_some_and(|u| u.split_whitespace().next() == Some("0"))
+    }
+
     /// File name of the executable of `pid`.
     pub fn name(pid: u32) -> Option<String> {
         exe(pid).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -517,6 +537,17 @@ mod tests {
         std::fs::write(&shorter, &other[..last]).unwrap();
         assert!(!binary::same_as_host(&shorter));
         assert!(!binary::same_as_host(&d.path().join("missing")));
+    }
+
+    #[test]
+    fn on_linux_only_an_sshd_of_root_counts_as_a_login() {
+        let status = |name: &str, uid: &str| format!("Name:\t{name}\nUmask:\t0022\nPid:\t7\nUid:\t{uid}\nGid:\t0\n");
+        assert!(proc::root_sshd(&status("sshd", "0\t0\t0\t0")));
+        assert!(proc::root_sshd(&status("sshd-session", "0\t0\t0\t0")));
+        assert!(!proc::root_sshd(&status("sshd", "1000\t1000\t1000\t1000")), "any program can take the name");
+        assert!(!proc::root_sshd(&status("sshd", "1000\t0\t0\t0")), "started by a person");
+        assert!(!proc::root_sshd(&status("systemd", "0\t0\t0\t0")));
+        assert!(!proc::root_sshd(""));
     }
 
     #[test]

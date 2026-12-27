@@ -2,7 +2,7 @@
 # Check, build and package a release on this Mac.
 #   sh scripts/release.sh <notes.md>            everything except publishing; files land in dist/
 #   sh scripts/release.sh <notes.md> --publish  also push main and the tag, and create the release
-# The version is the one in Cargo.toml: raise and commit it first.
+# Needs the tools named in scripts/build-linux-host.sh. The version is the one in Cargo.toml: raise and commit it first.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -32,6 +32,7 @@ fi
 
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy -p runwick --no-default-features --all-targets --locked -- -D warnings
 # The tests must not touch the real data.
 TEST_HOME=$(mktemp -d "${TMPDIR:-/tmp}/runwick-release.XXXXXX")
 trap 'rm -rf "$TEST_HOME"' EXIT

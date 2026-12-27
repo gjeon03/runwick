@@ -2,6 +2,8 @@
 # Build Runwick (release) and assemble dist/Runwick.app.
 #   sh scripts/bundle-macos.sh            build and bundle
 #   sh scripts/bundle-macos.sh --no-build bundle the existing release binary
+# The app carries a windowless Runwick for Linux devices (scripts/build-linux-host.sh), which it
+# copies to a device when the person adds one.
 # The app icon comes from assets/icons/AppIcon.icns (regenerate with scripts/render-icons.sh).
 # The bundle is signed ad hoc with the hardened runtime (no entitlements): the system then refuses
 # DYLD_* injection and unsigned libraries, so no other program can run code as Runwick (the host
@@ -22,6 +24,7 @@ VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/
 [ -n "$VERSION" ] || { echo "could not read the version from Cargo.toml" >&2; exit 1; }
 
 if [ "$BUILD" = 1 ]; then
+  sh "$ROOT/scripts/build-linux-host.sh"
   export MACOSX_DEPLOYMENT_TARGET=11.0
   # Panic messages name source files: without this they carry the home folder of whoever builds.
   export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$ROOT=/runwick"
@@ -29,6 +32,12 @@ if [ "$BUILD" = 1 ]; then
 fi
 BIN="$TARGET_DIR/release/runwick"
 [ -x "$BIN" ] || { echo "missing $BIN (build first)" >&2; exit 1; }
+for arch in x86_64 aarch64; do
+  packed="$TARGET_DIR/devices/runwick-linux-$arch.gz"
+  [ -f "$packed" ] || { echo "missing $packed (build first)" >&2; exit 1; }
+  # A device must run the same version as the app.
+  gzip -dc "$packed" | grep -a -q -F "$VERSION" || { echo "$packed is not version $VERSION" >&2; exit 1; }
+done
 
 # Verification hooks (scripted input, snapshots, injected UI state) exist only in debug builds.
 # A release binary that still names one must not ship; checked before dist/ is touched.
@@ -50,6 +59,9 @@ command rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/runwick"
 cp "$ROOT/assets/icons/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+mkdir "$APP/Contents/Resources/devices"
+cp "$TARGET_DIR/devices/runwick-linux-x86_64.gz" "$TARGET_DIR/devices/runwick-linux-aarch64.gz" \
+  "$APP/Contents/Resources/devices/"
 printf 'APPL????' >"$APP/Contents/PkgInfo"
 cat >"$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

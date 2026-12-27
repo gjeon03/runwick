@@ -240,6 +240,7 @@ fn a_window_of_another_build_is_told_why_and_may_restart_the_host() {
 // Keep title changes coming until the window shows its first complete list. Then let
 // the coalesced refresh catch up with the final rename. The socket carries real RPCs
 // and the host's actual changed notifications.
+#[cfg(feature = "window")]
 fn browse_while_titles_change(hub: &mut runwick_app::client::Hub) {
     use runwick_app::client::HostKey;
     use runwick_core::api::sessions::{SessionQuery, SessionUpdate, SessionsUpdate};
@@ -297,6 +298,7 @@ fn browse_while_titles_change(hub: &mut runwick_app::client::Hub) {
 }
 
 // A separate process binds the window's LocalTransport and token to this synthetic home.
+#[cfg(feature = "window")]
 #[test]
 #[ignore]
 fn helper_large_session_window() {
@@ -346,6 +348,7 @@ fn helper_large_session_window() {
     fresh_window.disconnect(HostKey::Local);
 }
 
+#[cfg(feature = "window")]
 #[test]
 fn window_lists_all_32k_sessions_in_one_workspace_and_its_archive() {
     use runwick_host::{projects, store::Store};

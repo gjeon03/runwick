@@ -7,6 +7,7 @@
 mod agent;
 mod ctl;
 mod import;
+#[cfg(feature = "window")]
 mod menubar;
 
 use clap::{Parser, Subcommand};
@@ -32,6 +33,7 @@ enum Command {
         #[arg(long)]
         stdio: bool,
     },
+    #[cfg(feature = "window")]
     /// Show running work in the macOS menu bar while the window is closed (started by the app).
     Menubar(menubar::MenubarArgs),
     /// Runwick 비서가 Runwick을 다루는 명령 / How the Runwick assistant operates Runwick (assistant only)
@@ -51,6 +53,15 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse_from(std::env::args_os().filter(|a| !a.to_string_lossy().starts_with("-psn_")));
     let exe = std::env::current_exe()?;
     match cli.command {
+        #[cfg(not(feature = "window"))]
+        None => {
+            eprintln!(
+                "이 Runwick에는 창이 없어요. 다른 컴퓨터의 Runwick에서 ‘기기 추가’로 연결해 주세요.\n\
+                 This Runwick has no window. Connect from Runwick on another computer (add a device)."
+            );
+            std::process::exit(2)
+        }
+        #[cfg(feature = "window")]
         None => {
             if let Some(what) = cli.open.as_deref() {
                 match runwick_app::presence::OpenRequest::parse(what) {
@@ -67,6 +78,7 @@ fn main() -> anyhow::Result<()> {
             }
             runwick_host::run()
         }
+        #[cfg(feature = "window")]
         Some(Command::Menubar(args)) => menubar::run(&exe, args),
         Some(Command::Ctl { cmd }) => std::process::exit(ctl::run(cmd)),
         Some(Command::Import) => std::process::exit(import::run()),
