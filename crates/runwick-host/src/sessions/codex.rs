@@ -146,13 +146,19 @@ fn primary_thread(open: &WritableFile, cwd: &Path) -> Option<Option<Uuid>> {
     open.path.file_name()?.to_str()?.ends_with(&format!("-{id}.jsonl")).then_some(Some(id))
 }
 
-/// Regular files `pid` has open for writing; `None` when that could not be read.
+/// Files `pid` has open for writing; `None` when that could not be read. One without a file any
+/// more is left out: Codex's server keeps the terminal it was started from, also a closed one.
 pub fn open_for_writing(pid: u32) -> Option<Vec<PathBuf>> {
-    writable_files(pid).map(|files| files.into_iter().map(|f| f.path).collect())
+    list_writable(pid, true).map(|files| files.into_iter().map(|f| f.path).collect())
+}
+
+/// `None` unless every file could be read.
+fn writable_files(pid: u32) -> Option<Vec<WritableFile>> {
+    list_writable(pid, false)
 }
 
 #[cfg(target_os = "macos")]
-fn writable_files(pid: u32) -> Option<Vec<WritableFile>> {
+fn list_writable(pid: u32, skip_unreadable: bool) -> Option<Vec<WritableFile>> {
     use std::mem::{size_of, size_of_val};
     use std::os::unix::ffi::OsStrExt;
 
@@ -198,6 +204,9 @@ fn writable_files(pid: u32) -> Option<Vec<WritableFile>> {
             )
         };
         if got != size {
+            if skip_unreadable {
+                continue;
+            }
             return None;
         }
         if info.open_flags & FWRITE == 0 {
@@ -217,27 +226,32 @@ fn writable_files(pid: u32) -> Option<Vec<WritableFile>> {
 }
 
 #[cfg(target_os = "linux")]
-fn writable_files(pid: u32) -> Option<Vec<WritableFile>> {
+fn list_writable(pid: u32, skip_unreadable: bool) -> Option<Vec<WritableFile>> {
     let base = PathBuf::from(format!("/proc/{pid}"));
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(base.join("fd")).ok()? {
-        let fd = entry.ok()?;
+    // Outer `None`: cannot be read, inner `None`: not a file it writes.
+    let writable = |fd: std::fs::DirEntry| -> Option<Option<WritableFile>> {
         let flags = std::fs::read_to_string(base.join("fdinfo").join(fd.file_name())).ok()?;
         let raw = flags.lines().find_map(|l| l.strip_prefix("flags:"))?;
         if u32::from_str_radix(raw.trim(), 8).ok()? & libc::O_ACCMODE as u32 == libc::O_RDONLY as u32 {
-            continue;
+            return Some(None);
         }
         let path = std::fs::read_link(fd.path()).ok()?;
         let metadata = std::fs::metadata(fd.path()).ok()?;
-        if metadata.is_file() {
-            files.push(WritableFile { path, dev: metadata.dev(), ino: metadata.ino() });
+        Some(metadata.is_file().then(|| WritableFile { path, dev: metadata.dev(), ino: metadata.ino() }))
+    };
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(base.join("fd")).ok()? {
+        match entry.ok().and_then(writable) {
+            Some(file) => files.extend(file),
+            None if skip_unreadable => {}
+            None => return None,
         }
     }
     Some(files)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn writable_files(_: u32) -> Option<Vec<WritableFile>> {
+fn list_writable(_: u32, _: bool) -> Option<Vec<WritableFile>> {
     None
 }
 

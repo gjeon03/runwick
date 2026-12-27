@@ -2,8 +2,9 @@
 //! does not look as expected counts as "cannot tell", never as "not running".
 //!
 //! - Claude Code writes `<config>/sessions/<pid>.json` for each running CLI.
-//! - Codex keeps the transcript of its conversation open for writing. With its shared background
-//!   server it is the server that does, also after the terminal's CLI ended.
+//! - Codex holds a lock file for its conversation, and the transcript open for writing once it
+//!   writes. Usually its shared background server does, for as long as a terminal shows the conversation and one more minute
+//!   (`thread_unload_delay_secs`). Until then Codex itself refuses to go on elsewhere.
 
 use crate::gui_token::proc as process;
 use crate::records::locate::Roots;
@@ -19,61 +20,54 @@ const START_SLACK_MS: u64 = 2_000;
 /// Parent processes looked at, at most.
 const MAX_DEPTH: usize = 32;
 
-/// Subcommands of Codex without a terminal of a person. A server can hold conversations that are
-/// long over, and one of a terminal it does not show.
-const CODEX_PROGRAMS: &[&str] = &["app-server", "exec-server", "remote-control", "mcp-server", "exec", "e"];
+/// The conversation Codex runs a command for, in the environment of the command.
+const CODEX_THREAD: &str = "CODEX_THREAD_ID=";
 
 /// The CLIs running on this computer at one moment.
 #[derive(Default)]
 pub struct Scan {
-    held: HashMap<(Tool, String), Running>,
+    held: HashSet<(Tool, String)>,
     /// Conversations a run of Runwick has open, also one it changed to by itself (`/clear`).
     ours: HashMap<(Tool, String), SessionId>,
-    /// Folders of CLIs that say nothing (usable) about their conversation.
-    silent: Vec<(Tool, PathBuf)>,
+    /// Folders of Claude Codes that say nothing (usable) about their conversation. (A Codex without
+    /// one leaves it to its server.)
+    silent: Vec<PathBuf>,
+    /// There is a Codex whose files cannot be read.
+    closed: bool,
 }
 
 impl Scan {
     /// `runs`: the processes of Runwick's own runs.
     pub fn now(roots: &Roots, runs: &HashMap<u32, SessionId>) -> Self {
         let mut scan = Scan::default();
-        let clis: Vec<(u32, Tool)> = pty::all_pids().into_iter().filter_map(|pid| Some((pid, cli(pid)?))).collect();
-        // The npm launcher of Codex only waits for the program it started.
-        let launchers: HashSet<u32> = clis
-            .iter()
-            .filter(|(_, t)| *t == Tool::Codex)
-            .filter_map(|(pid, _)| crate::collab::parent_pid(*pid))
-            .collect();
-        for (pid, tool) in clis {
-            let program = tool == Tool::Codex && codex_program(pid);
-            let state = if program { Running::Unknown } else { Running::Yes };
-            let open = conversations(roots, tool, pid).unwrap_or_default();
+        for (pid, tool) in pty::all_pids().into_iter().filter_map(|pid| Some((pid, cli(pid)?))) {
+            let open = conversations(roots, tool, pid);
+            // One that just ended has no files either.
+            scan.closed |= tool == Tool::Codex && open.is_none() && pty::proc(pid).is_some();
+            let open = open.unwrap_or_default();
             let run = above(pid).find_map(|p| runs.get(&p));
-            if open.is_empty() && run.is_none() && !program && !launchers.contains(&pid) {
-                scan.silent.extend(folder(pid).map(|dir| (tool, real(&dir))));
+            if open.is_empty() && run.is_none() && tool == Tool::Claude {
+                scan.silent.extend(folder(pid).map(|dir| real(&dir)));
             }
             for id in open {
-                scan.hold(tool, id, state, run);
+                scan.hold(tool, id, run);
             }
         }
         // A file of Claude Code counts whatever its process is called.
         for pid in claude_pids(roots) {
             if let Some(id) = claude_conversation(roots, pid) {
-                scan.hold(Tool::Claude, id, Running::Yes, above(pid).find_map(|p| runs.get(&p)));
+                scan.hold(Tool::Claude, id, above(pid).find_map(|p| runs.get(&p)));
             }
         }
         scan
     }
 
-    fn hold(&mut self, tool: Tool, id: String, state: Running, run: Option<&SessionId>) {
+    fn hold(&mut self, tool: Tool, id: String, run: Option<&SessionId>) {
         let key = (tool, id);
         if let Some(session) = run {
             self.ours.insert(key.clone(), *session);
         }
-        let known = self.held.entry(key).or_insert(state);
-        if state == Running::Yes {
-            *known = state;
-        }
+        self.held.insert(key);
     }
 
     /// The Runwick session that has the conversation open.
@@ -82,33 +76,31 @@ impl Scan {
     }
 
     pub fn of(&self, tool: Tool, conversation: &str, cwd: &str) -> Running {
-        if let Some(state) = self.held.get(&(tool, conversation.to_string())) {
-            return *state;
+        if self.held.contains(&(tool, conversation.to_string())) {
+            return Running::Yes;
         }
-        let cwd = real(Path::new(cwd));
-        if self.silent.iter().any(|(t, dir)| *t == tool && *dir == cwd) { Running::Unknown } else { Running::No }
+        let doubt = if tool == Tool::Claude { self.silent.contains(&real(Path::new(cwd))) } else { self.closed };
+        if doubt { Running::Unknown } else { Running::No }
     }
 }
 
 /// The CLI above process `pid` and the conversation it has open: `Err` with the CLI when it has
 /// none that is certain, `None` outside every CLI.
-pub fn conversation_above(roots: &Roots, pid: u32) -> Option<Result<(Tool, String), Tool>> {
-    let (tool, pid) = above(pid).find_map(|p| Some((cli(p)?, p)))?;
-    let mut ids = conversations(roots, tool, pid).unwrap_or_default().into_iter();
-    Some(match (ids.next(), ids.next()) {
-        (Some(id), None) => Ok((tool, id)),
-        _ => Err(tool),
-    })
+pub fn conversation_above(roots: &Roots, caller: u32) -> Option<Result<(Tool, String), Tool>> {
+    let (tool, pid) = above(caller).find_map(|p| Some((cli(p)?, p)))?;
+    let mut open = conversations(roots, tool, pid).unwrap_or_default();
+    if open.len() > 1 {
+        // The server of several terminals. The caller only chooses among what it really has open.
+        let env = process::cmdline(caller).map(|(_, env)| env).unwrap_or_default();
+        let named = env.iter().find_map(|v| v.strip_prefix(CODEX_THREAD));
+        open.retain(|id| named == Some(id.as_str()));
+    }
+    Some(open.into_iter().next().map(|id| (tool, id)).ok_or(tool))
 }
 
 /// As the disk spells it: the same name can be written in composed or separate letters.
 fn real(dir: &Path) -> PathBuf {
     dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
-}
-
-fn codex_program(pid: u32) -> bool {
-    let args = process::cmdline(pid).map(|(args, _)| args).unwrap_or_default();
-    args.iter().skip(1).any(|a| CODEX_PROGRAMS.contains(&a.as_str()))
 }
 
 fn above(pid: u32) -> impl Iterator<Item = u32> {
@@ -167,11 +159,19 @@ fn claude_conversation(roots: &Roots, pid: u32) -> Option<String> {
 fn codex_conversations(roots: &Roots, pid: u32) -> Option<HashSet<String>> {
     let files = open_for_writing(pid)?;
     let root = roots.codex.canonicalize().unwrap_or_else(|_| roots.codex.clone());
+    let locks = root.with_file_name("thread-writer-locks");
     let id = |path: &PathBuf| {
-        let name = path.file_name()?.to_str()?.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
-        // `<date>-<uuid>`
-        let id = name.get(name.len().checked_sub(36)?..)?;
-        (path.starts_with(&root)).then(|| Uuid::parse_str(id).ok())?.map(|id| id.to_string())
+        let name = path.file_name()?.to_str()?;
+        let id = if path.starts_with(&locks) {
+            name.strip_suffix(".lock")?
+        } else if path.starts_with(&root) {
+            // `<date>-<uuid>`
+            let name = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+            name.get(name.len().checked_sub(36)?..)?
+        } else {
+            return None;
+        };
+        Uuid::parse_str(id).ok().map(|id| id.to_string())
     };
     Some(files.iter().filter_map(id).collect())
 }
@@ -321,23 +321,100 @@ mod tests {
         assert_eq!(h.state(Tool::Codex), Running::No);
     }
 
+    /// A conversation opened again is locked at once; its transcript opens with the next message.
     #[test]
-    fn a_codex_server_cannot_tell_whether_the_terminal_ended() {
+    fn codex_runs_while_it_holds_the_lock() {
+        let h = Home::new();
+        let locks = h.roots.codex.with_file_name("thread-writer-locks");
+        std::fs::create_dir_all(&locks).unwrap();
+        let file = locks.join(format!("{A}.lock"));
+        let cli = h.cli("codex", &[file.to_str().unwrap()]);
+        assert_eq!(h.state(Tool::Codex), Running::Yes);
+        drop(cli);
+        assert_eq!(h.state(Tool::Codex), Running::No);
+    }
+
+    /// As the server is after the terminal that started it closed.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_codex_with_the_handle_of_a_closed_terminal_is_still_read() {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        unsafe extern "C" {
+            fn revoke(path: *const libc::c_char) -> libc::c_int;
+        }
         let h = Home::new();
         let file = h.roots.codex.join(format!("rollout-2026-12-28T10-00-00-{A}.jsonl"));
-        std::fs::write(&file, "").unwrap();
-        let server = h.cli("codex", &[file.to_str().unwrap(), "app-server"]);
-        assert_eq!(h.state(Tool::Codex), Running::Unknown);
-        drop(server);
-        let _idle = h.cli("codex", &["", "app-server"]);
-        assert_eq!(h.state(Tool::Codex), Running::No, "a server without the conversation");
+        let script = h.roots.codex.join("codex");
+        std::fs::write(&script, "trap '' HUP\nexec 9>>\"$1\"\n/bin/sleep 60\n").unwrap();
+        let (mut master, mut slave) = (0, 0);
+        // SAFETY: both descriptors are written by the call and owned here afterwards.
+        assert_eq!(
+            unsafe {
+                libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
+            },
+            0
+        );
+        let (master, slave) = unsafe { (std::fs::File::from_raw_fd(master), std::fs::File::from_raw_fd(slave)) };
+        let mut server = std::process::Command::new("/bin/bash");
+        server.arg(&script).arg(&file).stdin(std::process::Stdio::null()).stdout(slave.try_clone().unwrap());
+        let mut server = server.spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // SAFETY: the name is copied at once; `revoke` is what closing a terminal does to its users.
+        assert_eq!(unsafe { revoke(libc::ptsname(master.as_raw_fd())) }, 0);
+        let state = h.state(Tool::Codex);
+        let _ = server.kill();
+        let _ = server.wait();
+        assert_eq!(state, Running::Yes);
     }
 
     #[test]
-    fn a_codex_that_leaves_writing_to_a_server_is_a_reason_to_doubt() {
+    fn a_codex_that_leaves_its_conversation_to_the_server_is_no_reason_to_doubt() {
         let h = Home::new();
         let _cli = h.cli("codex", &[]);
-        assert_eq!(h.state(Tool::Codex), Running::Unknown);
+        assert_eq!(h.state(Tool::Codex), Running::No);
+    }
+
+    /// The system hides the environment of its own programs, so `sleep` will not do.
+    #[test]
+    #[ignore = "child process for the next test"]
+    fn a_command_of_codex() {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_server_of_several_terminals_is_asked_for_the_one_that_calls() {
+        const B: &str = "22222222-2222-4222-8222-222222222222";
+        let h = Home::new();
+        let file = |id: &str| h.roots.codex.join(format!("rollout-2026-12-28T10-00-00-{id}.jsonl"));
+        let script = h.roots.codex.join("codex");
+        // The server has both open and runs a command for one of them.
+        std::fs::write(
+            &script,
+            "exec 8>>\"$1\" 9>>\"$2\"\nCODEX_THREAD_ID=$3 \"$5\" --ignored --exact import::running::tests::a_command_of_codex >/dev/null &\necho $! > \"$4\"\nwait\n",
+        )
+        .unwrap();
+        for (named, expected) in [(B, Ok((Tool::Codex, B.to_string()))), ("other", Err(Tool::Codex))] {
+            let said = h.roots.codex.join(format!("pid-{named}"));
+            let mut server = std::process::Command::new("/bin/bash")
+                .arg(&script)
+                .args([file(A), file(B)])
+                .arg(named)
+                .arg(&said)
+                .arg(std::env::current_exe().unwrap())
+                .spawn()
+                .unwrap();
+            let pid = (0..100).find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::fs::read_to_string(&said).ok()?.trim().parse::<u32>().ok()
+            });
+            let pid = pid.expect("the command runs");
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let found = conversation_above(&h.roots, pid);
+            let _ = std::process::Command::new("/bin/kill").arg(pid.to_string()).status();
+            let _ = server.kill();
+            let _ = server.wait();
+            assert_eq!(found, Some(expected));
+        }
     }
 
     #[cfg(target_os = "macos")]

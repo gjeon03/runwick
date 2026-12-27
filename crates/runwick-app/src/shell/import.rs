@@ -11,7 +11,7 @@ use crate::theme::{self, c, font, medium, ty};
 use egui::{Align2, CornerRadius, Key, Modifiers, Pos2, Rect, RichText, Vec2};
 use runwick_core::api::import::*;
 use runwick_core::api::projects::ById;
-use runwick_core::api::sessions::{SessionId, SessionsGet};
+use runwick_core::api::sessions::{SessionId, SessionsGet, Tool};
 use runwick_core::rpc::{RpcError, codes};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -272,7 +272,12 @@ fn card(i: &Import) -> Option<Card> {
         },
         Step::Waiting => Card {
             title: "터미널에서 끝나기를 기다려요".into(),
-            text: "터미널에서 이 대화를 끝내면(/exit) 바로 여기서 열려요.".into(),
+            text: if i.tool == Tool::Codex {
+                // Its background server keeps the conversation a minute longer.
+                "터미널에서 이 대화를 끝내면(/exit) 1분쯤 뒤 여기서 열려요. Codex가 대화를 정리하는 시간이에요.".into()
+            } else {
+                "터미널에서 이 대화를 끝내면(/exit) 바로 여기서 열려요.".into()
+            },
             no: "취소",
             yes: None,
         },
@@ -418,7 +423,6 @@ fn dismiss(app: &mut App, id: Uuid, session: Option<SessionId>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runwick_core::api::sessions::Tool;
 
     fn found(title: &str, running: Running, session: Option<SessionId>) -> Found {
         Found {
@@ -543,6 +547,8 @@ mod tests {
         assert!(unknown.contains("/w/shop 폴더를 프로젝트로 추가"), "{unknown}");
         let waiting = shows(import(Step::Waiting, true));
         assert!(waiting.contains("/exit") && !waiting.contains("가져오기"), "{waiting}");
+        let codex = shows(Import { tool: Tool::Codex, ..import(Step::Waiting, true) });
+        assert!(codex.contains("1분쯤 뒤"), "{codex}");
         assert!(shows(import(Step::Unsure, true)).contains("끝냈어요, 열기"));
         assert!(shows(import(Step::Failed { reason: "이유".into() }, true)).contains("이유"));
         assert!(shows(import(Step::Opening, true)).contains("여는 중"));
