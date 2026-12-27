@@ -60,6 +60,9 @@ enum Act {
     ApplyEnv(DeviceId),
     Unlink(Workspace),
     AddFolder(Device),
+    /// `true`: also stop what runs there.
+    Update(DeviceId, bool),
+    DismissUpdate(DeviceId),
 }
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
@@ -172,7 +175,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     for a in acts {
-        apply(app, a);
+        apply(app, ui.ctx(), a);
     }
 }
 
@@ -369,6 +372,14 @@ fn device_detail(app: &mut App, ui: &mut egui::Ui, d: &Device, workspaces: &[Wor
                 ui.label(RichText::new(title).font(semibold(ty::BODY)).color(c::TEXT_STRONG));
                 ui.add(egui::Label::new(RichText::new(text).font(font(12.5)).color(c::TEXT_2)).wrap());
                 ui.label(RichText::new(seen).font(font(12.5)).color(c::TEXT_3));
+                if let Status::Refused(remote::Refusal::Version { remote: v }) = &st {
+                    ui.add_space(6.0);
+                    match dv::update_row(app, ui, d.id, &d.name, v) {
+                        Some(dv::UpdateAct::Start { stop }) => acts.push(Act::Update(d.id, stop)),
+                        Some(dv::UpdateAct::Dismiss) => acts.push(Act::DismissUpdate(d.id)),
+                        None => {}
+                    }
+                }
             });
         } else if matches!(st, Status::Off) {
             egui::Frame::new().fill(c::GREY_BG).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
@@ -534,7 +545,7 @@ fn spaces_section(ui: &mut egui::Ui, d: &Device, linked: &[Workspace], live: boo
     });
 }
 
-fn apply(app: &mut App, a: Act) {
+fn apply(app: &mut App, ctx: &egui::Context, a: Act) {
     match a {
         Act::Add => dv::start_add(app),
         Act::Select(h) => {
@@ -593,6 +604,8 @@ fn apply(app: &mut App, a: Act) {
             });
         }
         Act::ApplyEnv(id) => apply_env(app, id),
+        Act::Update(id, stop) => remote::update::start_registered(app, ctx, id, stop),
+        Act::DismissUpdate(id) => remote::update::dismiss(app, id),
         Act::Unlink(w) => {
             let name = w.name.clone();
             app.hub.call::<WorkspacesUnlinkRemote>(HostKey::Local, ById { id: w.id }, move |app, res| match res {

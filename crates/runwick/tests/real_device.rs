@@ -55,7 +55,7 @@ impl Window {
         let hello = w
             .call::<HostHello>(Hello { client: "device test".into(), version, interactive: true, token: None })
             .unwrap();
-        assert_eq!(hello.version, runwick_core::VERSION);
+        println!("Runwick {} there", hello.version);
         w
     }
 
@@ -204,4 +204,25 @@ fn claude_code_answers_on_a_device_and_is_recorded() {
     println!("conversation {:?}, unread {:?}", live.session.provider_conv_id, live.live.map(|l| l.unread));
     w.call::<SessionsStop>(Stop { id, force: false }).unwrap();
     w.call::<HostShutdown>(ShutdownParams { stop_runs: true }).unwrap();
+}
+
+/// Leaves a shell running there, to try updating the device from the app.
+#[test]
+#[ignore = "leaves a run on a device (RW_DEVICE)"]
+fn leave_a_shell_running() {
+    let device = std::env::var("RW_DEVICE").expect("RW_DEVICE");
+    let mut w = Window::open(&device, &std::env::var("RW_DEVICE_EXE").expect("RW_DEVICE_EXE"));
+    let opened = w.call::<ProjectsOpen>(OpenFolder { path: "/tmp".into() }).unwrap();
+    let start = StartSession {
+        workspace_id: opened.workspace.id,
+        tool: Tool::Shell,
+        title: Some("오래 도는 작업".into()),
+        initial_prompt: None,
+        parent_id: None,
+        role: None,
+        cols: 100,
+        rows: 30,
+        chat: false,
+    };
+    w.call::<SessionsStart>(start).unwrap();
 }

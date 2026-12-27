@@ -15,6 +15,7 @@ pub mod proc;
 pub mod ssh;
 pub mod tailscale;
 pub mod unsent;
+pub mod update;
 
 use crate::App;
 use crate::client::{ConnState, EVENT_CONN_LOST, EVENT_CONN_READY, HostKey};
@@ -37,6 +38,7 @@ pub struct State {
     /// Devices as last listed by this computer's host.
     devices: Vec<Device>,
     pub unsent: unsent::Unsent,
+    updates: HashMap<DeviceId, update::Update>,
 }
 
 struct Link {

@@ -978,6 +978,12 @@ fn prepare(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
     );
     let mut act_install = false;
     let mut retry = false;
+    let mut update = None;
+    // An older host still running there: it can be updated from here.
+    let running_version = match &failure {
+        remote::Status::Refused(remote::Refusal::Version { remote }) => Some(remote.clone()),
+        _ => None,
+    };
     let ours = runwick_core::VERSION;
     let local = Platform::local();
     let theirs = match &f.login {
@@ -1014,6 +1020,15 @@ fn prepare(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
                 retry |= small_button(ui, "다시 확인").clicked();
             },
         ),
+        Ready::Found(i) if i.version != ours && !remote::update::older(&i.version, ours) => check_row(
+            ui,
+            Mark::Bad,
+            &format!("Runwick 버전이 달라요 · {name} {} · 이 컴퓨터 {ours}", i.version),
+            &remote::update::newer_there(&i.version),
+            |ui| {
+                retry |= small_button(ui, "다시 확인").clicked();
+            },
+        ),
         Ready::Found(i) if i.version != ours => check_row(
             ui,
             Mark::Ask,
@@ -1025,11 +1040,19 @@ fn prepare(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
             },
             |ui| {
                 if platform_ok {
-                    act_install |= small_button(ui, &format!("{ours}로 바꾸기")).clicked();
+                    let label = format!("{ours}로 바꾸기");
+                    act_install |= mark(&label, small_button(ui, &label)).clicked();
                 } else {
                     retry |= small_button(ui, "다시 확인").clicked();
                 }
             },
+        ),
+        Ready::Found(_) if running_version.is_some() => check_row(
+            ui,
+            Mark::Ask,
+            &format!("{name}에서 다른 버전의 Runwick이 실행 중이에요"),
+            &remote::explain(&failure, &name).map(|x| x.1).unwrap_or_default(),
+            |_| {},
         ),
         Ready::Found(i) => {
             let (mark, title, msg) = match (&conn, &problem) {
@@ -1065,6 +1088,14 @@ fn prepare(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
             },
         ),
     }
+    if let Some(v) = &running_version
+        && matches!(flow(app).map(|f| &f.ready), Some(Ready::Found(i)) if i.version == ours)
+    {
+        egui::Frame::new().inner_margin(egui::Margin { left: 43, right: 16, top: 0, bottom: 12 }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            update = super::update_row(app, ui, id, &name, v);
+        });
+    }
     let mut recheck_tools = false;
     if connected {
         match &tools {
@@ -1085,7 +1116,12 @@ fn prepare(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
     let ready = connected;
     let note = if ready { "" } else { "Runwick이 준비돼야 실행을 유지할 수 있어요." };
     let (prev, next) = footer(ui, note, true, "다음", ready);
-    if act_install {
+    if let Some(act) = update {
+        match act {
+            super::UpdateAct::Start { stop } => update_running(app, ctx, stop),
+            super::UpdateAct::Dismiss => remote::update::dismiss(app, id),
+        }
+    } else if act_install {
         install(app, ctx);
     } else if retry {
         find_runwick(app, ctx);
@@ -1098,6 +1134,18 @@ fn prepare(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
     } else if next && let Some(f) = flow(app) {
         f.step = Step::Folder;
     }
+}
+
+/// Replace the older host that still runs on the device, then connect.
+fn update_running(app: &mut App, ctx: &egui::Context, stop: bool) {
+    let Some(f) = flow(app) else { return };
+    let Ready::Found(i) = &f.ready else { return };
+    let (id, route) = (f.id, Route::Ssh { target: f.target.clone(), port: f.port, exe: i.path.clone() });
+    remote::update::start(app, ctx, id, route, stop, move |app, exe| {
+        let Some(f) = flow(app).filter(|f| f.id == id) else { return };
+        f.ready = Ready::Found(Installed { path: exe, version: runwick_core::VERSION.into() });
+        start_connection(app);
+    });
 }
 
 /// The device's system as the person knows it (`Linux`).

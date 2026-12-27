@@ -129,6 +129,7 @@ impl eframe::App for App {
         // Saved general preferences (scale, motion, terminal keys and font) apply everywhere.
         views::settings::general::on_frame(self, ctx);
         views::notes::tick(self, ctx);
+        views::devices::pump(self);
         terminal::end_frame(self);
     }
 

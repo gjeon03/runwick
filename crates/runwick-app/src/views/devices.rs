@@ -13,6 +13,7 @@ use crate::icons;
 use crate::state::{Modal, Page, RightPanel, SettingsSection, WsKey};
 use crate::theme::{self, c, font, icon, medium, ty};
 use egui::{CornerRadius, RichText};
+use runwick_core::api::devices::DeviceId;
 use runwick_core::api::sessions::SessionId;
 use serde_json::Value;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -51,6 +52,63 @@ pub fn background<T: Send + 'static>(
             ctx.request_repaint();
         })
         .ok();
+}
+
+/// What the person chose in [`update_row`].
+pub enum UpdateAct {
+    Start { stop: bool },
+    Dismiss,
+}
+
+/// Bring a device that runs `theirs` to this app's version: the button, the question about what
+/// runs there, progress and failure.
+pub fn update_row(app: &App, ui: &mut egui::Ui, id: DeviceId, name: &str, theirs: &str) -> Option<UpdateAct> {
+    use crate::remote::update::{self, Update};
+    let ours = runwick_core::VERSION;
+    let text = |ui: &mut egui::Ui, s: &str| {
+        ui.add(egui::Label::new(RichText::new(s).font(font(12.5)).color(c::TEXT)).wrap());
+    };
+    if !update::older(theirs, ours) {
+        text(ui, &update::newer_there(theirs));
+        return None;
+    }
+    let mut act = None;
+    let label = format!("{ours}로 업데이트");
+    match update::state(app, id) {
+        Some(Update::Working) => text(ui, &format!("{name}의 Runwick을 {ours}로 업데이트하는 중…")),
+        Some(Update::Ask(runs)) => {
+            const SHOWN: usize = 5;
+            let mut names = runs.iter().take(SHOWN).map(|t| format!("‘{t}’")).collect::<Vec<_>>().join(", ");
+            if runs.len() > SHOWN {
+                names.push_str(&format!(" 외 {}개", runs.len() - SHOWN));
+            }
+            text(
+                ui,
+                &format!(
+                    "{name}에서 실행 {}개가 돌고 있어요: {names}. 업데이트하려면 멈춰야 해요. 대화와 기록은 남고, 멈춘 세션은 다시 이어갈 수 있어요.",
+                    runs.len()
+                ),
+            );
+            ui.horizontal(|ui| {
+                if mark("실행 멈추고 업데이트", theme::danger_button(ui, "실행 멈추고 업데이트")).clicked()
+                {
+                    act = Some(UpdateAct::Start { stop: true });
+                }
+                if mark("나중에", theme::secondary_button(ui, "나중에")).clicked() {
+                    act = Some(UpdateAct::Dismiss);
+                }
+            });
+        }
+        failed => {
+            if let Some(Update::Failed(e)) = failed {
+                text(ui, &format!("업데이트하지 못했어요. {e}"));
+            }
+            if mark(&label, theme::primary_button(ui, &label)).clicked() {
+                act = Some(UpdateAct::Start { stop: false });
+            }
+        }
+    }
+    act
 }
 
 /// Apply finished background work.
