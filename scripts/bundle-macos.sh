@@ -23,6 +23,8 @@ VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/
 
 if [ "$BUILD" = 1 ]; then
   export MACOSX_DEPLOYMENT_TARGET=11.0
+  # Panic messages name source files: without this they carry the home folder of whoever builds.
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$ROOT=/runwick"
   cargo build --release -p runwick
 fi
 BIN="$TARGET_DIR/release/runwick"
@@ -38,6 +40,11 @@ for hook in $HOOKS; do
 done
 [ -z "$FOUND" ] || { echo "verification hooks in $BIN:$FOUND (rebuild in release)" >&2; exit 1; }
 echo "checked: no verification hooks in the release binary"
+if grep -a -q -F "$HOME/" "$BIN"; then
+  echo "$BIN names your home folder ($HOME), do not publish it (rebuild without --no-build)" >&2
+  exit 1
+fi
+echo "checked: no home folder in the release binary"
 
 command rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
