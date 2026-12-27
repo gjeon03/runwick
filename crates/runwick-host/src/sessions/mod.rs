@@ -1171,15 +1171,25 @@ pub fn boot(host: &Arc<Host>) {
 /// `<RUNWICK_HOME>/bin/runwick` → this executable, so agents in managed terminals can call it.
 fn link_runwick_command() {
     let Ok(exe) = std::env::current_exe() else { return };
-    let link = runwick_core::paths::bin_dir().join("runwick");
-    if std::fs::read_link(&link).is_ok_and(|t| t == exe) {
-        return;
-    }
     let _ = std::fs::create_dir_all(runwick_core::paths::bin_dir());
-    let _ = std::fs::remove_file(&link);
-    if let Err(e) = std::os::unix::fs::symlink(&exe, &link) {
+    let link = runwick_core::paths::bin_dir().join("runwick");
+    if let Err(e) = link_command(&exe, &link) {
         tracing::warn!("cannot link {}: {e}", link.display());
     }
+}
+
+fn link_command(exe: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+    if std::fs::read_link(link).is_ok_and(|t| t == exe) {
+        return Ok(());
+    }
+    // On a device this executable is installed at that very place: a link would delete it.
+    let installed_there = std::fs::symlink_metadata(link).is_ok_and(|m| m.is_file())
+        && matches!((link.canonicalize(), exe.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    if installed_there {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(link);
+    std::os::unix::fs::symlink(exe, link)
 }
 
 /// Legacy input has no run on the wire. A stale sender must reconnect and observe the new screen.
@@ -1308,4 +1318,29 @@ fn separator(what: &str, now: chrono::DateTime<chrono::Local>, cursor: (usize, u
     let newline = if col > 0 { "\r\n" } else { "" };
     format!("{modes}\x1b[{};{}H{newline}\x1b[2m── {what} · {} ──\x1b[0m\r\n", row + 1, col + 1, now.format("%H:%M"))
         .into_bytes()
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::link_command;
+
+    #[test]
+    fn a_runwick_installed_where_the_command_belongs_is_not_replaced_by_a_link_to_itself() {
+        let d = tempfile::tempdir().unwrap();
+        let (app, bin) = (d.path().join("app"), d.path().join("bin"));
+        std::fs::write(&app, "app").unwrap();
+        std::fs::write(&bin, "device").unwrap();
+        // A device: the app copied Runwick to that very place, also reached by another spelling.
+        link_command(&bin, &bin).unwrap();
+        assert_eq!(std::fs::read_to_string(&bin).unwrap(), "device");
+        let alias = d.path().join("alias");
+        std::os::unix::fs::symlink(d.path(), &alias).unwrap();
+        link_command(&alias.join("bin"), &bin).unwrap();
+        assert_eq!(std::fs::read_to_string(&bin).unwrap(), "device");
+        // An app elsewhere: the command follows it.
+        link_command(&app, &bin).unwrap();
+        assert_eq!(std::fs::read_link(&bin).unwrap(), app);
+        link_command(&app, &bin).unwrap();
+        assert_eq!(std::fs::read_to_string(&bin).unwrap(), "app");
+    }
 }
