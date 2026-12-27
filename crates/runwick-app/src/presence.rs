@@ -273,6 +273,17 @@ fn spawn_menubar(exe: &std::path::Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// A program another test starts right now holds a copy of the lock until it has started.
+    fn closed_soon(home: &std::path::Path) -> bool {
+        (0..200).any(|_| {
+            let closed = !window_open_at(home);
+            if !closed {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            closed
+        })
+    }
+
     #[test]
     fn simultaneous_idle_quits_leave_one_window_responsible_for_shutdown() {
         use std::sync::{Arc, Barrier};
@@ -294,7 +305,7 @@ mod tests {
         assert_eq!(windows.iter().filter(|(last, _)| *last).count(), 1);
         assert!(window_open_at(&home));
         drop(windows);
-        assert!(!window_open_at(&home));
+        assert!(closed_soon(&home));
         std::fs::remove_dir_all(home).unwrap();
     }
 
@@ -314,7 +325,7 @@ mod tests {
         assert!(b.begin_idle_quit());
         drop(b);
         // The first window can still be finishing its UI teardown.
-        assert!(!window_open_at(&home));
+        assert!(closed_soon(&home));
         drop(a);
         std::fs::remove_dir_all(home).unwrap();
     }
