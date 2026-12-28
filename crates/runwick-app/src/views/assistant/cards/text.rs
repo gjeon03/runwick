@@ -108,8 +108,8 @@ pub fn job(pieces: &[Piece], font: &FontId, color: Color32, wrap: TextWrapping) 
     let plain = TextFormat::simple(font.clone(), color);
     let code = TextFormat {
         font_id: FontId::monospace((font.size * 0.88).round()),
-        color: c::TEXT_2,
-        background: c::CONTROL,
+        color: c::text_2(),
+        background: c::control(),
         ..Default::default()
     };
     for piece in pieces {

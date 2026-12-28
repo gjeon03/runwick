@@ -11,6 +11,9 @@ use runwick_core::josa;
 use runwick_core::rpc::{RpcError, codes, topic};
 use serde_json::Value;
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 const KEY: &str = "prefs";
 /// Longest accepted editor command line.
@@ -21,6 +24,7 @@ pub fn register(r: &mut Router) {
     r.add::<PrefsSet, _, _>(|ctx: Ctx, p: Prefs| async move {
         let p = p.sanitized();
         crate::meta::kv_put(&ctx.host.store, KEY, &runwick_core::rpc::to_value(&p)).map_err(db_err)?;
+        THEME.store(p.theme as u8, Ordering::Relaxed);
         ctx.host.bus.changed(&[topic::SETTINGS]);
         Ok(p)
     });
@@ -43,7 +47,45 @@ pub fn register(r: &mut Router) {
 
 pub fn load(store: &Store) -> Result<Prefs, RpcError> {
     let v = crate::meta::kv_get(store, KEY).map_err(db_err)?;
-    Ok(v.and_then(|v| serde_json::from_value::<Prefs>(v).ok()).unwrap_or_default().sanitized())
+    let p = v.and_then(|v| serde_json::from_value::<Prefs>(v).ok()).unwrap_or_default().sanitized();
+    THEME.store(p.theme as u8, Ordering::Relaxed);
+    Ok(p)
+}
+
+/// The chosen [`Theme`], as last read or saved. Every start of a CLI reads the preferences.
+static THEME: AtomicU8 = AtomicU8::new(Theme::Dark as u8);
+
+/// Terminals are light. A CLI that asks for the colors (OSC 10/11) chooses its own by the answer.
+pub fn light() -> bool {
+    match THEME.load(Ordering::Relaxed) {
+        t if t == Theme::Light as u8 => true,
+        t if t == Theme::System as u8 => system_is_light(),
+        _ => false,
+    }
+}
+
+/// What macOS uses now, asked again after a few seconds. Elsewhere dark.
+fn system_is_light() -> bool {
+    static SEEN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, light)) = *seen
+        && at.elapsed() < Duration::from_secs(5)
+    {
+        return light;
+    }
+    // The value exists only while the dark appearance is on.
+    let light = cfg!(target_os = "macos")
+        && std::process::Command::new("/usr/bin/defaults")
+            .args(["read", "-g", "AppleInterfaceStyle"])
+            .output()
+            .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).contains("Dark"));
+    *seen = Some((Instant::now(), light));
+    light
+}
+
+/// Whether an AI needs the person's permission ([`Prefs::ask_first`]).
+pub fn ask_first(store: &Store) -> bool {
+    load(store).is_ok_and(|p| p.ask_first)
 }
 
 /// The saved editor command and whether it can still start.

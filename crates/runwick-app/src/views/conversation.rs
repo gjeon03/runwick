@@ -93,7 +93,7 @@ fn draw(
     let face = (chats && chat::eligible(host, &info.session)).then(|| chat::face(app, &info));
     let face = face.filter(|f| *f != Face::Saved);
     let header = Rect::from_min_max(area.min, pos2(area.right(), (area.top() + 33.0).min(area.bottom())));
-    ui.painter().rect_filled(header, 0.0, c::NAV);
+    ui.painter().rect_filled(header, 0.0, c::nav());
     let mut head = region(ui, header.shrink2(egui::vec2(7.0, 3.0)), "session-view-mode");
     let mut clicked_view = false;
     let mut pressed = None;
@@ -159,7 +159,7 @@ fn draw(
                 return run_bar(app, ui, bar, &info, live.as_ref(), mode, grid);
             }
             PaneFace::TerminalOverChat => {
-                ui.painter().rect_filled(body, 0.0, c::DOC);
+                ui.painter().rect_filled(body, 0.0, c::doc());
                 let bar = Rect::from_center_size(body.center(), egui::vec2(body.width(), BAR));
                 return run_bar(app, ui, bar, &info, live.as_ref(), mode, grid);
             }
@@ -189,7 +189,7 @@ pub fn show_worker(
     if dialogue {
         saved(app, ui, area, host, info, id, &[]);
     } else {
-        ui.painter().rect_filled(area, 0.0, c::TERMINAL);
+        ui.painter().rect_filled(area, 0.0, c::terminal());
         crate::terminal::show_readonly(app, ui, host, info.session.id);
     }
     None
@@ -229,7 +229,7 @@ fn with_terminal(
         let history = Rect::from_min_max(body.min, pos2(body.right(), divider));
         saved(app, ui, history, host, info, input_id, cards);
         let caption = Rect::from_min_max(pos2(body.left(), divider), pos2(body.right(), input.top()));
-        ui.painter().rect_filled(caption, 0.0, c::NAV);
+        ui.painter().rect_filled(caption, 0.0, c::nav());
         let caption_text = if needs_answer {
             "CLI 확인 요청"
         } else if running {
@@ -242,7 +242,7 @@ fn with_terminal(
             egui::Align2::LEFT_CENTER,
             caption_text,
             theme::medium(11.5),
-            if needs_answer { c::YELLOW } else { c::TEXT_2 },
+            if needs_answer { c::yellow() } else { c::text_2() },
         );
     }
     if input.is_positive() {
@@ -256,7 +256,7 @@ fn asks(live: &SessionLive) -> bool {
 
 /// What is saved of the dialogue.
 fn saved(app: &mut App, ui: &mut Ui, rect: Rect, host: HostKey, info: &SessionInfo, input: egui::Id, cards: &[Card]) {
-    ui.painter().rect_filled(rect, 0.0, c::DOC);
+    ui.painter().rect_filled(rect, 0.0, c::doc());
     if rect.height() <= 1.0 {
         return;
     }
@@ -292,7 +292,7 @@ fn run_bar(
     };
     let blocked = busy && !waits;
     let text = if blocked { format!("{text} · 답이 끝나면 바꿀 수 있어요") } else { text.to_string() };
-    ui.painter().rect_filled(rect, 0.0, c::NAV);
+    ui.painter().rect_filled(rect, 0.0, c::nav());
     let mut bar = region(ui, rect.shrink2(egui::vec2(12.0, 0.0)), "session-run-bar");
     bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if let (Some(label), Some(mode)) = (button, mode) {
@@ -311,7 +311,7 @@ fn run_bar(
             }
         }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            let color = if waits { c::YELLOW } else { c::TEXT_2 };
+            let color = if waits { c::yellow() } else { c::text_2() };
             ui.add(egui::Label::new(RichText::new(text).font(font(12.5)).color(color)).truncate());
         });
     });

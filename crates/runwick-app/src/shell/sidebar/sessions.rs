@@ -23,7 +23,7 @@ pub fn space_header(app: &mut App, ui: &mut egui::Ui) {
         app.ui.selected_ws.and_then(|k| data::workspaces(app).data.and_then(|l| data::find_ws(&l, &k).cloned()));
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 40.0), egui::Sense::hover());
-    ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c::LINE));
+    ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c::line()));
     let inner = Rect::from_min_max(
         Pos2::new(rect.left() + 10.0, rect.top() + 10.0),
         Pos2::new(rect.right() - 10.0, rect.bottom() - 6.0),
@@ -34,7 +34,7 @@ pub fn space_header(app: &mut App, ui: &mut egui::Ui) {
             Align2::LEFT_CENTER,
             "작업 공간 없음",
             font(12.5),
-            c::TEXT_3,
+            c::text_3(),
         );
         return;
     };
@@ -52,7 +52,7 @@ pub fn space_header(app: &mut App, ui: &mut egui::Ui) {
         Some(p) => format!("{} · {label}", p.name),
         None => label,
     };
-    widgets::paint_clipped(ui, name_rect, &label, crate::theme::medium(12.5), c::TEXT_STRONG, true);
+    widgets::paint_clipped(ui, name_rect, &label, crate::theme::medium(12.5), c::text_strong(), true);
     ui.interact(name_rect, ui.scope_id().with("space-name"), egui::Sense::hover()).on_hover_text(data::tilde(&ws.path));
     let seg_rect = Rect::from_min_max(Pos2::new(inner.right() - seg_w, inner.top()), inner.max);
     ui.scope_builder(
@@ -167,9 +167,15 @@ fn sessions(
             Align2::CENTER_CENTER,
             glyph,
             icon_font(12.0),
-            c::TEXT_3,
+            c::text_3(),
         );
-        ui.painter().text(Pos2::new(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, &label, font(12.0), c::TEXT_2);
+        ui.painter().text(
+            Pos2::new(r.left() + 26.0, r.center().y),
+            Align2::LEFT_CENTER,
+            &label,
+            font(12.0),
+            c::text_2(),
+        );
         if resp.clicked() {
             acts.push(Act::ToggleEnded(ws));
         }
@@ -238,8 +244,8 @@ struct Workers {
 
 fn meta_color(st: &data::Status) -> egui::Color32 {
     match st.tone {
-        Tone::Neutral => c::TEXT_2,
-        Tone::Waiting => c::TEXT_3,
+        Tone::Neutral => c::text_2(),
+        Tone::Waiting => c::text_3(),
         t => t.fg(),
     }
 }
@@ -261,14 +267,14 @@ fn session_row(
     let resp = widgets::row(ui, 44.0, selected, &s.session.title);
     let r = resp.rect;
     let badge = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.top() + 7.0), Vec2::splat(20.0));
-    theme::paint_tool_badge(ui.painter(), badge, s.session.tool, c::CONTROL);
+    theme::paint_tool_badge(ui.painter(), badge, s.session.tool, c::control());
     if live.is_some_and(runwick_core::api::activity::has_new_response) {
         widgets::dot(ui, badge.right_top(), Tone::Info.fg(), false, 3.0);
     }
     let right = if workers.count > 0 { r.right() - 30.0 } else { r.right() - 8.0 };
     let text_x = badge.right() + 8.0;
     let title_rect = Rect::from_min_max(Pos2::new(text_x, r.top() + 5.0), Pos2::new(right, r.top() + 24.0));
-    let cut = widgets::paint_clipped(ui, title_rect, &s.session.title, font(13.0), c::TEXT_STRONG, true);
+    let cut = widgets::paint_clipped(ui, title_rect, &s.session.title, font(13.0), c::text_strong(), true);
     let mut meta = format!("{} · {}", st.label, data::ago(data::last_activity(&s.session, live)));
     let mut color = meta_color(&st);
     if workers.count > 0 {
@@ -278,7 +284,7 @@ fn session_row(
     // truncation, so it comes first).
     if workers.asking > 0 {
         meta = format!("작업자 확인 필요 {} · {meta}", workers.asking);
-        color = c::EMBER;
+        color = c::ember();
     }
     if let Some(device) = &s.session.origin_device {
         meta = format!("{device} · {meta}");
@@ -297,10 +303,10 @@ fn session_row(
         let n2 = name.clone();
         tr.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, &n2));
         if tr.hovered() {
-            ui.painter().rect_filled(t, egui::CornerRadius::same(5), c::CONTROL_HOVER);
+            ui.painter().rect_filled(t, egui::CornerRadius::same(5), c::control_hover());
         }
         let g = if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
-        ui.painter().text(t.center(), Align2::CENTER_CENTER, g, icon_font(12.0), c::TEXT_3);
+        ui.painter().text(t.center(), Align2::CENTER_CENTER, g, icon_font(12.0), c::text_3());
         if tr.on_hover_text(name).clicked() {
             acts.push(Act::ToggleWorkers(s.session.id));
             toggled = true;
@@ -346,7 +352,7 @@ fn worker_row(
     }
     theme::paint_tool_mark(ui.painter(), Pos2::new(r.right() - 15.0, cy), s.session.tool, 13.0);
     let text_rect = Rect::from_min_max(Pos2::new(r.left() + 28.0, r.top()), Pos2::new(r.right() - 26.0, r.bottom()));
-    widgets::paint_clipped(ui, text_rect, &title, font(12.5), c::TEXT, true);
+    widgets::paint_clipped(ui, text_rect, &title, font(12.5), c::text(), true);
     let resp = resp.on_hover_text(format!("{title}\n{} · {}", s.session.tool.label(), st.label));
     if resp.clicked() {
         acts.push(Act::OpenWorker(ws.host, s.session.id));

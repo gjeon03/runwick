@@ -58,14 +58,14 @@ pub fn hm(ts: Ts) -> String {
 
 /// Background of a search match (ember, lifted for contrast on dark rows).
 pub fn mark_bg() -> Color32 {
-    c::EMBER.gamma_multiply(0.32)
+    c::ember().gamma_multiply(0.32)
 }
 
 /// Text with byte ranges highlighted.
 pub fn highlighted(text: &str, ranges: &[(u32, u32)], font: FontId, color: Color32) -> LayoutJob {
     let mut job = LayoutJob::default();
     let plain = TextFormat { font_id: font.clone(), color, ..Default::default() };
-    let mark = TextFormat { font_id: font, color: c::TEXT_STRONG, background: mark_bg(), ..Default::default() };
+    let mark = TextFormat { font_id: font, color: c::text_strong(), background: mark_bg(), ..Default::default() };
     let mut at = 0usize;
     for &(a, b) in ranges {
         let (a, b) = (a as usize, b as usize);
@@ -139,20 +139,20 @@ pub fn query_terms(q: &str) -> Vec<String> {
 /// Filter chip like `날짜: 전체 ▾`. `on` draws it as selected.
 pub fn chip_button(ui: &mut Ui, text: &str, on: bool, dropdown: bool) -> Response {
     let f = font(ty::SMALL);
-    let galley = ui.painter().layout_no_wrap(text.to_string(), f, c::TEXT);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), f, c::text());
     let extra = if dropdown { 14.0 } else { 0.0 };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + 16.0 + extra, 24.0), Sense::click());
     let label = text.to_string();
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, true, on, &label));
     let bg = if on {
-        c::CONTROL_HOVER
+        c::control_hover()
     } else if resp.hovered() {
-        c::CONTROL
+        c::control()
     } else {
-        c::ROW
+        c::row()
     };
     ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
-    let fg = if on { c::TEXT_STRONG } else { c::TEXT };
+    let fg = if on { c::text_strong() } else { c::text() };
     ui.painter().galley(egui::pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0), galley, fg);
     if dropdown {
         ui.painter().text(
@@ -160,7 +160,7 @@ pub fn chip_button(ui: &mut Ui, text: &str, on: bool, dropdown: bool) -> Respons
             egui::Align2::CENTER_CENTER,
             crate::icons::CHEVRON_DOWN,
             icon_font(11.0),
-            c::TEXT_3,
+            c::text_3(),
         );
     }
     crate::theme::focus_ring(ui, &resp, CornerRadius::same(6));
@@ -169,20 +169,21 @@ pub fn chip_button(ui: &mut Ui, text: &str, on: bool, dropdown: bool) -> Respons
 
 /// Small text button with a grey ground (`원문`, `핀 해제`).
 pub fn small_button(ui: &mut Ui, text: &str) -> Response {
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font(11.5), c::TEXT_STRONG);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font(11.5), c::text_strong());
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + 16.0, 24.0), Sense::click());
     let label = text.to_string();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-    let bg = if resp.hovered() { c::LINE_STRONG.gamma_multiply(1.3) } else { c::CONTROL_HOVER };
+    let bg = if resp.hovered() { c::line_strong().gamma_multiply(1.3) } else { c::control_hover() };
     ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, c::TEXT_STRONG);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, c::text_strong());
     crate::theme::focus_ring(ui, &resp, CornerRadius::same(6));
     resp
 }
 
 /// A muted link-like text button ("이전 메시지 더 읽기").
 pub fn quiet_link(ui: &mut Ui, text: &str) -> Response {
-    let resp = ui.add(egui::Button::new(egui::RichText::new(text).font(font(ty::SMALL)).color(c::TEXT_3)).frame(false));
+    let resp =
+        ui.add(egui::Button::new(egui::RichText::new(text).font(font(ty::SMALL)).color(c::text_3())).frame(false));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -191,9 +192,9 @@ pub fn quiet_link(ui: &mut Ui, text: &str) -> Response {
 
 /// Grey badge with a device name (results from another computer).
 pub fn device_badge(ui: &mut Ui, label: &str, stale: bool) -> Response {
-    let fg = if stale { c::YELLOW } else { c::TEXT };
+    let fg = if stale { c::yellow() } else { c::text() };
     egui::Frame::new()
-        .fill(c::CONTROL)
+        .fill(c::control())
         .corner_radius(CornerRadius::same(4))
         .inner_margin(egui::Margin::symmetric(5, 1))
         .show(ui, |ui| ui.label(egui::RichText::new(label).font(font(10.5)).color(fg)))
@@ -202,7 +203,7 @@ pub fn device_badge(ui: &mut Ui, label: &str, stale: bool) -> Response {
 
 /// Section label inside a card ("내 메모").
 pub fn label(ui: &mut Ui, text: &str) -> Response {
-    ui.label(egui::RichText::new(text).font(medium(12.0)).color(c::TEXT_3))
+    ui.label(egui::RichText::new(text).font(medium(12.0)).color(c::text_3()))
 }
 
 #[cfg(test)]
@@ -216,10 +217,10 @@ mod tests {
         let r = find_terms(text, &query_terms("retry \"만료 시각\""));
         let words: Vec<&str> = r.iter().map(|(a, b)| &text[*a as usize..*b as usize]).collect();
         assert_eq!(words, vec!["Retry", "retry", "만료 시각"]);
-        let job = highlighted(text, &r, font(12.0), c::TEXT);
+        let job = highlighted(text, &r, font(12.0), c::text());
         assert_eq!(job.text, text);
         // Broken ranges are ignored instead of panicking.
-        let job = highlighted("가나", &[(1, 2)], font(12.0), c::TEXT);
+        let job = highlighted("가나", &[(1, 2)], font(12.0), c::text());
         assert_eq!(job.text, "가나");
     }
 }

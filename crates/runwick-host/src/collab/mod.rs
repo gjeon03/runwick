@@ -552,7 +552,9 @@ async fn delegate_as(host: &Arc<Host>, client: &crate::host::Client, mut p: Dele
                 check_prompt(&p.prompt)?;
                 check_tool(host, p.tool)?;
                 let title = filled(p.title.as_deref()).unwrap_or(&p.prompt);
-                split_ask::ask(host, client, me, &plain(branch), excerpt(&plain(title), 80)).await?;
+                if crate::prefs::ask_first(&host.store) {
+                    split_ask::ask(host, client, me, &plain(branch), excerpt(&plain(title), 80)).await?;
+                }
             }
         }
         Caller::Unverified => return Err(denied(UNVERIFIED)),

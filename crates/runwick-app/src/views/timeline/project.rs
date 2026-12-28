@@ -54,10 +54,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, project: ProjectId, tab: TabId) {
                 }
                 (None, Some(e)) => {
                     theme::chip(ui, theme::Tone::Recover, "이어하기 정보를 읽지 못했어요");
-                    ui.label(RichText::new(&e.message).font(font(ty::SMALL)).color(c::TEXT_2));
+                    ui.label(RichText::new(&e.message).font(font(ty::SMALL)).color(c::text_2()));
                 }
                 (None, None) => {
-                    ui.label(RichText::new("이어하기 정보를 불러오는 중…").font(font(ty::BODY)).color(c::TEXT_3));
+                    ui.label(RichText::new("이어하기 정보를 불러오는 중…").font(font(ty::BODY)).color(c::text_3()));
                 }
             }
             let name = resume.data.as_ref().map(|r| r.project_name.clone()).unwrap_or_default();
@@ -68,7 +68,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, project: ProjectId, tab: TabId) {
 
 /// A button that may be the area's one ember action, or disabled with a reason.
 fn action(ui: &mut egui::Ui, text: &str, enabled: bool, primary: bool, why_not: &str) -> bool {
-    let (fill, fg) = if primary && enabled { (c::EMBER, c::ON_EMBER) } else { (c::CONTROL, c::TEXT) };
+    let (fill, fg) = if primary && enabled { (c::ember(), c::on_ember()) } else { (c::control(), c::text()) };
     let b =
         egui::Button::new(RichText::new(text).font(medium(12.5)).color(fg)).fill(fill).min_size(Vec2::new(0.0, 32.0));
     ui.add_enabled(enabled, b).on_disabled_hover_text(why_not).clicked()
@@ -76,7 +76,7 @@ fn action(ui: &mut egui::Ui, text: &str, enabled: bool, primary: bool, why_not: 
 
 fn resume_card(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
     let mut act: Option<u8> = None;
-    egui::Frame::new().fill(c::PANEL_2).corner_radius(CornerRadius::same(14)).inner_margin(Margin::same(18)).show(
+    egui::Frame::new().fill(c::panel_2()).corner_radius(CornerRadius::same(14)).inner_margin(Margin::same(18)).show(
         ui,
         |ui| {
             ui.set_width(ui.available_width());
@@ -96,15 +96,15 @@ fn resume_card(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
                                 local.format("%H:%M"),
                                 l.session.tool.label()
                             );
-                            ui.label(RichText::new(sub).font(font(12.0)).color(c::TEXT_3));
-                            theme::truncated(ui, l.session.title.clone(), semibold(20.0), c::TEXT_STRONG);
+                            ui.label(RichText::new(sub).font(font(12.0)).color(c::text_3()));
+                            theme::truncated(ui, l.session.title.clone(), semibold(20.0), c::text_strong());
                         }
                         None => {
-                            ui.label(RichText::new("이어하기").font(font(12.0)).color(c::TEXT_3));
+                            ui.label(RichText::new("이어하기").font(font(12.0)).color(c::text_3()));
                             ui.label(
                                 RichText::new("아직 이 프로젝트에서 시작한 세션이 없어요")
                                     .font(semibold(17.0))
-                                    .color(c::TEXT_STRONG),
+                                    .color(c::text_strong()),
                             );
                         }
                     }
@@ -202,7 +202,7 @@ fn items(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
     fmt::label(ui, "남은 일");
     let mut changed: Option<Vec<NoteItem>> = None;
     if r.note.items.is_empty() {
-        ui.label(RichText::new("적어 둔 일이 없어요").font(font(12.5)).color(c::TEXT_3));
+        ui.label(RichText::new("적어 둔 일이 없어요").font(font(12.5)).color(c::text_3()));
     }
     for (i, it) in r.note.items.iter().enumerate() {
         ui.horizontal(|ui| {
@@ -213,7 +213,7 @@ fn items(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
                 v[i].done = done;
                 changed = Some(v);
             }
-            let color = if it.done { c::TEXT_3 } else { c::TEXT };
+            let color = if it.done { c::text_3() } else { c::text() };
             let mut text = RichText::new(&it.text).font(font(12.5)).color(color);
             if it.done {
                 text = text.strikethrough();
@@ -263,7 +263,7 @@ fn days(
     ui.spacing_mut().item_spacing.y = 12.0;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 8.0);
-        ui.label(RichText::new(format!("{name} 타임라인")).font(semibold(14.0)).color(c::TEXT_STRONG));
+        ui.label(RichText::new(format!("{name} 타임라인")).font(semibold(14.0)).color(c::text_strong()));
         ui.add_space(8.0);
         let limit = if ui.max_rect().width() < 420.0 { 8 } else { 24 };
         let short: String = name.chars().take(limit).collect();
@@ -285,10 +285,10 @@ fn days(
         match error {
             Some(e) => {
                 theme::chip(ui, theme::Tone::Recover, "타임라인을 읽지 못했어요");
-                ui.label(RichText::new(e).font(font(ty::SMALL)).color(c::TEXT_2));
+                ui.label(RichText::new(e).font(font(ty::SMALL)).color(c::text_2()));
             }
             None => {
-                ui.label(RichText::new("기록을 모으는 중…").font(font(ty::BODY)).color(c::TEXT_3));
+                ui.label(RichText::new("기록을 모으는 중…").font(font(ty::BODY)).color(c::text_3()));
             }
         }
         return;
@@ -301,7 +301,9 @@ fn days(
     let mut days: Vec<_> = range.days.iter().collect();
     days.sort_by_key(|d| std::cmp::Reverse(d.day));
     if days.is_empty() {
-        ui.label(RichText::new(format!("최근 {span}일에는 남은 기록이 없어요.")).font(font(ty::BODY)).color(c::TEXT_3));
+        ui.label(
+            RichText::new(format!("최근 {span}일에는 남은 기록이 없어요.")).font(font(ty::BODY)).color(c::text_3()),
+        );
         return;
     }
     let off = app.feat.timeline.kinds_off.clone();
@@ -318,15 +320,15 @@ fn days(
                 ui.set_width(72.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(RichText::new(fmt::day_label(d.day)).font(medium(13.0)).color(c::TEXT_STRONG));
+                    ui.label(RichText::new(fmt::day_label(d.day)).font(medium(13.0)).color(c::text_strong()));
                     let sub = format!(
                         "{}월 {}일 {}",
                         chrono::Datelike::month(&d.day),
                         chrono::Datelike::day(&d.day),
                         fmt::weekday(d.day)
                     );
-                    ui.label(RichText::new(sub).font(font(11.5)).color(c::TEXT_3));
-                    ui.label(RichText::new(format!("기록 {}건", d.count)).font(font(11.5)).color(c::TEXT_3));
+                    ui.label(RichText::new(sub).font(font(11.5)).color(c::text_3()));
+                    ui.label(RichText::new(format!("기록 {}건", d.count)).font(font(11.5)).color(c::text_3()));
                 });
             });
             let rest = ui.available_width();
@@ -339,10 +341,10 @@ fn days(
                     event_row(app, ui, e, d.project_id, true);
                 }
                 if shown.is_empty() {
-                    ui.label(RichText::new("선택한 종류의 기록이 없어요.").font(font(12.0)).color(c::TEXT_3));
+                    ui.label(RichText::new("선택한 종류의 기록이 없어요.").font(font(12.0)).color(c::text_3()));
                 }
                 let bottom = ui.min_rect().bottom();
-                ui.painter().vline(top.left() - 8.0, top.top()..=bottom, egui::Stroke::new(1.0, c::CONTROL_HOVER));
+                ui.painter().vline(top.left() - 8.0, top.top()..=bottom, egui::Stroke::new(1.0, c::control_hover()));
             });
         });
     }

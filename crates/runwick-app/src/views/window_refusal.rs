@@ -26,7 +26,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) -> bool {
     };
     let version = app.hub.local_info().map(|i| i.version).unwrap_or_default();
     let mut act = Act::None;
-    egui::CentralPanel::default().frame(egui::Frame::new().fill(c::WINDOW)).show(ui, |ui| {
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(c::window())).show(ui, |ui| {
         egui::ScrollArea::vertical().id_salt("window-refusal").auto_shrink([false, false]).show(ui, |ui| {
             let width = (ui.available_width() - 64.0).clamp(280.0, 640.0);
             ui.add_space(72.0);
@@ -111,15 +111,17 @@ fn body(ui: &mut egui::Ui, reason: WindowRefusal, st: &WindowStatus, version: &s
     let (title, text) = words(reason, st.host_exe.as_deref(), version);
     ui.spacing_mut().item_spacing.y = 8.0;
     theme::chip(ui, Tone::Attention, "이 창에는 권한이 없어요");
-    ui.label(RichText::new(title).font(semibold(ty::TITLE)).color(c::TEXT_STRONG));
-    ui.add(egui::Label::new(RichText::new(text).font(font(ty::BODY)).color(c::TEXT_2)).wrap());
+    ui.label(RichText::new(title).font(semibold(ty::TITLE)).color(c::text_strong()));
+    ui.add(egui::Label::new(RichText::new(text).font(font(ty::BODY)).color(c::text_2())).wrap());
     if !st.may_restart {
         return act;
     }
     ui.add_space(8.0);
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::same(14)).show(
-        ui,
-        |ui| {
+    egui::Frame::new()
+        .fill(c::panel())
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(14))
+        .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 6.0;
             let head = if st.running.is_empty() {
@@ -127,23 +129,22 @@ fn body(ui: &mut egui::Ui, reason: WindowRefusal, st: &WindowStatus, version: &s
             } else {
                 format!("다시 시작하면 멈추는 실행 {}개", st.running.len())
             };
-            ui.label(RichText::new(head).font(medium(ty::BODY)).color(c::TEXT_STRONG));
+            ui.label(RichText::new(head).font(medium(ty::BODY)).color(c::text_strong()));
             for r in &st.running {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&r.tool).font(mono(12.0)).color(c::TEXT_3));
-                    theme::truncated(ui, &r.title, font(ty::BODY), c::TEXT);
+                    ui.label(RichText::new(&r.tool).font(mono(12.0)).color(c::text_3()));
+                    theme::truncated(ui, &r.title, font(ty::BODY), c::text());
                 });
             }
             ui.add(
                 egui::Label::new(
                     RichText::new("기록과 핀은 그대로예요. 멈춘 세션은 다시 연 뒤 같은 대화로 재개할 수 있어요.")
                         .font(font(12.0))
-                        .color(c::TEXT_3),
+                        .color(c::text_3()),
                 )
                 .wrap(),
             );
-        },
-    );
+        });
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
@@ -162,7 +163,7 @@ fn body(ui: &mut egui::Ui, reason: WindowRefusal, st: &WindowStatus, version: &s
         egui::Label::new(
             RichText::new("또는 이전 Runwick을 열어 명령 팔레트(⌘K)의 ‘작업까지 종료’로 끈 뒤 이 창을 다시 여세요.")
                 .font(font(12.0))
-                .color(c::TEXT_3),
+                .color(c::text_3()),
         )
         .wrap(),
     );

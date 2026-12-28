@@ -51,7 +51,7 @@ pub fn show_global(app: &mut App, ui: &mut egui::Ui) {
     if let Some(id) = local {
         show(app, ui, id);
     } else if let Some(error) = q.error {
-        ui.colored_label(crate::theme::c::YELLOW, &error.message);
+        ui.colored_label(crate::theme::c::yellow(), &error.message);
         if ui.button("다시 시도").clicked() {
             app.hub.invalidate(HostKey::Local, &[topic::NOTES]);
         }

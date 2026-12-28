@@ -105,27 +105,36 @@ pub fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+/// The terminal colors that go with the window's.
+fn scheme() -> &'static palette::Scheme {
+    if crate::theme::light() { &palette::LIGHT } else { &palette::DARK }
+}
+
 /// Resolved color of a cell attribute.
 pub fn resolve(color: Color, colors: &Colors) -> Color32 {
+    resolve_in(color, colors, scheme())
+}
+
+fn resolve_in(color: Color, colors: &Colors, scheme: &palette::Scheme) -> Color32 {
     let from_table = |i: usize| colors[i].map(|c| Color32::from_rgb(c.r, c.g, c.b));
     match color {
         Color::Spec(c) => Color32::from_rgb(c.r, c.g, c.b),
-        Color::Indexed(i) => from_table(i as usize).unwrap_or_else(|| rgb(palette::indexed(i))),
+        Color::Indexed(i) => from_table(i as usize).unwrap_or_else(|| rgb(palette::indexed(i, scheme))),
         Color::Named(n) => {
             let i = n as usize;
             if let Some(c) = from_table(i) {
                 return c;
             }
             match n {
-                NamedColor::Foreground | NamedColor::BrightForeground => rgb(palette::FOREGROUND),
-                NamedColor::Background => rgb(palette::BACKGROUND),
-                NamedColor::Cursor => rgb(palette::CURSOR),
-                NamedColor::DimForeground => dim(rgb(palette::FOREGROUND), rgb(palette::BACKGROUND)),
-                _ if i < 16 => rgb(palette::ANSI[i]),
+                NamedColor::Foreground | NamedColor::BrightForeground => rgb(scheme.foreground),
+                NamedColor::Background => rgb(scheme.background),
+                NamedColor::Cursor => rgb(scheme.cursor),
+                NamedColor::DimForeground => dim(rgb(scheme.foreground), rgb(scheme.background)),
+                _ if i < 16 => rgb(scheme.ansi[i]),
                 _ => {
                     // DimBlack..DimWhite follow Cursor.
                     let base = i.saturating_sub(NamedColor::DimBlack as usize).min(7);
-                    dim(rgb(palette::ANSI[base]), rgb(palette::BACKGROUND))
+                    dim(rgb(scheme.ansi[base]), rgb(scheme.background))
                 }
             }
         }
@@ -149,8 +158,39 @@ fn cell_colors(cell: &Cell, colors: &Colors, default_bg: Color32) -> (Color32, C
     }
     if cell.flags.contains(Flags::HIDDEN) {
         fg = bg;
+    } else if crate::theme::light() {
+        fg = readable(fg, bg);
     }
     (fg, bg)
+}
+
+/// How bright the eye sees a color, 0 to 1 (gamma 2 is close enough here).
+fn luminance(c: Color32) -> f32 {
+    let part = |v: u8| (f32::from(v) / 255.0).powi(2);
+    0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+}
+
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// A CLI that chose its colors for a dark terminal writes light grey: on a light ground such text
+/// is darkened (on a dark ground of its own, lightened) until it can be read.
+fn readable(fg: Color32, bg: Color32) -> Color32 {
+    const ENOUGH: f32 = 4.0;
+    if contrast(fg, bg) >= ENOUGH {
+        return fg;
+    }
+    let end = if contrast(Color32::BLACK, bg) > contrast(Color32::WHITE, bg) { 0.0 } else { 255.0 };
+    for step in 1..10 {
+        let mix = |v: u8| (f32::from(v) + (end - f32::from(v)) * step as f32 / 10.0) as u8;
+        let mixed = Color32::from_rgb(mix(fg.r()), mix(fg.g()), mix(fg.b()));
+        if contrast(mixed, bg) >= ENOUGH {
+            return mixed;
+        }
+    }
+    Color32::from_gray(end as u8)
 }
 
 /// Text style key for batching.
@@ -446,18 +486,34 @@ fn preedit(p: &Painter, lay: &Layout, at: Rect, text: &str) {
     }
     let galley = p.layout_job(LayoutJob::single_section(
         text.to_string(),
-        TextFormat { font_id, color: c::TEXT_STRONG, line_height: Some(lay.m.cell.y), ..Default::default() },
+        TextFormat { font_id, color: c::text_strong(), line_height: Some(lay.m.cell.y), ..Default::default() },
     ));
     let rect = Rect::from_min_size(at.min, Vec2::new(galley.size().x.max(lay.m.cell.x), at.height()));
-    p.rect_filled(rect.expand2(Vec2::new(1.0, 0.0)), 2.0, c::CONTROL);
-    p.galley(rect.min, galley, c::TEXT_STRONG);
+    p.rect_filled(rect.expand2(Vec2::new(1.0, 0.0)), 2.0, c::control());
+    p.galley(rect.min, galley, c::text_strong());
     let px = 1.0 / lay.m.ppp;
-    p.hline(rect.x_range(), lay.m.snap(rect.bottom() - 2.0 * px), Stroke::new(px.max(1.0), c::EMBER));
+    p.hline(rect.x_range(), lay.m.snap(rect.bottom() - 2.0 * px), Stroke::new(px.max(1.0), c::ember()));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_terminals_keep_every_text_readable() {
+        let colors = Colors::default();
+        let white = resolve_in(Color::Named(NamedColor::Background), &colors, &palette::LIGHT);
+        assert_eq!(white, Color32::WHITE);
+        for i in 0..=255 {
+            let fg = resolve_in(Color::Indexed(i), &colors, &palette::LIGHT);
+            assert!(contrast(readable(fg, white), white) >= 4.0, "color {i}");
+            // On a dark ground a program painted itself.
+            let dark = Color32::from_rgb(55, 55, 55);
+            assert!(contrast(readable(fg, dark), dark) >= 4.0, "color {i} on dark");
+        }
+        let black = Color32::BLACK;
+        assert_eq!(readable(black, white), black, "a color that can be read stays");
+    }
 
     #[test]
     fn cells_follow_the_terminal_text_size() {

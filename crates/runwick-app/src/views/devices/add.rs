@@ -204,7 +204,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         return;
     };
     ui.spacing_mut().item_spacing.y = 4.0;
-    if ui.add(egui::Link::new(RichText::new("‹ 기기").font(font(12.5)).color(c::TEXT_2))).clicked() {
+    if ui.add(egui::Link::new(RichText::new("‹ 기기").font(font(12.5)).color(c::text_2()))).clicked() {
         cancel(app);
         return;
     }
@@ -213,14 +213,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         Some(d) => format!("{}의 폴더 추가", d.name),
         None => "기기 추가".into(),
     };
-    ui.label(RichText::new(title).font(semibold(ty::TITLE)).color(c::TEXT_STRONG));
+    ui.label(RichText::new(title).font(semibold(ty::TITLE)).color(c::text_strong()));
     ui.add(
         egui::Label::new(
             RichText::new(
                 "다른 컴퓨터를 한 번 등록하면 그 컴퓨터의 작업 공간을 이 사이드바에서 열 수 있어요. 실행은 그 컴퓨터에서 계속돼요.",
             )
             .font(font(ty::BODY))
-            .color(c::TEXT_2),
+            .color(c::text_2()),
         )
         .wrap(),
     );
@@ -250,21 +250,21 @@ fn steps(ui: &mut egui::Ui, step: Step) {
         let x = rect.left() + i as f32 * (each + gap);
         let bar = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(each, 3.0));
         let bar_c = if done {
-            c::MINT
+            c::mint()
         } else if cur {
-            c::TEXT
+            c::text()
         } else {
-            c::CONTROL
+            c::control()
         };
         p.rect_filled(bar, CornerRadius::same(2), bar_c);
         let cy = rect.top() + 3.0 + 6.0 + 9.0;
         let center = egui::pos2(x + 9.0, cy);
         let (dot_bg, dot_fg) = if done {
-            (egui::Color32::from_rgb(0x17, 0x3A, 0x2C), c::MINT)
+            (c::mint_line(), c::mint())
         } else if cur {
-            (c::TEXT_STRONG, c::DOC)
+            (c::text_strong(), c::doc())
         } else {
-            (c::CONTROL, c::TEXT_3)
+            (c::control(), c::text_3())
         };
         p.circle_filled(center, 9.0, dot_bg);
         if done {
@@ -273,11 +273,11 @@ fn steps(ui: &mut egui::Ui, step: Step) {
             p.text(center, egui::Align2::CENTER_CENTER, n.to_string(), semibold(10.5), dot_fg);
         }
         let fg = if cur {
-            c::TEXT_STRONG
+            c::text_strong()
         } else if done {
-            c::TEXT_2
+            c::text_2()
         } else {
-            c::TEXT_OFF
+            c::text_off()
         };
         let label_rect = egui::Rect::from_min_max(egui::pos2(x + 24.0, cy - 9.0), egui::pos2(x + each, cy + 9.0));
         crate::shell::widgets::paint_clipped(ui, label_rect, name, font(ty::SMALL), fg, true);
@@ -288,9 +288,9 @@ fn steps(ui: &mut egui::Ui, step: Step) {
 fn footer(ui: &mut egui::Ui, note: &str, prev: bool, next: &str, can_next: bool) -> (bool, bool) {
     let mut out = (false, false);
     let r = ui.cursor();
-    ui.painter().hline(ui.max_rect().x_range(), r.top(), egui::Stroke::new(1.0, c::LINE));
+    ui.painter().hline(ui.max_rect().x_range(), r.top(), egui::Stroke::new(1.0, c::line()));
     egui::Frame::new()
-        .fill(c::PANEL_2)
+        .fill(c::panel_2())
         .corner_radius(CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 })
         .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
@@ -302,8 +302,8 @@ fn footer(ui: &mut egui::Ui, note: &str, prev: bool, next: &str, can_next: bool)
                         mark(next, theme::primary_button(ui, next))
                     } else {
                         ui.add(
-                            egui::Button::new(RichText::new(next).font(medium(ty::BODY)).color(c::TEXT_OFF))
-                                .fill(c::CONTROL)
+                            egui::Button::new(RichText::new(next).font(medium(ty::BODY)).color(c::text_off()))
+                                .fill(c::control())
                                 .corner_radius(CornerRadius::same(7))
                                 .min_size(egui::vec2(0.0, 28.0)),
                         )
@@ -313,7 +313,7 @@ fn footer(ui: &mut egui::Ui, note: &str, prev: bool, next: &str, can_next: bool)
                         out.0 = true;
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(note).font(font(ty::SMALL)).color(c::TEXT_3)).wrap());
+                        ui.add(egui::Label::new(RichText::new(note).font(font(ty::SMALL)).color(c::text_3())).wrap());
                     });
                 });
             });
@@ -370,11 +370,11 @@ fn pick(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
         }
     });
     let r = ui.cursor();
-    ui.painter().hline(ui.max_rect().x_range(), r.top(), egui::Stroke::new(1.0, c::LINE));
+    ui.painter().hline(ui.max_rect().x_range(), r.top(), egui::Stroke::new(1.0, c::line()));
     egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 12, bottom: 14 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.columns(2, |cols| {
-            cols[0].label(RichText::new("이 기기를 부를 이름").font(font(ty::SMALL)).color(c::TEXT_2));
+            cols[0].label(RichText::new("이 기기를 부를 이름").font(font(ty::SMALL)).color(c::text_2()));
             let r = cols[0].add(
                 egui::TextEdit::singleline(&mut f.name)
                     .hint_text("예: 집 Mac mini")
@@ -386,7 +386,7 @@ fn pick(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
             if r.changed() {
                 f.name_edited = true;
             }
-            cols[1].label(RichText::new("또는 SSH 주소로 추가").font(font(ty::SMALL)).color(c::TEXT_2));
+            cols[1].label(RichText::new("또는 SSH 주소로 추가").font(font(ty::SMALL)).color(c::text_2()));
             let r = cols[1].add(
                 egui::TextEdit::singleline(&mut f.address)
                     .hint_text("user@host 또는 192.168.0.12")
@@ -410,7 +410,7 @@ fn pick(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
             ui.label(
                 RichText::new("개발용 시뮬레이션 기기 · 이 컴퓨터의 다른 데이터 폴더")
                     .font(font(ty::SMALL))
-                    .color(c::YELLOW),
+                    .color(c::yellow()),
             );
             let r = ui.add(
                 egui::TextEdit::singleline(&mut f.sim_home)
@@ -430,7 +430,7 @@ fn pick(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
         }
         if let Some(e) = &f.pick_error {
             ui.add_space(6.0);
-            ui.label(RichText::new(e).font(font(ty::SMALL)).color(c::ROSE));
+            ui.label(RichText::new(e).font(font(ty::SMALL)).color(c::rose()));
         }
     });
     let chosen = f.peer.is_some() || !f.address.trim().is_empty() || f.use_sim;
@@ -456,7 +456,7 @@ fn default_name(address: &str) -> String {
 
 fn note_line(ui: &mut egui::Ui, text: &str) {
     egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
-        ui.add(egui::Label::new(RichText::new(text).font(font(12.5)).color(c::TEXT_3)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).font(font(12.5)).color(c::text_3())).wrap());
     });
 }
 
@@ -485,21 +485,21 @@ fn peer_row(ui: &mut egui::Ui, f: &mut Flow, p: &Peer, taken: Option<&str>) {
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, !disabled, on, &p.host));
     let painter = ui.painter();
     if on {
-        painter.rect_filled(rect, CornerRadius::same(8), c::CONTROL);
+        painter.rect_filled(rect, CornerRadius::same(8), c::control());
     } else if resp.hovered() && !disabled {
-        painter.rect_filled(rect, CornerRadius::same(8), c::ROW);
+        painter.rect_filled(rect, CornerRadius::same(8), c::row());
     }
     let ring_c = egui::pos2(rect.left() + 17.0, rect.center().y);
     if on {
-        painter.circle_stroke(ring_c, 5.0, egui::Stroke::new(4.5, c::TEXT_STRONG));
+        painter.circle_stroke(ring_c, 5.0, egui::Stroke::new(4.5, c::text_strong()));
     } else {
         painter.circle_stroke(
             ring_c,
             6.25,
-            egui::Stroke::new(1.5, if disabled { c::LINE_STRONG } else { c::TEXT_OFF }),
+            egui::Stroke::new(1.5, if disabled { c::line_strong() } else { c::text_off() }),
         );
     }
-    let fg = if disabled { c::TEXT_OFF } else { c::TEXT_STRONG };
+    let fg = if disabled { c::text_off() } else { c::text_strong() };
     let text_left = rect.left() + 34.0;
     let state_w = if state.is_empty() { 0.0 } else { 60.0 };
     let tr = egui::Rect::from_min_max(
@@ -511,9 +511,9 @@ fn peer_row(ui: &mut egui::Ui, f: &mut Flow, p: &Peer, taken: Option<&str>) {
         egui::pos2(text_left, rect.center().y + 1.0),
         egui::pos2(rect.right() - 10.0 - state_w, rect.bottom() - 4.0),
     );
-    crate::shell::widgets::paint_clipped(ui, mr, &meta, font(ty::SMALL), c::TEXT_3, true);
+    crate::shell::widgets::paint_clipped(ui, mr, &meta, font(ty::SMALL), c::text_3(), true);
     if !state.is_empty() {
-        let col = if p.online { c::MINT } else { c::TEXT_3 };
+        let col = if p.online { c::mint() } else { c::text_3() };
         ui.painter().text(
             egui::pos2(rect.right() - 10.0, rect.center().y),
             egui::Align2::RIGHT_CENTER,
@@ -817,7 +817,7 @@ fn key_help(ui: &mut egui::Ui, f: &Flow) {
         f.target.clone()
     };
     egui::Frame::new()
-        .fill(c::ROW)
+        .fill(c::row())
         .corner_radius(CornerRadius::same(9))
         .inner_margin(egui::Margin::symmetric(12, 10))
         .outer_margin(egui::Margin { left: 16, right: 16, top: 0, bottom: 10 })
@@ -825,16 +825,16 @@ fn key_help(ui: &mut egui::Ui, f: &Flow) {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.label(
-                RichText::new("이 컴퓨터의 공개 키를 기기에 등록하는 방법").font(medium(12.5)).color(c::TEXT_STRONG),
+                RichText::new("이 컴퓨터의 공개 키를 기기에 등록하는 방법").font(medium(12.5)).color(c::text_strong()),
             );
             let lines = [
                 ("1. 키가 없으면 만들어요", "ssh-keygen -t ed25519".to_string()),
                 ("2. 기기에 공개 키를 등록해요 (그 기기의 비밀번호를 한 번 물어요)", format!("ssh-copy-id {dest}")),
             ];
             for (what, cmd) in lines {
-                ui.label(RichText::new(what).font(font(ty::SMALL)).color(c::TEXT_2));
+                ui.label(RichText::new(what).font(font(ty::SMALL)).color(c::text_2()));
                 ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(RichText::new(&cmd).font(mono(12.0)).color(c::TEXT)).selectable(true));
+                    ui.add(egui::Label::new(RichText::new(&cmd).font(mono(12.0)).color(c::text())).selectable(true));
                     if theme::icon_button(ui, crate::icons::COPY, &format!("복사: {cmd}")).clicked() {
                         ui.ctx().copy_text(cmd.clone());
                     }
@@ -846,7 +846,7 @@ fn key_help(ui: &mut egui::Ui, f: &Flow) {
                         "터미널에서 직접 실행한 뒤 ‘다시 확인’을 누르세요. Runwick은 SSH 설정을 바꾸지 않아요.",
                     )
                     .font(font(ty::SMALL))
-                    .color(c::TEXT_3),
+                    .color(c::text_3()),
                 )
                 .wrap(),
             );
@@ -1227,7 +1227,7 @@ fn folder(app: &mut App, ui: &mut egui::Ui, _ctx: &egui::Context) {
             {
                 go = Some(Some(parent.clone()));
             }
-            theme::truncated(ui, &l.display, mono(12.5), c::TEXT_2);
+            theme::truncated(ui, &l.display, mono(12.5), c::text_2());
         });
         dir_row(ui, f, &l.dir, &l.display, true, &mut go);
         if l.dirs.is_empty() {
@@ -1273,7 +1273,7 @@ fn folder(app: &mut App, ui: &mut egui::Ui, _ctx: &egui::Context) {
             f.project_name = format!("{} ({name})", ch.name);
         }
         let r = ui.cursor();
-        ui.painter().hline(ui.max_rect().x_range(), r.top(), egui::Stroke::new(1.0, c::LINE));
+        ui.painter().hline(ui.max_rect().x_range(), r.top(), egui::Stroke::new(1.0, c::line()));
         egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 12, bottom: 14 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -1281,15 +1281,15 @@ fn folder(app: &mut App, ui: &mut egui::Ui, _ctx: &egui::Context) {
                 ui.label(
                     RichText::new(format!("이 컴퓨터의 {}와 같은 저장소예요", p.name))
                         .font(medium(ty::BODY))
-                        .color(c::TEXT_STRONG),
+                        .color(c::text_strong()),
                 );
                 ui.label(
                     RichText::new("주소가 같아도 자동으로 합치지 않아요. 고른 대로만 연결해요.")
                         .font(font(12.5))
-                        .color(c::TEXT_3),
+                        .color(c::text_3()),
                 );
             } else {
-                ui.label(RichText::new("사이드바 어디에 보일지 골라요").font(medium(ty::BODY)).color(c::TEXT_STRONG));
+                ui.label(RichText::new("사이드바 어디에 보일지 골라요").font(medium(ty::BODY)).color(c::text_strong()));
             }
             ui.columns(2, |cols| {
                 if let Some(p) = same.first() {
@@ -1349,7 +1349,7 @@ fn folder(app: &mut App, ui: &mut egui::Ui, _ctx: &egui::Context) {
     }
     if let Some(e) = &f.error {
         egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 6)).show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(e).font(font(ty::SMALL)).color(c::ROSE)).wrap());
+            ui.add(egui::Label::new(RichText::new(e).font(font(ty::SMALL)).color(c::rose())).wrap());
         });
     }
     let note = if f.busy {
@@ -1385,15 +1385,15 @@ fn dir_row(
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, label));
     let painter = ui.painter();
     if on {
-        painter.rect_filled(rect, CornerRadius::same(8), c::CONTROL);
+        painter.rect_filled(rect, CornerRadius::same(8), c::control());
     } else if resp.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(8), c::ROW);
+        painter.rect_filled(rect, CornerRadius::same(8), c::row());
     }
     let ring = egui::pos2(rect.left() + 17.0, rect.center().y);
     if on {
-        painter.circle_stroke(ring, 5.0, egui::Stroke::new(4.5, c::TEXT_STRONG));
+        painter.circle_stroke(ring, 5.0, egui::Stroke::new(4.5, c::text_strong()));
     } else {
-        painter.circle_stroke(ring, 6.25, egui::Stroke::new(1.5, c::TEXT_OFF));
+        painter.circle_stroke(ring, 6.25, egui::Stroke::new(1.5, c::text_off()));
     }
     let meta = match (d.is_git, &d.branch, &d.remote_url) {
         (true, b, u) => {
@@ -1414,19 +1414,19 @@ fn dir_row(
         egui::pos2(rect.left() + 34.0, rect.top() + 6.0),
         egui::pos2(right, rect.center().y + 1.0),
     );
-    crate::shell::widgets::paint_clipped(ui, tr, label, mono(12.5), c::TEXT_STRONG, true);
+    crate::shell::widgets::paint_clipped(ui, tr, label, mono(12.5), c::text_strong(), true);
     let mr = egui::Rect::from_min_max(
         egui::pos2(rect.left() + 34.0, rect.center().y + 1.0),
         egui::pos2(right, rect.bottom() - 4.0),
     );
-    crate::shell::widgets::paint_clipped(ui, mr, &meta, font(ty::SMALL), c::TEXT_3, true);
+    crate::shell::widgets::paint_clipped(ui, mr, &meta, font(ty::SMALL), c::text_3(), true);
     let mut entered = false;
     if !is_current {
         let br = egui::Rect::from_center_size(egui::pos2(rect.right() - 20.0, rect.center().y), egui::vec2(26.0, 26.0));
         let b =
             ui.interact(br, ui.scope_id().with(("enter", &d.path)), egui::Sense::click()).on_hover_text("폴더 안으로");
         mark(&format!("enter:{label}"), b.clone());
-        let fg = if b.hovered() { c::TEXT_STRONG } else { c::TEXT_3 };
+        let fg = if b.hovered() { c::text_strong() } else { c::text_3() };
         ui.painter().text(
             br.center(),
             egui::Align2::CENTER_CENTER,
@@ -1451,17 +1451,17 @@ fn dir_row(
 }
 
 fn join_option(ui: &mut egui::Ui, on: bool, title: &str, desc: &str) -> bool {
-    let fill = if on { c::CONTROL } else { c::ROW };
+    let fill = if on { c::control() } else { c::row() };
     let r = egui::Frame::new()
         .fill(fill)
-        .stroke(if on { egui::Stroke::new(1.5, c::TEXT) } else { egui::Stroke::NONE })
+        .stroke(if on { egui::Stroke::new(1.5, c::text()) } else { egui::Stroke::NONE })
         .corner_radius(CornerRadius::same(9))
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 3.0;
-            ui.label(RichText::new(title).font(medium(ty::BODY)).color(c::TEXT_STRONG));
-            ui.add(egui::Label::new(RichText::new(desc).font(font(ty::SMALL)).color(c::TEXT_2)).wrap());
+            ui.label(RichText::new(title).font(medium(ty::BODY)).color(c::text_strong()));
+            ui.add(egui::Label::new(RichText::new(desc).font(font(ty::SMALL)).color(c::text_2())).wrap());
         })
         .response;
     let resp = ui.interact(r.rect, ui.scope_id().with(("join", title)), egui::Sense::click());
@@ -1608,20 +1608,20 @@ fn done(app: &mut App, ui: &mut egui::Ui) {
             ui.allocate_ui_with_layout(egui::vec2(ui.available_width() - side - 24.0, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.horizontal(|ui| {
-                    ui.label(theme::icon(crate::icons::CHECK, 16.0, c::MINT));
-                    ui.label(RichText::new(format!("{} 추가했어요", josa::eul_reul(&name))).font(semibold(15.0)).color(c::TEXT_STRONG));
+                    ui.label(theme::icon(crate::icons::CHECK, 16.0, c::mint()));
+                    ui.label(RichText::new(format!("{} 추가했어요", josa::eul_reul(&name))).font(semibold(15.0)).color(c::text_strong()));
                 });
                 let text = if separate {
                     format!("사이드바에 ‘{project}’ 프로젝트가 생겼어요.")
                 } else {
                     format!("사이드바 {project} 아래에 {} 생겼어요.", josa::i_ga(&format!("‘{} · {name}’", w.name)))
                 };
-                ui.add(egui::Label::new(RichText::new(text).font(font(ty::BODY)).color(c::TEXT)).wrap());
+                ui.add(egui::Label::new(RichText::new(text).font(font(ty::BODY)).color(c::text())).wrap());
                 ui.add(
                     egui::Label::new(
                         RichText::new("이 컴퓨터의 기존 공간과 실행은 그대로예요. 기존 프로젝트의 실행 위치도 바꾸지 않았어요.")
                             .font(font(12.5))
-                            .color(c::TEXT_2),
+                            .color(c::text_2()),
                     )
                     .wrap(),
                 );
@@ -1636,7 +1636,7 @@ fn done(app: &mut App, ui: &mut egui::Ui) {
                             egui::Label::new(
                                 RichText::new(format!("{} 로그인이 남아 있어요. {name}에서 로그인하면 바로 쓸 수 있어요.", left.join(", ")))
                                     .font(font(12.5))
-                                    .color(c::TEXT_2),
+                                    .color(c::text_2()),
                             )
                             .wrap(),
                         );
@@ -1665,7 +1665,7 @@ fn done(app: &mut App, ui: &mut egui::Ui) {
 
 fn preview(ui: &mut egui::Ui, w: f32, project: &str, others: &[String], ws: &str, device: &str) {
     egui::Frame::new()
-        .fill(c::NAV)
+        .fill(c::nav())
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(6, 8))
         .show(ui, |ui| {
@@ -1678,28 +1678,28 @@ fn preview_rows(ui: &mut egui::Ui, project: &str, others: &[String], ws: &str, d
     {
         ui.spacing_mut().item_spacing.y = 1.0;
         ui.horizontal(|ui| {
-            ui.label(theme::icon(crate::icons::CHEVRON_DOWN, 11.0, c::TEXT_3));
-            theme::truncated(ui, project, medium(12.5), c::TEXT_STRONG);
+            ui.label(theme::icon(crate::icons::CHEVRON_DOWN, 11.0, c::text_3()));
+            theme::truncated(ui, project, medium(12.5), c::text_strong());
         });
         for o in others {
             egui::Frame::new().inner_margin(egui::Margin { left: 20, right: 8, top: 4, bottom: 4 }).show(ui, |ui| {
-                theme::truncated(ui, o, font(12.5), c::TEXT_2);
+                theme::truncated(ui, o, font(12.5), c::text_2());
             });
         }
         egui::Frame::new()
-            .fill(c::CONTROL)
+            .fill(c::control())
             .corner_radius(CornerRadius::same(6))
             .inner_margin(egui::Margin { left: 20, right: 8, top: 4, bottom: 4 })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(ws).font(font(12.5)).color(c::TEXT_STRONG));
+                    ui.label(RichText::new(ws).font(font(12.5)).color(c::text_strong()));
                     egui::Frame::new()
-                        .fill(c::ROW)
+                        .fill(c::row())
                         .corner_radius(CornerRadius::same(4))
                         .inner_margin(egui::Margin::symmetric(5, 1))
                         .show(ui, |ui| {
-                            ui.label(RichText::new(device).font(font(10.5)).color(c::TEXT));
+                            ui.label(RichText::new(device).font(font(10.5)).color(c::text()));
                         });
                 });
             });

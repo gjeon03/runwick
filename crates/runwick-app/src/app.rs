@@ -66,6 +66,8 @@ impl App {
 
     pub fn new(cc: &eframe::CreationContext<'_>, exe: PathBuf) -> Self {
         let window_presence = crate::presence::WindowPresence::register();
+        #[cfg(target_os = "macos")]
+        crate::ime_keys::install();
         theme::install_fonts(&cc.egui_ctx);
         theme::apply_style(&cc.egui_ctx);
         views::update::mark_started();
@@ -146,7 +148,7 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        egui::Rgba::from(theme::c::WINDOW).to_array()
+        egui::Rgba::from(theme::c::window()).to_array()
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

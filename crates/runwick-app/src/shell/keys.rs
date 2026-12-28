@@ -139,7 +139,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     } else if take(ctx, cmd, Key::T) {
         actions::new_session(app);
     } else if take(ctx, cmd, Key::O) {
-        actions::open_folder_dialog(app);
+        actions::open_folder_dialog(app, None);
     } else if take(ctx, cmd, Key::Comma) {
         actions::open_settings(app, None);
     } else if take(ctx, cmd, Key::W) {
@@ -213,6 +213,23 @@ mod tests {
 
     fn key_event(key: Key, modifiers: Modifiers) -> Event {
         Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    #[test]
+    fn settings_lie_over_the_workroom_and_escape_closes_them() {
+        let ctx = egui::Context::default();
+        let mut app = App::offline(&ctx);
+        assert!(!app.ui.covered());
+        actions::open_settings(&mut app, None);
+        assert!(app.ui.covered(), "typing does not reach the terminal behind");
+        let events = vec![key_event(Key::Escape, Modifiers::NONE)];
+        ctx.run_ui(egui::RawInput { events, ..Default::default() }, |_| {
+            handle(&mut app, &ctx);
+            handle_unhandled_escape(&mut app, &ctx);
+        })
+        .textures_delta
+        .clear();
+        assert!(!app.ui.covered());
     }
 
     #[test]

@@ -36,8 +36,8 @@ pub fn hhmm(ts: Ts) -> String {
 fn status(e: &Entry, place: &Place) -> Option<(Color32, &'static str, String)> {
     let d = &e.doc;
     let s = match (&d.body, &d.save) {
-        (Body::Loading, _) => (c::TEXT_3, icons::LOADER_CIRCLE, "불러오는 중…".to_string()),
-        (_, SaveState::Saving { .. }) => (c::TEXT_2, icons::LOADER_CIRCLE, "저장 중…".to_string()),
+        (Body::Loading, _) => (c::text_3(), icons::LOADER_CIRCLE, "불러오는 중…".to_string()),
+        (_, SaveState::Saving { .. }) => (c::text_2(), icons::LOADER_CIRCLE, "저장 중…".to_string()),
         (_, SaveState::Queued) => (Tone::Direct.fg(), icons::KEYBOARD, "저장 대기 · 연결되면 확인 후 저장".to_string()),
         _ if d.missing && (d.dirty() || d.save == SaveState::Conflict) => {
             (Tone::Check.fg(), icons::TRIANGLE_ALERT, "저장 안 됨 · 디스크에서 없어진 파일".to_string())
@@ -50,10 +50,10 @@ fn status(e: &Entry, place: &Place) -> Option<(Color32, &'static str, String)> {
             (Tone::Direct.fg(), Tone::Direct.icon(), "미저장 · 이 컴퓨터의 초안".to_string())
         }
         _ if d.dirty() && place.remote() => {
-            (c::TEXT_STRONG, icons::CIRCLE_DOT, "미저장 · 이 컴퓨터에 보관 중".to_string())
+            (c::text_strong(), icons::CIRCLE_DOT, "미저장 · 이 컴퓨터에 보관 중".to_string())
         }
         _ if d.dirty() && d.restored => (Tone::Direct.fg(), icons::CIRCLE_DOT, "미저장 · 지난 편집 복원".to_string()),
-        _ if d.dirty() => (c::TEXT_2, icons::CIRCLE_DOT, "미저장".to_string()),
+        _ if d.dirty() => (c::text_2(), icons::CIRCLE_DOT, "미저장".to_string()),
         (_, SaveState::Saved { at }) => {
             let at = if place.remote() { format!("{} {}", place.where_(), hhmm(*at)) } else { hhmm(*at) };
             (Tone::Running.fg(), icons::CHECK, format!("저장됨 · {at}"))
@@ -64,8 +64,10 @@ fn status(e: &Entry, place: &Place) -> Option<(Color32, &'static str, String)> {
             format!("디스크에서 바뀜 · {}", d.reloaded_at.map(hhmm).unwrap_or_default()),
         ),
         _ if d.lossy => (Tone::Check.fg(), icons::TRIANGLE_ALERT, "UTF-8이 아닌 글자가 있어 읽기 전용".to_string()),
-        _ if d.readonly_file => (c::TEXT_3, icons::LOCK, "읽기 전용 파일".to_string()),
-        (Body::Text, _) if d.kind == Kind::Code && !e.ui.edit_code => (c::TEXT_3, icons::EYE, "보기 전용".to_string()),
+        _ if d.readonly_file => (c::text_3(), icons::LOCK, "읽기 전용 파일".to_string()),
+        (Body::Text, _) if d.kind == Kind::Code && !e.ui.edit_code => {
+            (c::text_3(), icons::EYE, "보기 전용".to_string())
+        }
         _ => return None,
     };
     Some(s)
@@ -79,9 +81,11 @@ fn save_button(ui: &mut egui::Ui, ember: bool, enabled: bool) -> egui::Response 
         ui.allocate_exact_size(Vec2::new(w, 28.0), if enabled { Sense::click() } else { Sense::hover() });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "저장 (⌘S)"));
     let (bg, fg, sub) = match (ember && enabled, enabled) {
-        (true, _) => (c::EMBER, c::ON_EMBER, c::ON_EMBER.gamma_multiply(0.7)),
-        (false, true) => (if resp.hovered() { c::CONTROL_HOVER } else { c::CONTROL }, c::TEXT_STRONG, c::TEXT_3),
-        (false, false) => (c::ROW, c::TEXT_3, c::TEXT_OFF),
+        (true, _) => (c::ember(), c::on_ember(), c::on_ember().gamma_multiply(0.7)),
+        (false, true) => {
+            (if resp.hovered() { c::control_hover() } else { c::control() }, c::text_strong(), c::text_3())
+        }
+        (false, false) => (c::row(), c::text_3(), c::text_off()),
     };
     ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
     let x = rect.left() + 10.0;
@@ -228,16 +232,14 @@ fn draw_banner(ui: &mut egui::Ui, b: Banner, acts: &mut Vec<Act>) {
                 ui.allocate_ui(Vec2::new(text_w, 0.0), |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.vertical(|ui| {
-                        let title_color = if b.tone == Tone::Attention {
-                            Color32::from_rgb(0xFF, 0xD9, 0xBF)
-                        } else {
-                            c::TEXT_STRONG
-                        };
+                        let title_color = if b.tone == Tone::Attention { c::ember_text() } else { c::text_strong() };
                         ui.add(
                             egui::Label::new(RichText::new(&b.title).font(semibold(12.5)).color(title_color)).wrap(),
                         );
                         if !b.detail.is_empty() {
-                            ui.add(egui::Label::new(RichText::new(&b.detail).font(font(12.0)).color(c::TEXT_2)).wrap());
+                            ui.add(
+                                egui::Label::new(RichText::new(&b.detail).font(font(12.0)).color(c::text_2())).wrap(),
+                            );
                         }
                     });
                 });
@@ -253,7 +255,7 @@ fn draw_banner(ui: &mut egui::Ui, b: Banner, acts: &mut Vec<Act>) {
             });
         });
     let r = resp.response.rect;
-    ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, c::LINE));
+    ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, c::line()));
 }
 
 pub fn show(ui: &mut egui::Ui, e: &mut Entry, place: &Place, acts: &mut Vec<Act>) {
@@ -269,10 +271,10 @@ pub fn show(ui: &mut egui::Ui, e: &mut Entry, place: &Place, acts: &mut Vec<Act>
                 controls(ui, e, place, !banner_ember, acts);
             });
         });
-        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() - 0.5, Stroke::new(1.0, c::LINE));
+        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() - 0.5, Stroke::new(1.0, c::line()));
     } else {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, HEIGHT), Sense::hover());
-        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c::LINE));
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c::line()));
         let inner = Rect::from_min_max(
             Pos2::new(rect.left() + 14.0, rect.top() + 8.0),
             Pos2::new(rect.right() - 10.0, rect.bottom() - 8.0),
@@ -301,7 +303,7 @@ fn title_block(ui: &mut egui::Ui, left: Rect, e: &Entry, place: &Place) {
     let st_w = st.as_ref().map(|(_, _, t)| widgets::text_width(ui, t, font(12.0)) + 22.0).unwrap_or(0.0);
     let name_room = (left.width() - st_w).max(left.width() * 0.45).min(name_w);
     let name_rect = Rect::from_min_size(Pos2::new(left.left(), top_y - 9.0), Vec2::new(name_room, 18.0));
-    widgets::paint_clipped(ui, name_rect, &name, medium(13.0), c::TEXT_STRONG, true);
+    widgets::paint_clipped(ui, name_rect, &name, medium(13.0), c::text_strong(), true);
     if let Some((color, glyph, text)) = st {
         let x = name_rect.right() + 8.0;
         let room = left.right() - x - 16.0;
@@ -321,7 +323,7 @@ fn title_block(ui: &mut egui::Ui, left: Rect, e: &Entry, place: &Place) {
     let rel = display_path(&e.doc.path).to_string();
     let line = format!("{} · {rel}", place.ws_name);
     let r = Rect::from_min_max(Pos2::new(x, y - 8.0), Pos2::new(left.right(), y + 8.0));
-    widgets::paint_clipped(ui, r, &line, mono(11.0), c::TEXT_3, true);
+    widgets::paint_clipped(ui, r, &line, mono(11.0), c::text_3(), true);
     let full = match (place.absolute(&e.doc.path), &place.device) {
         (Some(abs), Some(dev)) => format!("{dev}: {abs}"),
         (Some(abs), None) => crate::shell::data::tilde(&abs),
@@ -390,15 +392,15 @@ fn copy_menu(resp: &egui::Response, e: &Entry, place: &Place, acts: &mut Vec<Act
 fn copy_option(ui: &mut egui::Ui, title: &str, value: &str, note: &str) -> bool {
     let w = ui.available_width().max(260.0);
     let resp = egui::Frame::new()
-        .fill(c::ROW)
+        .fill(c::row())
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.set_width(w - 20.0);
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(RichText::new(title).font(medium(12.5)).color(c::TEXT_STRONG));
-            theme::truncated(ui, value, mono(11.5), c::TEXT);
-            ui.label(RichText::new(note).font(font(12.0)).color(c::TEXT_3));
+            ui.label(RichText::new(title).font(medium(12.5)).color(c::text_strong()));
+            theme::truncated(ui, value, mono(11.5), c::text());
+            ui.label(RichText::new(note).font(font(12.0)).color(c::text_3()));
         })
         .response;
     let resp = ui.interact(resp.rect, ui.scope_id().with(("copy-opt", title)), Sense::click());
@@ -407,7 +409,7 @@ fn copy_option(ui: &mut egui::Ui, title: &str, value: &str, note: &str) -> bool 
         ui.painter().rect_stroke(
             resp.rect,
             CornerRadius::same(8),
-            Stroke::new(1.0, c::LINE_STRONG),
+            Stroke::new(1.0, c::line_strong()),
             egui::StrokeKind::Inside,
         );
     }

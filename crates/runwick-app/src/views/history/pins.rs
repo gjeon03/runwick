@@ -17,9 +17,9 @@ pub(crate) fn toggle_button(ui: &mut egui::Ui, pinned: bool, tooltip: &str, heig
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, height), egui::Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), pinned, tooltip));
     if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), c::CONTROL_HOVER);
+        ui.painter().rect_filled(rect, CornerRadius::same(6), c::control_hover());
     }
-    let color = if pinned { c::TEXT_STRONG } else { c::TEXT_2 };
+    let color = if pinned { c::text_strong() } else { c::text_2() };
     let origin = rect.center() - egui::vec2(7.0, 7.0);
     let point = |x, y| origin + egui::vec2(x, y);
     if pinned {
@@ -123,7 +123,7 @@ pub fn source_line(pin: &Pin) -> (String, bool) {
 
 fn card(app: &mut App, ui: &mut egui::Ui, host: HostKey, pin: &Pin, highlighted: bool) -> egui::Response {
     let editing = app.feat.history.edit_pin.as_ref().is_some_and(|d| d.id == pin.id);
-    let fill = if highlighted || editing { c::CONTROL } else { c::ROW };
+    let fill = if highlighted || editing { c::control() } else { c::row() };
     egui::Frame::new()
         .fill(fill)
         .corner_radius(CornerRadius::same(8))
@@ -142,7 +142,7 @@ fn card_body(app: &mut App, ui: &mut egui::Ui, host: HostKey, pin: &Pin, detail:
     more |= hidden;
     let text = if detail && pin.title.trim() != pin.text.trim() { pin.text.as_str() } else { preview };
     if !text.is_empty() {
-        let mut job = egui::text::LayoutJob::simple(text.to_owned(), font(12.5), c::TEXT_2, ui.available_width());
+        let mut job = egui::text::LayoutJob::simple(text.to_owned(), font(12.5), c::text_2(), ui.available_width());
         if !detail {
             job.wrap.max_rows = 5;
         }
@@ -156,10 +156,10 @@ fn card_body(app: &mut App, ui: &mut egui::Ui, host: HostKey, pin: &Pin, detail:
     if app.feat.history.edit_pin.as_ref().is_some_and(|d| d.id == pin.id && d.field == PinField::Note) {
         edit_note(app, ui);
     } else if !pin.note.is_empty() {
-        ui.add(egui::Label::new(RichText::new(format!("메모: {}", pin.note)).font(font(12.0)).color(c::TEXT)).wrap());
+        ui.add(egui::Label::new(RichText::new(format!("메모: {}", pin.note)).font(font(12.0)).color(c::text())).wrap());
     }
     let (src, missing) = source_line(pin);
-    let source = theme::truncated(ui, src, font(11.5), c::TEXT_2);
+    let source = theme::truncated(ui, src, font(11.5), c::text_2());
     if pin.kind == PinKind::Terminal {
         source.on_hover_text("터미널 화면에서 고정한 내용이에요. 연결된 대화 메시지는 없어요");
     } else if missing {
@@ -287,7 +287,7 @@ fn title(app: &mut App, ui: &mut egui::Ui, host: HostKey, pin: &Pin, detail: boo
         false
     } else {
         let mut job =
-            egui::text::LayoutJob::simple(pin.title.clone(), medium(13.0), c::TEXT_STRONG, ui.available_width());
+            egui::text::LayoutJob::simple(pin.title.clone(), medium(13.0), c::text_strong(), ui.available_width());
         if !detail {
             job.wrap.max_rows = 1;
         }

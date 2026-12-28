@@ -158,6 +158,7 @@ pub enum OpenRequest {
     Activity,
     /// The 작업까지 종료 dialog.
     Quit,
+    Settings,
     /// One session's terminal tab.
     Session(Uuid),
 }
@@ -167,6 +168,7 @@ impl OpenRequest {
         match s {
             "activity" => Some(Self::Activity),
             "quit" => Some(Self::Quit),
+            "settings" => Some(Self::Settings),
             _ => s.strip_prefix("session:").and_then(|id| id.parse().ok()).map(Self::Session),
         }
     }
@@ -176,6 +178,7 @@ impl OpenRequest {
         match self {
             Self::Activity => "activity".into(),
             Self::Quit => "quit".into(),
+            Self::Settings => "settings".into(),
             Self::Session(id) => format!("session:{id}"),
         }
     }
@@ -204,6 +207,7 @@ pub fn apply_open_request(app: &mut App) {
             app.ui.show_panel_root(RightPanel::Activity, None);
         }
         OpenRequest::Quit => app.ui.modal = Some(Modal::Quit),
+        OpenRequest::Settings => actions::open_settings(app, None),
         OpenRequest::Session(id) => {
             let Some(list) = data::all_sessions(app, HostKey::Local).data else {
                 return;
@@ -333,11 +337,11 @@ mod tests {
     #[test]
     fn open_requests_round_trip_and_reject_unknown_values() {
         let id = Uuid::new_v4();
-        for req in [OpenRequest::Activity, OpenRequest::Quit, OpenRequest::Session(id)] {
+        for req in [OpenRequest::Activity, OpenRequest::Quit, OpenRequest::Settings, OpenRequest::Session(id)] {
             assert_eq!(OpenRequest::parse(&req.to_arg()), Some(req));
         }
         assert_eq!(OpenRequest::parse("session:nope"), None);
-        assert_eq!(OpenRequest::parse("settings"), None);
+        assert_eq!(OpenRequest::parse("setting"), None);
     }
 
     #[test]

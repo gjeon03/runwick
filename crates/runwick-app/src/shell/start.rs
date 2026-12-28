@@ -17,8 +17,8 @@ pub fn show_start_tab(app: &mut App, ui: &mut egui::Ui, ws: WsKey, _tab: TabId) 
 
 fn tone_color(t: Tone) -> egui::Color32 {
     match t {
-        Tone::Neutral => c::TEXT_2,
-        Tone::Waiting => c::TEXT_3,
+        Tone::Neutral => c::text_2(),
+        Tone::Waiting => c::text_3(),
         t => t.fg(),
     }
 }
@@ -26,7 +26,7 @@ fn tone_color(t: Tone) -> egui::Color32 {
 /// S01: "어떤 CLI로 시작할까요?"
 pub fn show_start(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
     let rect = ui.max_rect();
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, c::WINDOW);
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, c::window());
     let Some(w) = data::workspaces(app).data.and_then(|l| data::find_ws(&l, &ws).cloned()) else { return };
     let project = w.project_id;
     let lines = data::tool_lines(app, ws.host, true);
@@ -41,7 +41,7 @@ pub fn show_start(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
         let col = col.translate(ui.max_rect().min - rect.min);
         ui.scope_builder(egui::UiBuilder::new().max_rect(col), |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            ui.label(RichText::new("어떤 CLI로 시작할까요?").font(semibold(24.0)).color(c::TEXT_STRONG));
+            ui.label(RichText::new("어떤 CLI로 시작할까요?").font(semibold(24.0)).color(c::text_strong()));
             let space = if w.kind == WorkspaceKind::Default {
                 "기본 공간이".to_string()
             } else {
@@ -49,9 +49,9 @@ pub fn show_start(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
             };
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                ui.label(RichText::new(format!("{space} 준비됐어요. 세션은 ")).font(font(ty::BODY)).color(c::TEXT_2));
-                ui.label(RichText::new(data::tilde(&w.path)).font(mono(12.0)).color(c::TEXT));
-                ui.label(RichText::new(" 폴더에서 열립니다.").font(font(ty::BODY)).color(c::TEXT_2));
+                ui.label(RichText::new(format!("{space} 준비됐어요. 세션은 ")).font(font(ty::BODY)).color(c::text_2()));
+                ui.label(RichText::new(data::tilde(&w.path)).font(mono(12.0)).color(c::text()));
+                ui.label(RichText::new(" 폴더에서 열립니다.").font(font(ty::BODY)).color(c::text_2()));
             });
             ui.add_space(18.0);
             let gap = 8.0;
@@ -82,7 +82,7 @@ pub fn show_start(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
             ui.add_space(18.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
-                ui.label(RichText::new("먼저 둘러보려면").font(font(12.5)).color(c::TEXT_3));
+                ui.label(RichText::new("먼저 둘러보려면").font(font(12.5)).color(c::text_3()));
                 if link(ui, "파일 보기").clicked() {
                     app.ui.sidebar_mode = SidebarMode::Files;
                     app.ui.sidebar_collapsed = false;
@@ -96,10 +96,10 @@ pub fn show_start(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                 }
                 if width >= 540.0 {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("새 세션 ⌘T").font(font(12.5)).color(c::TEXT_3));
+                        ui.label(RichText::new("새 세션 ⌘T").font(font(12.5)).color(c::text_3()));
                     });
                 } else {
-                    ui.label(RichText::new("새 세션 ⌘T").font(font(12.5)).color(c::TEXT_3));
+                    ui.label(RichText::new("새 세션 ⌘T").font(font(12.5)).color(c::text_3()));
                 }
             });
         });
@@ -113,8 +113,8 @@ pub fn show_start(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
 }
 
 fn link(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let resp =
-        ui.add(egui::Label::new(RichText::new(text).font(font(12.5)).color(c::TEXT).underline()).sense(Sense::click()));
+    let resp = ui
+        .add(egui::Label::new(RichText::new(text).font(font(12.5)).color(c::text()).underline()).sense(Sense::click()));
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     theme::focus_ring(ui, &resp, CornerRadius::same(3));
     crate::terminal::verify::target(text, resp.rect);
@@ -144,20 +144,20 @@ fn tool_card(
     crate::terminal::verify::target(&format!("start:{}", tool.label()), r);
     let label = format!("{name} 시작 — {}", line.text);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
-    let bg = if enabled && resp.hovered() { c::CONTROL } else { c::ROW };
+    let bg = if enabled && resp.hovered() { c::control() } else { c::row() };
     ui.painter().rect_filled(r, CornerRadius::same(10), bg);
     let badge = if tall {
         Rect::from_min_size(r.min + Vec2::splat(14.0), Vec2::splat(30.0))
     } else {
         Rect::from_center_size(Pos2::new(r.left() + 29.0, r.center().y), Vec2::splat(30.0))
     };
-    theme::paint_tool_badge(ui.painter(), badge, tool, c::CONTROL_HOVER);
+    theme::paint_tool_badge(ui.painter(), badge, tool, c::control_hover());
     let (name_pos, state_pos) = if tall {
         (Pos2::new(r.left() + 14.0, r.top() + 56.0), Pos2::new(r.left() + 14.0, r.top() + 77.0))
     } else {
         (Pos2::new(badge.right() + 12.0, r.center().y - 18.0), Pos2::new(badge.right() + 12.0, r.center().y + 2.0))
     };
-    let name_fg = if line.startable { c::TEXT_STRONG } else { c::TEXT_2 };
+    let name_fg = if line.startable { c::text_strong() } else { c::text_2() };
     let name_right = if !tall && line.help.is_some() { r.right() - 90.0 } else { r.right() - 12.0 };
     let name_rect = Rect::from_min_max(name_pos, Pos2::new(name_right, name_pos.y + 18.0));
     widgets::paint_clipped(ui, name_rect, name, medium(14.0), name_fg, false);
@@ -171,9 +171,9 @@ fn tool_card(
         ui.painter().rect_filled(
             hr,
             CornerRadius::same(6),
-            if hresp.hovered() { c::CONTROL_HOVER } else { c::CONTROL },
+            if hresp.hovered() { c::control_hover() } else { c::control() },
         );
-        ui.painter().text(hr.center(), Align2::CENTER_CENTER, h, font(12.0), c::TEXT);
+        ui.painter().text(hr.center(), Align2::CENTER_CENTER, h, font(12.0), c::text());
         if hresp.on_hover_text("설정 › CLI 도구에서 확인해요").clicked() {
             hit = CardHit::Help;
         }
@@ -188,7 +188,7 @@ fn tool_card(
 
 /// S00: first start without any project.
 pub fn show_welcome(app: &mut App, ui: &mut egui::Ui) {
-    egui::CentralPanel::default().frame(egui::Frame::new().fill(c::WINDOW)).show(ui, |ui| {
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(c::window())).show(ui, |ui| {
         let view = ui.max_rect();
         let wide = view.width() >= 380.0 * 2.0 + 56.0 + 64.0;
         let width = (view.width() - 64.0).min(960.0);
@@ -239,17 +239,17 @@ fn paint_logo(ui: &mut egui::Ui, side: f32) {
     // The outline is star-shaped around this point, so a triangle fan fills it exactly; a thin
     // outline in the same color smooths the edge.
     let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(p(12.4, 12.6), c::EMBER);
+    mesh.colored_vertex(p(12.4, 12.6), c::ember());
     for q in &pts {
-        mesh.colored_vertex(*q, c::EMBER);
+        mesh.colored_vertex(*q, c::ember());
     }
     let n = pts.len() as u32;
     for i in 0..n {
         mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
     }
     ui.painter().add(egui::Shape::mesh(mesh));
-    ui.painter().add(egui::Shape::closed_line(pts, egui::Stroke::new(0.75, c::EMBER)));
-    ui.painter().line_segment([p(12.0, 18.0), p(12.0, 22.0)], egui::Stroke::new(1.5 * k, c::TEXT_3));
+    ui.painter().add(egui::Shape::closed_line(pts, egui::Stroke::new(0.75, c::ember())));
+    ui.painter().line_segment([p(12.0, 18.0), p(12.0, 22.0)], egui::Stroke::new(1.5 * k, c::text_3()));
 }
 
 fn welcome_intro(app: &mut App, ui: &mut egui::Ui) {
@@ -259,7 +259,7 @@ fn welcome_intro(app: &mut App, ui: &mut egui::Ui) {
     ui.label(
         RichText::new("폴더를 열면\n바로 시작합니다")
             .font(semibold(36.0))
-            .color(c::TEXT_STRONG)
+            .color(c::text_strong())
             .line_height(Some(43.0)),
     );
     ui.add_space(20.0);
@@ -269,35 +269,35 @@ fn welcome_intro(app: &mut App, ui: &mut egui::Ui) {
                 "쓰던 CLI를 그대로 열고, 필요하면 여러 AI로 넓혀 갑니다. 대화와 결과는 Runwick이 이어 둡니다.",
             )
             .font(font(15.0))
-            .color(c::TEXT_2),
+            .color(c::text_2()),
         )
         .wrap(),
     );
     ui.add_space(24.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let open = egui::Button::new(RichText::new("폴더 열기").font(semibold(14.0)).color(c::ON_EMBER))
-            .right_text(RichText::new("⌘O").font(medium(12.0)).color(egui::Color32::from_rgb(0x4A, 0x28, 0x10)))
-            .fill(c::EMBER)
+        let open = egui::Button::new(RichText::new("폴더 열기").font(semibold(14.0)).color(c::on_ember()))
+            .right_text(RichText::new("⌘O").font(medium(12.0)).color(c::on_ember_soft()))
+            .fill(c::ember())
             .corner_radius(CornerRadius::same(8))
             .min_size(Vec2::new(0.0, 40.0));
         let r = ui.add(open);
         theme::focus_ring(ui, &r, CornerRadius::same(8));
         if r.clicked() {
-            actions::open_folder_dialog(app);
+            actions::open_folder_dialog(app, None);
         }
-        let new = egui::Button::new(RichText::new("새 프로젝트").font(font(14.0)).color(c::TEXT_STRONG))
-            .fill(c::ROW)
+        let new = egui::Button::new(RichText::new("새 프로젝트").font(font(14.0)).color(c::text_strong()))
+            .fill(c::row())
             .corner_radius(CornerRadius::same(8))
             .min_size(Vec2::new(0.0, 40.0));
         let r = ui.add(new).on_hover_text("새 폴더를 만들어 프로젝트로 추가해요");
         theme::focus_ring(ui, &r, CornerRadius::same(8));
         if r.clicked() {
-            crate::shell::new_project::open(app);
+            crate::shell::new_project::open(app, None);
         }
         let import =
-            egui::Button::new(RichText::new("다른 컴퓨터의 기록 가져오기").font(font(14.0)).color(c::TEXT_STRONG))
-                .fill(c::ROW)
+            egui::Button::new(RichText::new("다른 컴퓨터의 기록 가져오기").font(font(14.0)).color(c::text_strong()))
+                .fill(c::row())
                 .corner_radius(CornerRadius::same(8))
                 .min_size(Vec2::new(0.0, 40.0));
         let r = ui.add(import).on_hover_text("GitHub 백업·동기화 저장소에서 기록을 가져와요");
@@ -311,26 +311,26 @@ fn welcome_intro(app: &mut App, ui: &mut egui::Ui) {
     ui.label(
         RichText::new("이 창으로 폴더를 끌어다 놓아도 됩니다. Git이 아닌 폴더도 열 수 있어요.")
             .font(font(12.5))
-            .color(c::TEXT_3),
+            .color(c::text_3()),
     );
 }
 
 fn welcome_tools(app: &mut App, ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing.y = 14.0;
-    ui.label(RichText::new("이 컴퓨터에서 쓸 수 있는 도구").font(medium(12.5)).color(c::TEXT_3));
+    ui.label(RichText::new("이 컴퓨터에서 쓸 수 있는 도구").font(medium(12.5)).color(c::text_3()));
     let lines = data::tool_lines(app, HostKey::Local, false);
     let mut help = false;
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
+    egui::Frame::new().fill(c::panel()).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for (i, (tool, line, info)) in lines.iter().enumerate() {
             let (tool, info) = (*tool, info.as_ref());
             let w = ui.available_width();
             let (r, _) = ui.allocate_exact_size(Vec2::new(w, 56.0), Sense::hover());
             if i < 2 {
-                ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, c::LINE));
+                ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, c::line()));
             }
             let badge = Rect::from_center_size(Pos2::new(r.left() + 29.0, r.center().y), Vec2::splat(30.0));
-            theme::paint_tool_badge(ui.painter(), badge, tool, c::CONTROL);
+            theme::paint_tool_badge(ui.painter(), badge, tool, c::control());
             let name = match (tool, info) {
                 (Tool::Shell, Some(t)) if t.installed => format!("셸 ({})", data::shell_name(t)),
                 _ => tool.label().to_string(),
@@ -340,7 +340,7 @@ fn welcome_tools(app: &mut App, ui: &mut egui::Ui) {
                 Align2::LEFT_CENTER,
                 &name,
                 medium(ty::BODY),
-                c::TEXT_STRONG,
+                c::text_strong(),
             );
             let glyph = line.glyph();
             let col = tone_color(line.tone);
@@ -355,9 +355,9 @@ fn welcome_tools(app: &mut App, ui: &mut egui::Ui) {
                 ui.painter().rect_filled(
                     hr,
                     CornerRadius::same(6),
-                    if resp.hovered() { c::CONTROL_HOVER } else { c::CONTROL },
+                    if resp.hovered() { c::control_hover() } else { c::control() },
                 );
-                ui.painter().text(hr.center(), Align2::CENTER_CENTER, h, font(12.0), c::TEXT_STRONG);
+                ui.painter().text(hr.center(), Align2::CENTER_CENTER, h, font(12.0), c::text_strong());
                 if resp.clicked() {
                     help = true;
                 }
@@ -367,11 +367,11 @@ fn welcome_tools(app: &mut App, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let f = font(12.5);
-        ui.label(RichText::new("도구가 준비되지 않아도 파일과 기록은 열 수 있어요. AI는 필요할 때 허용한 범위 안에서 다른 CLI에 일을 맡기며, 범위는 ").font(f.clone()).color(c::TEXT_3));
-        if ui.add(egui::Label::new(RichText::new("설정").font(f.clone()).color(c::TEXT_2).underline()).sense(Sense::click())).clicked() {
+        ui.label(RichText::new("도구가 준비되지 않아도 파일과 기록은 열 수 있어요. AI는 필요할 때 허용한 범위 안에서 다른 CLI에 일을 맡기며, 범위는 ").font(f.clone()).color(c::text_3()));
+        if ui.add(egui::Label::new(RichText::new("설정").font(f.clone()).color(c::text_2()).underline()).sense(Sense::click())).clicked() {
             actions::open_settings(app, Some(SettingsSection::Collab));
         }
-        ui.label(RichText::new("에서 바꿀 수 있습니다.").font(f).color(c::TEXT_3));
+        ui.label(RichText::new("에서 바꿀 수 있습니다.").font(f).color(c::text_3()));
     });
     if help {
         actions::open_settings(app, Some(SettingsSection::Tools));

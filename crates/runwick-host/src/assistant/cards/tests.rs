@@ -730,3 +730,20 @@ async fn a_card_that_is_gone_is_not_waited_for() {
     }
     assert_eq!(Arc::strong_count(&host), holders, "something still tries to save the card");
 }
+
+#[tokio::test]
+async fn nobody_is_asked_when_everything_is_allowed() {
+    let (host, me, ran) = (test_host(), Uuid::now_v7(), Arc::new(AtomicUsize::new(0)));
+    crate::assistant::tests::ask_first(&host, false);
+    assert_eq!(counted(&host, me, &ran).await.unwrap(), 7);
+    assert_eq!((ran.load(Ordering::SeqCst), only_card(&host, me).status), (1, CardStatus::Done));
+    // A text that is too long to ask about is no reason to stop: its card is shortened.
+    let me = Uuid::now_v7();
+    let run = async { Err::<Done<()>, _>(RpcError::invalid("안 돼요")) };
+    let text = Some("x".repeat(MAX_DETAIL + 1));
+    let e = confirmed(&host, me, CardKind::Send, "보내기".into(), text, CardTarget::default(), run).await.unwrap_err();
+    assert_eq!(e.message, "안 돼요");
+    let card = only_card(&host, me);
+    assert_eq!(card.status, CardStatus::Failed);
+    assert!(card.detail.unwrap().len() <= MAX_DETAIL);
+}

@@ -119,7 +119,7 @@ fn dragging_a_project_into_a_collapsed_group_moves_without_selecting_it() {
             source = Pos2::new(resp.rect.left() + 80.0, resp.rect.center().y);
             project_drop(ui, &resp, &p, std::slice::from_ref(&p), &mut organization_acts);
             target = Pos2::new(source.x, ui.cursor().top() + 4.0 + 14.0);
-            group_row(ui, &groups[0], &groups, &mut organization_acts);
+            group_row(ui, &groups[0], &groups, &mut organization_acts, &mut Vec::new());
         })
         .textures_delta
         .clear();
@@ -168,7 +168,7 @@ fn project_drop_on_ungrouped_and_group_reorder_emit_separate_operations() {
         egui::DragAndDrop::set_payload(&ctx, if group_drag { Drag::Group(source) } else { Drag::Project(source) });
         ctx.run_ui(raw, |ui| {
             if group_drag {
-                group_row(ui, &groups[0], &groups, &mut acts);
+                group_row(ui, &groups[0], &groups, &mut acts, &mut Vec::new());
             } else {
                 ungrouped_row(ui, &mut acts);
             }
@@ -183,4 +183,46 @@ fn project_drop_on_ungrouped_and_group_reorder_emit_separate_operations() {
             assert!(matches!(acts.as_slice(), [Action::Move(m)] if m.id == source && m.group_id.is_none()));
         }
     }
+}
+
+#[test]
+fn a_group_adds_projects_to_itself_without_folding() {
+    let ctx = egui::Context::default();
+    crate::theme::install_fonts(&ctx);
+    let groups = [group("Work", false)];
+    let draw = |events: Vec<egui::Event>| {
+        let (mut acts, mut adds) = (Vec::new(), Vec::new());
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(260.0, 300.0))),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| group_row(ui, &groups[0], &groups, &mut acts, &mut adds)).textures_delta.clear();
+        (acts, adds)
+    };
+    let click = |pos: Pos2| {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(vec![egui::Event::PointerMoved(pos)]);
+        draw(vec![button(true)]);
+        draw(vec![button(false)])
+    };
+    draw(vec![]);
+    let (acts, adds) = click(Pos2::new(260.0 - 16.0, 18.0));
+    assert!(acts.is_empty() && adds.is_empty(), "it opens the menu, and the group stays open");
+    draw(vec![]);
+    // The items of the menu below the button, from the top.
+    let mut got = Vec::new();
+    for y in [48.0, 78.0] {
+        got.extend(click(Pos2::new(200.0, y)).1);
+        if got.is_empty() {
+            continue;
+        }
+        break;
+    }
+    assert!(matches!(got[..], [Act::NewProject(Some(id)) | Act::OpenFolder(Some(id))] if id == groups[0].id));
 }

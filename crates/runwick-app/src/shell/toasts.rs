@@ -34,27 +34,22 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             ui.spacing_mut().item_spacing.y = 8.0;
             for (i, t) in app.toasts.iter().enumerate().skip(start) {
                 let (glyph, color) = match t.kind {
-                    ToastKind::Info => (icons::INFO, c::SKY),
-                    ToastKind::Success => (icons::CIRCLE_CHECK, c::MINT),
-                    ToastKind::Error => (icons::CIRCLE_ALERT, c::ROSE),
+                    ToastKind::Info => (icons::INFO, c::sky()),
+                    ToastKind::Success => (icons::CIRCLE_CHECK, c::mint()),
+                    ToastKind::Error => (icons::CIRCLE_ALERT, c::rose()),
                 };
                 egui::Frame::new()
-                    .fill(c::PANEL_2)
-                    .stroke(egui::Stroke::new(1.0, c::LINE_STRONG))
+                    .fill(c::panel_2())
+                    .stroke(egui::Stroke::new(1.0, c::line_strong()))
                     .corner_radius(CornerRadius::same(9))
                     .inner_margin(egui::Margin { left: 12, right: 6, top: 8, bottom: 8 })
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 8],
-                        blur: 24,
-                        spread: 0,
-                        color: egui::Color32::from_black_alpha(110),
-                    })
+                    .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: c::shade(110) })
                     .show(ui, |ui| {
                         ui.set_max_width(360.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.label(RichText::new(glyph).font(icon_font(14.0)).color(color));
-                            ui.add(egui::Label::new(RichText::new(&t.text).font(font(12.5)).color(c::TEXT)).wrap());
+                            ui.add(egui::Label::new(RichText::new(&t.text).font(font(12.5)).color(c::text())).wrap());
                             let tip = if t.kind == ToastKind::Error {
                                 "알림 닫기"
                             } else {

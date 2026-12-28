@@ -255,7 +255,17 @@ pub struct T {
     _frames: UnboundedReceiver<Frame>,
 }
 
+fn set_ask_first(host: &Host, on: bool) {
+    let p = runwick_core::api::prefs::Prefs { ask_first: on, ..Default::default() };
+    runwick_host::meta::kv_put(&host.store, "prefs", &serde_json::to_value(p).unwrap()).unwrap();
+}
+
 impl T {
+    /// Whether the person is asked before an AI does something.
+    pub fn ask_first(&self, on: bool) {
+        set_ask_first(&self.host, on);
+    }
+
     pub fn new() -> T {
         T::with_store(Store::open_in_memory().unwrap())
     }
@@ -289,6 +299,8 @@ impl T {
         engine::install(&host, timing);
         runwick_host::sessions::boot(&host);
         runwick_host::collab::boot(&host);
+        // The tests of the asking need it; [`T::ask_first`] turns it off.
+        set_ask_first(&host, true);
         let (tx, frames) = tokio::sync::mpsc::unbounded_channel();
         let client = Arc::new(Client::new(host.next_client_id(), tx));
         // Requests here come from the window (and, for the agent side, methods agents may use too).

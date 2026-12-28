@@ -97,14 +97,14 @@ impl Find {
         let mut outcome = Outcome::None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
             egui::Frame::new()
-                .fill(c::PANEL_2)
-                .stroke(egui::Stroke::new(1.0, c::LINE_STRONG))
+                .fill(c::panel_2())
+                .stroke(egui::Stroke::new(1.0, c::line_strong()))
                 .corner_radius(egui::CornerRadius::same(size::RADIUS))
                 .inner_margin(egui::Margin::symmetric(8, 4))
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(theme::icon(icons::SEARCH, 13.0, c::TEXT_3));
+                        ui.label(theme::icon(icons::SEARCH, 13.0, c::text_3()));
                         let edit = egui::TextEdit::singleline(&mut self.query)
                             .hint_text("화면에서 찾기")
                             .font(font(ty::SMALL))
@@ -135,7 +135,7 @@ impl Find {
                         } else {
                             format!("{}/{}", self.current.map_or(0, |i| i + 1), self.matches.len())
                         };
-                        ui.label(egui::RichText::new(label).font(font(ty::SMALL)).color(c::TEXT_3));
+                        ui.label(egui::RichText::new(label).font(font(ty::SMALL)).color(c::text_3()));
                         if theme::icon_button(ui, icons::CHEVRON_UP, "이전 결과 (Shift+Enter)").clicked() {
                             self.step(false);
                             moved = true;

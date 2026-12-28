@@ -126,7 +126,7 @@ impl State {
 }
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
-    egui::CentralPanel::default().frame(egui::Frame::new().fill(c::TERMINAL)).show(ui, |ui| {
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(c::terminal())).show(ui, |ui| {
         let rect = ui.max_rect();
         app.shell.center.rect = Some(rect);
         app.shell.center.ctx = Some(ui.ctx().clone());
@@ -159,7 +159,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         let focus_changed = focused != app.shell.center.focused_tab;
         app.shell.center.focused_tab = focused;
         app.shell.center.focus_content = focus_changed;
-        if focus_changed && app.ui.modal.is_none() && !app.ui.palette_open && app.shell.center.picker.is_none() {
+        if focus_changed && !app.ui.covered() && app.shell.center.picker.is_none() {
             // Do not keep sending keys to the previously focused terminal after tab selection.
             ui.memory_mut(|m| m.request_focus(egui::Id::unique("center-pane-focus")));
         }
@@ -193,7 +193,7 @@ fn no_workspace(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(ui.available_height() * 0.38);
         let text =
             if loading { "프로젝트를 불러오는 중…" } else { "왼쪽에서 작업 공간을 고르세요" };
-        ui.label(egui::RichText::new(text).font(font(ty::BODY)).color(c::TEXT_3));
+        ui.label(egui::RichText::new(text).font(font(ty::BODY)).color(c::text_3()));
     });
 }
 
@@ -258,8 +258,8 @@ fn notice(app: &mut App, ui: &mut egui::Ui, body: Rect, ws: WsKey) -> Option<f32
     }
     let h = 40.0;
     let r = Rect::from_min_size(body.min, Vec2::new(body.width(), h));
-    ui.painter().rect_filled(r, CornerRadius::ZERO, c::PANEL);
-    ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, c::LINE));
+    ui.painter().rect_filled(r, CornerRadius::ZERO, c::panel());
+    ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, c::line()));
     let mut back = false;
     let mut merge = false;
     let mut dismiss = false;
@@ -279,8 +279,8 @@ fn notice(app: &mut App, ui: &mut egui::Ui, body: Rect, ws: WsKey) -> Option<f32
             ui.allocate_ui(Vec2::new(text_w, 26.0), |ui| {
                 let mut job = egui::text::LayoutJob::default();
                 let f = font(12.5);
-                job.append("파일과 탭이 ", 0.0, egui::TextFormat::simple(f.clone(), c::TEXT_2));
-                job.append(&to_w.name, 0.0, egui::TextFormat::simple(f.clone(), c::TEXT_STRONG));
+                job.append("파일과 탭이 ", 0.0, egui::TextFormat::simple(f.clone(), c::text_2()));
+                job.append(&to_w.name, 0.0, egui::TextFormat::simple(f.clone(), c::text_strong()));
                 let to_label = space_name(&to_w.name);
                 job.append(
                     &format!(
@@ -290,7 +290,7 @@ fn notice(app: &mut App, ui: &mut egui::Ui, body: Rect, ws: WsKey) -> Option<f32
                         space_name(&from_w.name)
                     ),
                     0.0,
-                    egui::TextFormat::simple(f, c::TEXT_2),
+                    egui::TextFormat::simple(f, c::text_2()),
                 );
                 job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
                 ui.add(egui::Label::new(job).selectable(false));
@@ -300,11 +300,11 @@ fn notice(app: &mut App, ui: &mut egui::Ui, body: Rect, ws: WsKey) -> Option<f32
                     dismiss = true;
                 }
                 if to_w.kind == runwick_core::api::projects::WorkspaceKind::Worktree
-                    && widgets::pill_button(ui, None, "통합 준비", 26.0, c::CONTROL).clicked()
+                    && widgets::pill_button(ui, None, "통합 준비", 26.0, c::control()).clicked()
                 {
                     merge = true;
                 }
-                if widgets::pill_button(ui, Some(icons::ARROW_LEFT), &back_label, 26.0, c::CONTROL).clicked() {
+                if widgets::pill_button(ui, Some(icons::ARROW_LEFT), &back_label, 26.0, c::control()).clicked() {
                     back = true;
                 }
             });

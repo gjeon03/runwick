@@ -17,9 +17,9 @@ pub fn row_inset(ui: &mut Ui, height: f32, selected: bool, name: &str, inset: f3
     let name = name.to_string();
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, &name));
     let bg = if selected {
-        Some(c::CONTROL)
+        Some(c::control())
     } else if resp.hovered() {
-        Some(c::ROW)
+        Some(c::row())
     } else {
         None
     };
@@ -44,8 +44,8 @@ pub fn dot(ui: &Ui, center: Pos2, color: Color32, pulse: bool, radius: f32) {
 
 pub fn tone_dot(ui: &Ui, center: Pos2, tone: Tone, pulse: bool) {
     let color = match tone {
-        Tone::Neutral => c::TEXT_2,
-        Tone::Waiting => c::TEXT_OFF,
+        Tone::Neutral => c::text_2(),
+        Tone::Waiting => c::text_off(),
         t => t.fg(),
     };
     dot(ui, center, color, pulse, 3.5);
@@ -58,9 +58,9 @@ pub fn icon_btn(ui: &mut Ui, glyph: &str, tooltip: &str, w: f32, h: f32, icon_si
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
     let hovered = resp.hovered() || resp.has_focus();
     if hovered {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), c::CONTROL);
+        ui.painter().rect_filled(rect, CornerRadius::same(6), c::control());
     }
-    let color = if hovered { c::TEXT_STRONG } else { c::TEXT_2 };
+    let color = if hovered { c::text_strong() } else { c::text_2() };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(icon_size), color);
     crate::theme::focus_ring(ui, &resp, CornerRadius::same(6));
     resp.on_hover_text(tooltip)
@@ -68,7 +68,7 @@ pub fn icon_btn(ui: &mut Ui, glyph: &str, tooltip: &str, w: f32, h: f32, icon_si
 
 /// Filled pill button used for small secondary actions (`새 CLI`, `기본 공간으로 돌아가기`).
 pub fn pill_button(ui: &mut Ui, glyph: Option<&str>, text: &str, h: f32, fill: Color32) -> Response {
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font(ty::SMALL), c::TEXT);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font(ty::SMALL), c::text());
     let icon_w = if glyph.is_some() { 17.0 } else { 0.0 };
     let w = galley.size().x + icon_w + 20.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
@@ -78,9 +78,9 @@ pub fn pill_button(ui: &mut Ui, glyph: Option<&str>, text: &str, h: f32, fill: C
 
 /// Pill button that fills the given width (side-by-side pairs).
 pub fn wide_pill(ui: &mut Ui, glyph: Option<&str>, text: &str, w: f32, h: f32) -> Response {
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font(ty::SMALL), c::TEXT);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font(ty::SMALL), c::text());
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    paint_pill(ui, rect, &resp, glyph, galley, c::ROW);
+    paint_pill(ui, rect, &resp, glyph, galley, c::row());
     resp
 }
 
@@ -94,38 +94,38 @@ fn paint_pill(
 ) {
     let text = galley.text().to_string();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
-    let bg = if resp.hovered() { c::CONTROL_HOVER } else { fill };
+    let bg = if resp.hovered() { c::control_hover() } else { fill };
     ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
     let icon_w = if glyph.is_some() { 17.0 } else { 0.0 };
     let total = galley.size().x + icon_w;
     let mut x = rect.center().x - total / 2.0;
     if let Some(g) = glyph {
-        ui.painter().text(Pos2::new(x + 6.0, rect.center().y), Align2::CENTER_CENTER, g, icon_font(12.0), c::TEXT);
+        ui.painter().text(Pos2::new(x + 6.0, rect.center().y), Align2::CENTER_CENTER, g, icon_font(12.0), c::text());
         x += icon_w;
     }
     let y = rect.center().y - galley.size().y / 2.0;
-    ui.painter().galley(Pos2::new(x, y), galley, c::TEXT);
+    ui.painter().galley(Pos2::new(x, y), galley, c::text());
     crate::theme::focus_ring(ui, resp, CornerRadius::same(6));
 }
 
 /// Ember count badge (attention), e.g. on a project row.
 pub fn count_badge(ui: &Ui, right_center: Pos2, n: usize) -> f32 {
     let text = n.to_string();
-    let galley = ui.painter().layout_no_wrap(text, medium(10.5), c::ON_EMBER);
+    let galley = ui.painter().layout_no_wrap(text, medium(10.5), c::on_ember());
     let w = (galley.size().x + 8.0).max(16.0);
     let rect = Rect::from_center_size(Pos2::new(right_center.x - w / 2.0, right_center.y), Vec2::new(w, 16.0));
-    ui.painter().rect_filled(rect, CornerRadius::same(8), c::EMBER);
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, c::ON_EMBER);
+    ui.painter().rect_filled(rect, CornerRadius::same(8), c::ember());
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, c::on_ember());
     w
 }
 
 /// Small grey device badge (`🖥 집 Mac mini`) next to a remote workspace.
 pub fn device_badge(ui: &Ui, left_center: Pos2, label: &str, dim: bool) -> f32 {
-    let fg = if dim { c::TEXT_3 } else { c::TEXT };
+    let fg = if dim { c::text_3() } else { c::text() };
     let galley = ui.painter().layout_no_wrap(label.to_string(), font(10.5), fg);
     let w = galley.size().x + 10.0 + 13.0;
     let rect = Rect::from_min_size(Pos2::new(left_center.x, left_center.y - 8.5), Vec2::new(w, 17.0));
-    ui.painter().rect_filled(rect, CornerRadius::same(4), c::ROW);
+    ui.painter().rect_filled(rect, CornerRadius::same(4), c::row());
     ui.painter().text(
         Pos2::new(rect.left() + 10.0, rect.center().y),
         Align2::CENTER_CENTER,
@@ -139,11 +139,11 @@ pub fn device_badge(ui: &Ui, left_center: Pos2, label: &str, dim: bool) -> f32 {
 
 /// Menu entry with a leading icon.
 pub fn menu_item(ui: &mut Ui, glyph: &str, text: &str) -> Response {
-    menu_item_colored(ui, glyph, text, c::TEXT)
+    menu_item_colored(ui, glyph, text, c::text())
 }
 
 pub fn menu_item_danger(ui: &mut Ui, glyph: &str, text: &str) -> Response {
-    menu_item_colored(ui, glyph, text, c::ROSE)
+    menu_item_colored(ui, glyph, text, c::rose())
 }
 
 fn menu_item_colored(ui: &mut Ui, glyph: &str, text: &str, color: Color32) -> Response {
@@ -155,7 +155,7 @@ fn menu_item_colored(ui: &mut Ui, glyph: &str, text: &str, color: Color32) -> Re
     let t = text.to_string();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::MenuItem, true, &t));
     if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(rect, CornerRadius::same(size::RADIUS_SM), c::CONTROL);
+        ui.painter().rect_filled(rect, CornerRadius::same(size::RADIUS_SM), c::control());
     }
     ui.painter().text(
         Pos2::new(rect.left() + 14.0, rect.center().y),
@@ -178,12 +178,12 @@ pub fn menu_item_clipped(ui: &mut Ui, glyph: &str, text: &str) -> Response {
     let t = text.to_string();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::MenuItem, true, &t));
     if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(rect, CornerRadius::same(size::RADIUS_SM), c::CONTROL);
+        ui.painter().rect_filled(rect, CornerRadius::same(size::RADIUS_SM), c::control());
     }
     let icon = Pos2::new(rect.left() + 14.0, rect.center().y);
-    ui.painter().text(icon, Align2::CENTER_CENTER, glyph, icon_font(13.0), c::TEXT);
+    ui.painter().text(icon, Align2::CENTER_CENTER, glyph, icon_font(13.0), c::text());
     let area = Rect::from_min_max(Pos2::new(rect.left() + 28.0, rect.top()), rect.max - Vec2::new(8.0, 0.0));
-    let cut = paint_clipped(ui, area, text, font(ty::BODY), c::TEXT, true);
+    let cut = paint_clipped(ui, area, text, font(ty::BODY), c::text(), true);
     if resp.clicked() {
         ui.close();
     }
@@ -192,7 +192,7 @@ pub fn menu_item_clipped(ui: &mut Ui, glyph: &str, text: &str) -> Response {
 
 /// Where a dragged row will land: a line above or below `r` while reordering a list.
 pub fn drop_line(ui: &Ui, r: Rect, below: bool) {
-    ui.painter().hline(r.shrink(2.0).x_range(), if below { r.bottom() } else { r.top() }, Stroke::new(2.0, c::EMBER));
+    ui.painter().hline(r.shrink(2.0).x_range(), if below { r.bottom() } else { r.top() }, Stroke::new(2.0, c::ember()));
     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
 }
 
@@ -200,7 +200,7 @@ pub fn drop_line(ui: &Ui, r: Rect, below: bool) {
 pub fn menu_sep(ui: &mut Ui) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 7.0), Sense::hover());
-    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, c::LINE_STRONG));
+    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, c::line_strong()));
 }
 
 /// Paint a single-line text clipped with an ellipsis into `rect`. Returns whether it was cut.
@@ -229,6 +229,6 @@ pub fn text_width(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
 /// Muted helper text block used for empty states inside lists.
 pub fn empty_note(ui: &mut Ui, text: &str) {
     egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 8)).show(ui, |ui| {
-        ui.add(egui::Label::new(RichText::new(text).font(font(ty::SMALL)).color(c::TEXT_3)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).font(font(ty::SMALL)).color(c::text_3())).wrap());
     });
 }

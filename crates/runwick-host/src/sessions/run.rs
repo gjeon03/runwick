@@ -44,6 +44,8 @@ pub struct Launch<'a> {
     pub initial_prompt: Option<&'a str>,
     /// Run it as a chat ([`crate::chat::wanted`]).
     pub chat: bool,
+    /// The person answers what the CLI wants to do ([`crate::prefs::ask_first`]).
+    pub ask_first: bool,
 }
 
 pub type StartError = (StartErrorKind, String);
@@ -149,7 +151,7 @@ pub fn start(host: &Arc<Host>, rt: &Arc<Rt>, launch: Launch<'_>, overlay: &EnvOv
     // Windows ask how a session runs also when it never was a chat.
     let reread = old.is_some() != chat || !chat && s.tool.is_agent();
     if chat {
-        let mut next = crate::chat::Chat::begin(old, s, launch.resume, guidance);
+        let mut next = crate::chat::Chat::begin(old, s, launch.resume, guidance, launch.ask_first);
         let mut first = next.greeting();
         if let Some(prompt) = launch.initial_prompt.filter(|_| initial_input(&launch)) {
             first.extend(next.say(prompt, &[], true));
@@ -252,6 +254,9 @@ fn command(
                 if let Some(g) = guidance.filter(|_| !chat) {
                     codex_config(&mut args, "developer_instructions", g);
                 }
+            }
+            if !launch.ask_first {
+                args.extend(crate::chat::allow_all(s.tool).iter().map(Into::into));
             }
             if chat {
                 args.extend(crate::chat::args(s.tool).iter().map(Into::into));
@@ -797,7 +802,7 @@ mod tests {
             let s = session(tool, None);
             for prompt in [None, Some(""), Some(" \n"), Some("review this")] {
                 for resume in [false, true] {
-                    let launch = Launch { session: &s, resume, initial_prompt: prompt, chat: false };
+                    let launch = Launch { session: &s, resume, initial_prompt: prompt, chat: false, ask_first: true };
                     let rt = Rt::new(s.id, tool, super::super::term::Size::clamped(80, 24));
                     let mut st = rt.lock();
                     st.has_input = initial_input(&launch);
@@ -865,20 +870,44 @@ mod tests {
         let mut c = session(Tool::Claude, Some("uuid-1"));
         c.cwd = path.clone();
         for (resume, how) in [(false, "--session-id"), (true, "--resume")] {
-            let launch = Launch { session: &c, resume, initial_prompt: Some("sent as a message"), chat: true };
+            let launch =
+                Launch { session: &c, resume, initial_prompt: Some("sent as a message"), chat: true, ask_first: true };
             let mut want: Vec<&str> = crate::chat::args(Tool::Claude).to_vec();
             want.extend([how, "uuid-1", "--append-system-prompt", "guide"]);
             assert_eq!(args(command(&c, &launch, "/bin/sh", &path, g, &[])), want);
         }
         let x = session(Tool::Codex, Some("thread-9"));
-        let launch = Launch { session: &x, resume: true, initial_prompt: None, chat: true };
+        let launch = Launch { session: &x, resume: true, initial_prompt: None, chat: true, ask_first: true };
         assert_eq!(args(command(&x, &launch, "/bin/sh", &path, g, &[])), ["--no-daemon", "app-server"]);
+    }
+
+    #[test]
+    fn a_cli_that_may_do_everything_is_told_so_before_its_command() {
+        let d = tempfile::tempdir().unwrap();
+        fake_bin(d.path(), "claude");
+        fake_bin(d.path(), "codex");
+        let path = d.path().to_string_lossy().into_owned();
+        let codex = ["--no-daemon", "-c", "approval_policy=\"never\"", "-c", "sandbox_mode=\"danger-full-access\""];
+        for chat in [false, true] {
+            let c = session(Tool::Claude, Some("uuid-1"));
+            let launch = Launch { session: &c, resume: true, initial_prompt: None, chat, ask_first: false };
+            let got = args(command(&c, &launch, "/bin/sh", &path, None, &[]));
+            assert_eq!(got[..2], ["--permission-mode", "bypassPermissions"]);
+            let x = session(Tool::Codex, Some("thread-9"));
+            let launch = Launch { session: &x, resume: true, initial_prompt: None, chat, ask_first: false };
+            let got = args(command(&x, &launch, "/bin/sh", &path, None, &[]));
+            assert_eq!(got[..5], codex);
+            assert_eq!(got[5], if chat { "app-server" } else { "resume" });
+        }
+        let sh = session(Tool::Shell, None);
+        let launch = Launch { session: &sh, resume: false, initial_prompt: None, chat: false, ask_first: false };
+        assert_eq!(args(command(&sh, &launch, "/bin/sh", "", None, &[])), ["-l"]);
     }
 
     #[test]
     fn missing_cli_is_reported_as_not_installed() {
         let s = session(Tool::Claude, Some("abc"));
-        let launch = Launch { session: &s, resume: false, initial_prompt: None, chat: false };
+        let launch = Launch { session: &s, resume: false, initial_prompt: None, chat: false, ask_first: true };
         let err = command(&s, &launch, "/bin/sh", "/nonexistent", None, &[]).unwrap_err();
         assert_eq!(err.0, StartErrorKind::NotInstalled);
         assert!(err.1.contains("claude"), "{}", err.1);
@@ -891,31 +920,45 @@ mod tests {
         fake_bin(d.path(), "codex");
         let path = d.path().to_string_lossy().into_owned();
         let c = session(Tool::Claude, Some("uuid-1"));
-        let new = Launch { session: &c, resume: false, initial_prompt: Some("고쳐줘"), chat: false };
+        let new =
+            Launch { session: &c, resume: false, initial_prompt: Some("고쳐줘"), chat: false, ask_first: true };
         assert_eq!(args(command(&c, &new, "/bin/sh", &path, None, &[])), ["--session-id", "uuid-1", "--", "고쳐줘"]);
         // A flag-shaped prompt stays a positional argument after the end-of-options marker.
-        let flaggy = Launch { session: &c, resume: false, initial_prompt: Some("--dangerous-flag do it"), chat: false };
+        let flaggy = Launch {
+            session: &c,
+            resume: false,
+            initial_prompt: Some("--dangerous-flag do it"),
+            chat: false,
+            ask_first: true,
+        };
         assert_eq!(
             args(command(&c, &flaggy, "/bin/sh", &path, None, &[])),
             ["--session-id", "uuid-1", "--", "--dangerous-flag do it"]
         );
-        let resume = Launch { session: &c, resume: true, initial_prompt: Some("ignored"), chat: false };
+        let resume =
+            Launch { session: &c, resume: true, initial_prompt: Some("ignored"), chat: false, ask_first: true };
         assert_eq!(args(command(&c, &resume, "/bin/sh", &path, None, &[])), ["--resume", "uuid-1"]);
         let x = session(Tool::Codex, None);
-        let new = Launch { session: &x, resume: false, initial_prompt: None, chat: false };
+        let new = Launch { session: &x, resume: false, initial_prompt: None, chat: false, ask_first: true };
         assert_eq!(args(command(&x, &new, "/bin/sh", &path, None, &[])), ["--no-daemon"]);
-        let flaggy = Launch { session: &x, resume: false, initial_prompt: Some("-c sandbox=none 정리"), chat: false };
+        let flaggy = Launch {
+            session: &x,
+            resume: false,
+            initial_prompt: Some("-c sandbox=none 정리"),
+            chat: false,
+            ask_first: true,
+        };
         assert_eq!(
             args(command(&x, &flaggy, "/bin/sh", &path, None, &[])),
             ["--no-daemon", "--", "-c sandbox=none 정리"]
         );
-        let resume = Launch { session: &x, resume: true, initial_prompt: None, chat: false };
+        let resume = Launch { session: &x, resume: true, initial_prompt: None, chat: false, ask_first: true };
         assert_eq!(command(&x, &resume, "/bin/sh", &path, None, &[]).unwrap_err().0, StartErrorKind::NotResumable);
         let x = session(Tool::Codex, Some("thread-9"));
-        let resume = Launch { session: &x, resume: true, initial_prompt: None, chat: false };
+        let resume = Launch { session: &x, resume: true, initial_prompt: None, chat: false, ask_first: true };
         assert_eq!(args(command(&x, &resume, "/bin/sh", &path, None, &[])), ["--no-daemon", "resume", "thread-9"]);
         let sh = session(Tool::Shell, None);
-        let new = Launch { session: &sh, resume: false, initial_prompt: None, chat: false };
+        let new = Launch { session: &sh, resume: false, initial_prompt: None, chat: false, ask_first: true };
         assert_eq!(args(command(&sh, &new, "/bin/sh", "", None, &[])), ["-l"]);
     }
 
@@ -927,7 +970,8 @@ mod tests {
         for tool in [Tool::Claude, Tool::Codex] {
             let s = session(tool, (tool == Tool::Claude).then_some("new-id"));
             let prompt = super::super::handoff::text(&s, &[], &[]);
-            let launch = Launch { session: &s, resume: false, initial_prompt: Some(&prompt), chat: false };
+            let launch =
+                Launch { session: &s, resume: false, initial_prompt: Some(&prompt), chat: false, ask_first: true };
             let (program, argv) =
                 command(&s, &launch, "/bin/sh", d.path().to_str().unwrap(), Some("guidance"), &[]).unwrap();
             assert_eq!(program, d.path().join(if tool == Tool::Claude { "claude" } else { "codex" }));
@@ -948,30 +992,31 @@ mod tests {
         let path = d.path().to_string_lossy().into_owned();
         let g = Some("Use \"runwick\".\nLine 2");
         let c = session(Tool::Claude, Some("uuid-1"));
-        let new = Launch { session: &c, resume: false, initial_prompt: Some("고쳐줘"), chat: false };
+        let new =
+            Launch { session: &c, resume: false, initial_prompt: Some("고쳐줘"), chat: false, ask_first: true };
         assert_eq!(
             args(command(&c, &new, "/bin/sh", &path, g, &[])),
             ["--session-id", "uuid-1", "--append-system-prompt", "Use \"runwick\".\nLine 2", "--", "고쳐줘"]
         );
-        let resume = Launch { session: &c, resume: true, initial_prompt: None, chat: false };
+        let resume = Launch { session: &c, resume: true, initial_prompt: None, chat: false, ask_first: true };
         assert_eq!(
             args(command(&c, &resume, "/bin/sh", &path, g, &[])),
             ["--resume", "uuid-1", "--append-system-prompt", "Use \"runwick\".\nLine 2"]
         );
         let x = session(Tool::Codex, Some("thread-9"));
-        let resume = Launch { session: &x, resume: true, initial_prompt: None, chat: false };
+        let resume = Launch { session: &x, resume: true, initial_prompt: None, chat: false, ask_first: true };
         assert_eq!(
             args(command(&x, &resume, "/bin/sh", &path, g, &[])),
             ["--no-daemon", "-c", "developer_instructions=\"Use \\\"runwick\\\".\\nLine 2\"", "resume", "thread-9"]
         );
         let x = session(Tool::Codex, None);
-        let new = Launch { session: &x, resume: false, initial_prompt: Some("검토"), chat: false };
+        let new = Launch { session: &x, resume: false, initial_prompt: Some("검토"), chat: false, ask_first: true };
         assert_eq!(
             args(command(&x, &new, "/bin/sh", &path, g, &[])),
             ["--no-daemon", "-c", "developer_instructions=\"Use \\\"runwick\\\".\\nLine 2\"", "--", "검토"]
         );
         let sh = session(Tool::Shell, None);
-        let new = Launch { session: &sh, resume: false, initial_prompt: None, chat: false };
+        let new = Launch { session: &sh, resume: false, initial_prompt: None, chat: false, ask_first: true };
         assert_eq!(args(command(&sh, &new, "/bin/sh", "", g, &[])), ["-l"]);
     }
 
@@ -994,7 +1039,13 @@ mod tests {
         .collect();
         for resume in [false, true] {
             let s = session(Tool::Codex, resume.then_some("thread-9"));
-            let launch = Launch { session: &s, resume, initial_prompt: Some("--flag-shaped task"), chat: false };
+            let launch = Launch {
+                session: &s,
+                resume,
+                initial_prompt: Some("--flag-shaped task"),
+                chat: false,
+                ask_first: true,
+            };
             for guidance in [None, Some(""), Some(" \n"), Some("Delegate when useful")] {
                 let actual = args(command(&s, &launch, "/bin/sh", &path, guidance, &vars));
                 assert_eq!(actual[0], "--no-daemon");
@@ -1135,7 +1186,7 @@ mod codex_ownership_tests {
             assert!(!store.with(|c| claim_codex_thread(c, &rt, current, obs.leader, writer, Uuid::new_v4())).unwrap());
 
             let saved = record::get(&store, s.id).unwrap().session;
-            let resume = Launch { session: &saved, resume: true, initial_prompt: None, chat: false };
+            let resume = Launch { session: &saved, resume: true, initial_prompt: None, chat: false, ask_first: true };
             let (program, args) = command(&saved, &resume, "/bin/sh", cwd.to_str().unwrap(), None, &[]).unwrap();
             let echoed = Command::new(program).args(args).output().unwrap();
             assert_eq!(String::from_utf8(echoed.stdout).unwrap().trim_end(), format!("--no-daemon resume {expected}"));

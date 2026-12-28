@@ -33,6 +33,7 @@ pub struct State {
 static TERMINAL_FONT: AtomicU32 = AtomicU32::new(0);
 static OPTION_AS_META: AtomicBool = AtomicBool::new(true);
 static CONFIRM_STOP: AtomicBool = AtomicBool::new(true);
+static ASK_FIRST: AtomicBool = AtomicBool::new(false);
 
 /// Terminal text size in points.
 pub fn terminal_font_size() -> f32 {
@@ -52,15 +53,22 @@ pub fn confirm_stop() -> bool {
     CONFIRM_STOP.load(Ordering::Relaxed)
 }
 
+/// Ask before something that may run commands ([`Prefs::ask_first`]).
+pub fn ask_first() -> bool {
+    ASK_FIRST.load(Ordering::Relaxed)
+}
+
 /// Make the preferences take effect in this window.
 pub fn apply(ctx: &egui::Context, p: &Prefs) {
     if (ctx.zoom_factor() - p.ui_scale).abs() > 0.001 {
         ctx.set_zoom_factor(p.ui_scale);
     }
+    theme::set_theme(ctx, p.theme);
     theme::set_reduce_motion(p.reduce_motion);
     TERMINAL_FONT.store(p.terminal_font_size.to_bits(), Ordering::Relaxed);
     OPTION_AS_META.store(p.option_as_meta, Ordering::Relaxed);
     CONFIRM_STOP.store(p.confirm_stop, Ordering::Relaxed);
+    ASK_FIRST.store(p.ask_first, Ordering::Relaxed);
 }
 
 /// Apply the saved preferences (call once per frame). Reads the cached `prefs.get`, which is
@@ -88,6 +96,15 @@ fn save(app: &mut App, ctx: &egui::Context, p: Prefs) {
     });
 }
 
+/// One of a few choices. A row's controls are laid out right to left; these keep reading order.
+fn segments(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<usize> {
+    let items: Vec<theme::Seg> = labels.iter().map(|l| theme::Seg::text(l)).collect();
+    let width = |l: &&str| crate::shell::widgets::text_width(ui, l, font(ty::SMALL)) + 18.0;
+    let w = labels.iter().map(width).sum::<f32>() + 4.0;
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(Vec2::new(w, 30.0), layout, |ui| theme::segmented(ui, &items, selected, 26.0)).inner
+}
+
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     header(ui, "일반", "글자 크기와 움직임, 터미널 키, 창을 닫을 때의 동작이에요. 이 컴퓨터에 저장돼요.");
     let q = app.hub.query::<PrefsGet>(HostKey::Local, &());
@@ -99,7 +116,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 Some(e) => format!("설정을 불러오지 못했어요: {}", e.message),
                 None => "설정을 불러오는 중…".into(),
             };
-            ui.label(RichText::new(text).font(font(ty::BODY)).color(c::TEXT_3));
+            ui.label(RichText::new(text).font(font(ty::BODY)).color(c::text_3()));
             return;
         }
     };
@@ -108,20 +125,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let mut p = saved;
 
     group(ui, "화면", |ui| {
+        row(ui, "색", "창과 터미널의 색이에요. 시스템은 맥의 화면 모드를 따라가요.", |ui| {
+            const THEMES: [(Theme, &str); 3] =
+                [(Theme::Dark, "다크"), (Theme::Light, "라이트"), (Theme::System, "시스템")];
+            let sel = THEMES.iter().position(|(t, _)| *t == p.theme).unwrap_or(0);
+            if let Some(i) = segments(ui, &THEMES.map(|(_, label)| label), sel) {
+                p.theme = THEMES[i].0;
+            }
+        });
+        divider(ui);
         row(ui, "화면 크기", "모든 글자와 여백을 함께 키우거나 줄여요.", |ui| {
             let labels: Vec<String> = UI_SCALES.iter().map(|s| format!("{}%", (s * 100.0).round())).collect();
-            let items: Vec<theme::Seg> = labels.iter().map(|l| theme::Seg::text(l)).collect();
+            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
             let sel = UI_SCALES.iter().position(|s| (s - p.ui_scale).abs() < 0.01).unwrap_or(1);
-            // The row's controls are laid out right to left; keep the sizes in reading order.
-            let w: f32 =
-                labels.iter().map(|l| crate::shell::widgets::text_width(ui, l, font(ty::SMALL)) + 18.0).sum::<f32>()
-                    + 4.0;
-            let picked = ui
-                .allocate_ui_with_layout(Vec2::new(w, 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    theme::segmented(ui, &items, sel, 26.0)
-                })
-                .inner;
-            if let Some(i) = picked {
+            if let Some(i) = segments(ui, &labels, sel) {
                 p.ui_scale = UI_SCALES[i];
             }
         });
@@ -136,7 +153,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     p.terminal_font_size += 0.5;
                 }
                 ui.label(
-                    RichText::new(format!("{:.1}pt", p.terminal_font_size)).font(mono(12.5)).color(c::TEXT_STRONG),
+                    RichText::new(format!("{:.1}pt", p.terminal_font_size)).font(mono(12.5)).color(c::text_strong()),
                 );
                 if theme::icon_button(ui, crate::icons::MINUS, "터미널 글자 작게").clicked() {
                     p.terminal_font_size -= 0.5;
@@ -166,8 +183,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             toggle(ui, &mut p.confirm_stop, "실행 종료 전에 확인");
         });
         divider(ui);
+        row(
+            ui,
+            "AI가 하는 일을 먼저 확인",
+            "끄면 명령 실행, 파일 수정, 비서가 하는 일을 묻지 않고 모두 허용해요. 바꾸면 다음에 시작하는 CLI부터 적용돼요.",
+            |ui| {
+                toggle(ui, &mut p.ask_first, "AI가 하는 일을 먼저 확인");
+            },
+        );
+        divider(ui);
         ui.vertical(|ui| {
-            ui.label(RichText::new("창을 닫으면").font(medium(ty::BODY)).color(c::TEXT_STRONG));
+            ui.label(RichText::new("창을 닫으면").font(medium(ty::BODY)).color(c::text_strong()));
             ui.add(
                 egui::Label::new(
                     RichText::new(
@@ -175,7 +201,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                          ⌘Q를 누르면 실행 중인 작업을 확인할 수 있어요. 작업이 없으면 마지막 창과 실행 관리자가 함께 종료돼요.",
                     )
                     .font(font(12.5))
-                    .color(c::TEXT_2),
+                    .color(c::text_2()),
                 )
                 .wrap(),
             );
@@ -215,14 +241,14 @@ fn import_row(app: &mut App, ui: &mut egui::Ui) {
             }
             None => {
                 let text = if q.error.is_some() { "확인 불가" } else { "확인하는 중…" };
-                ui.label(RichText::new(text).font(font(12.0)).color(c::TEXT_3));
+                ui.label(RichText::new(text).font(font(12.0)).color(c::text_3()));
             }
         },
     );
     if let Some(state) = &q.data {
         let files = state.files.iter().map(|f| crate::shell::data::tilde(f)).collect::<Vec<_>>().join("\n");
         let what = if state.on { "끄면 지우는 스킬 파일" } else { "켜면 추가하는 스킬 파일" };
-        ui.label(RichText::new(format!("{what}\n{files}")).font(font(12.0)).color(c::TEXT_3));
+        ui.label(RichText::new(format!("{what}\n{files}")).font(font(12.0)).color(c::text_3()));
     }
     if let Some(on) = changed {
         app.feat.settings.general.import_draft = Some(on);
@@ -256,7 +282,7 @@ fn menubar_row(app: &mut App, ui: &mut egui::Ui) {
             }
             None => {
                 let text = if q.error.is_some() { "확인 불가" } else { "확인하는 중…" };
-                ui.label(RichText::new(text).font(font(12.0)).color(c::TEXT_3));
+                ui.label(RichText::new(text).font(font(12.0)).color(c::text_3()));
             }
         },
     );
@@ -306,7 +332,7 @@ fn assistant_tool_row(app: &mut App, ui: &mut egui::Ui) {
             }
             None => {
                 let text = if q.error.is_some() { "확인 불가" } else { "확인하는 중…" };
-                ui.label(RichText::new(text).font(font(12.0)).color(c::TEXT_3));
+                ui.label(RichText::new(text).font(font(12.0)).color(c::text_3()));
             }
         },
     );
@@ -351,7 +377,7 @@ fn guide_row(app: &mut App, ui: &mut egui::Ui) {
         },
     );
     if target.is_none() {
-        ui.label(RichText::new(NO_GUIDE).font(font(12.0)).color(c::TEXT_3));
+        ui.label(RichText::new(NO_GUIDE).font(font(12.0)).color(c::text_3()));
     }
     if let (true, Some(workspace_id)) = (open, target) {
         let p = OpenExternal { workspace_id, path: GUIDE_FILE.into(), with: OpenWith::Editor };
@@ -366,14 +392,14 @@ fn guide_row(app: &mut App, ui: &mut egui::Ui) {
 /// "외부 에디터": the command the files panel's "외부 에디터로 열기" runs (host `files.editor`).
 fn external_editor(app: &mut App, ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing.y = 2.0;
-    ui.label(RichText::new("외부 에디터").font(medium(ty::BODY)).color(c::TEXT_STRONG));
+    ui.label(RichText::new("외부 에디터").font(medium(ty::BODY)).color(c::text_strong()));
     ui.add(
         egui::Label::new(
             RichText::new(
                 "파일의 ‘외부 에디터로 열기’에 쓸 명령이에요 (예: code, zed, subl -w처럼 창이 있는 에디터). 비워 두면 시스템 텍스트 편집기로 열어요.",
             )
             .font(font(12.0))
-            .color(c::TEXT_3),
+            .color(c::text_3()),
         )
         .wrap(),
     );
@@ -384,7 +410,7 @@ fn external_editor(app: &mut App, ui: &mut egui::Ui) {
             Some(e) => format!("에디터 설정을 불러오지 못했어요: {}", e.message),
             None => "에디터 설정을 불러오는 중…".into(),
         };
-        ui.label(RichText::new(text).font(font(12.0)).color(c::TEXT_3));
+        ui.label(RichText::new(text).font(font(12.0)).color(c::text_3()));
         return;
     };
     let st = &mut app.feat.settings.general;
@@ -418,16 +444,16 @@ fn external_editor(app: &mut App, ui: &mut egui::Ui) {
         st.editor_text = edited;
     }
     if let Some(e) = &st.editor_error {
-        ui.label(RichText::new(e).font(font(12.0)).color(c::ROSE));
+        ui.label(RichText::new(e).font(font(12.0)).color(c::rose()));
     } else if let Some(p) = &saved.problem {
-        ui.label(RichText::new(p).font(font(12.0)).color(c::ROSE));
+        ui.label(RichText::new(p).font(font(12.0)).color(c::rose()));
     } else if st.editor_text.is_none() {
         let note = if saved.command.is_empty() {
             "지금은 시스템 텍스트 편집기로 열어요".to_string()
         } else {
             "로그인 셸의 PATH에서 찾은 전체 경로로 저장했어요".to_string()
         };
-        ui.label(RichText::new(note).font(font(12.0)).color(c::TEXT_3));
+        ui.label(RichText::new(note).font(font(12.0)).color(c::text_3()));
     }
     if save {
         st.editor_saving = true;
@@ -460,7 +486,7 @@ fn shortcuts(ui: &mut egui::Ui) {
         egui::Grid::new("shortcuts").num_columns(2).spacing(Vec2::new(16.0, 8.0)).show(ui, |ui| {
             for (k, what) in SHORTCUTS {
                 theme::kbd(ui, k);
-                ui.label(RichText::new(*what).font(font(ty::BODY)).color(c::TEXT));
+                ui.label(RichText::new(*what).font(font(ty::BODY)).color(c::text()));
                 ui.end_row();
             }
         });
@@ -473,16 +499,16 @@ fn shortcuts(ui: &mut egui::Ui) {
 /// Page title and one-line description.
 pub fn header(ui: &mut egui::Ui, title: &str, desc: &str) {
     ui.spacing_mut().item_spacing.y = 4.0;
-    ui.label(RichText::new(title).font(semibold(ty::TITLE)).color(c::TEXT_STRONG));
-    ui.add(egui::Label::new(RichText::new(desc).font(font(ty::BODY)).color(c::TEXT_2)).wrap());
+    ui.label(RichText::new(title).font(semibold(ty::TITLE)).color(c::text_strong()));
+    ui.add(egui::Label::new(RichText::new(desc).font(font(ty::BODY)).color(c::text_2())).wrap());
     ui.add_space(14.0);
 }
 
 /// A titled card.
 pub fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.label(RichText::new(title).font(medium(12.0)).color(c::TEXT_3));
+    ui.label(RichText::new(title).font(medium(12.0)).color(c::text_3()));
     egui::Frame::new()
-        .fill(c::PANEL)
+        .fill(c::panel())
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::symmetric(14, 12))
         .show(ui, |ui| {
@@ -500,8 +526,8 @@ fn row(ui: &mut egui::Ui, title: &str, desc: &str, control: impl FnOnce(&mut egu
         ui.vertical(|ui| {
             ui.set_width((w - 230.0).max(160.0));
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(RichText::new(title).font(medium(ty::BODY)).color(c::TEXT_STRONG));
-            ui.add(egui::Label::new(RichText::new(desc).font(font(12.0)).color(c::TEXT_3)).wrap());
+            ui.label(RichText::new(title).font(medium(ty::BODY)).color(c::text_strong()));
+            ui.add(egui::Label::new(RichText::new(desc).font(font(12.0)).color(c::text_3())).wrap());
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
     });
@@ -509,8 +535,8 @@ fn row(ui: &mut egui::Ui, title: &str, desc: &str, control: impl FnOnce(&mut egu
 
 pub fn divider(ui: &mut egui::Ui) {
     let r = ui.available_rect_before_wrap();
-    ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, c::LINE));
-    ui.add_space(1.0);
+    ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, c::line()));
+    ui.add_space(7.0);
 }
 
 /// On/off switch with its state in words for screen readers. Returns whether it changed.
@@ -521,18 +547,18 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool, name: &str) -> bool {
         *on = !*on;
     }
     let bg = if *on {
-        c::EMBER
+        c::ember()
     } else if resp.hovered() {
-        c::CONTROL_HOVER
+        c::control_hover()
     } else {
-        c::CONTROL
+        c::control()
     };
     ui.painter().rect_filled(rect, CornerRadius::same(10), bg);
     let x = if *on { rect.right() - 10.0 } else { rect.left() + 10.0 };
-    ui.painter().circle_filled(egui::pos2(x, rect.center().y), 7.0, if *on { c::ON_EMBER } else { c::TEXT_2 });
+    ui.painter().circle_filled(egui::pos2(x, rect.center().y), 7.0, if *on { c::on_ember() } else { c::text_2() });
     theme::focus_ring(ui, &resp, CornerRadius::same(10));
     let label = if *on { "켜짐" } else { "꺼짐" };
-    ui.label(RichText::new(label).font(font(12.0)).color(c::TEXT_3));
+    ui.label(RichText::new(label).font(font(12.0)).color(c::text_3()));
     resp.clicked()
 }
 

@@ -13,8 +13,8 @@ use runwick_core::api::sessions::{Continuation, SessionId};
 /// `set` is the tab set the session is shown in.
 pub fn show(app: &mut App, ui: &mut egui::Ui, set: WsKey, host: HostKey, session: SessionId, tab: TabId) {
     let bar = ui.max_rect();
-    ui.painter().rect_filled(bar, CornerRadius::ZERO, c::NAV);
-    ui.painter().hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, c::LINE));
+    ui.painter().rect_filled(bar, CornerRadius::ZERO, c::nav());
+    ui.painter().hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, c::line()));
     let home = super::gather::home(app, set, host, session);
     let list = home.and_then(|ws| data::sessions_in(app, ws).data);
     let Some(info) = list.as_ref().and_then(|l| l.iter().find(|s| s.session.id == session)).cloned() else {
@@ -23,7 +23,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, set: WsKey, host: HostKey, session
             Align2::LEFT_CENTER,
             "세션 정보를 불러오는 중…",
             font(12.0),
-            c::TEXT_3,
+            c::text_3(),
         );
         return;
     };
@@ -99,7 +99,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, set: WsKey, host: HostKey, session
             .inner;
         // Ember dot on 세션 새로고침 when settings changed since this run started (S12).
         if i == 1 && crate::views::refresh::pending(app, host, session) {
-            ui.painter().circle_filled(Pos2::new(r.right() - 7.0, r.top() + 6.0), 3.0, c::EMBER);
+            ui.painter().circle_filled(Pos2::new(r.right() - 7.0, r.top() + 6.0), 3.0, c::ember());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "세션 새로고침 · 적용 대기"));
         }
         if resp.clicked() {
@@ -124,31 +124,31 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, set: WsKey, host: HostKey, session
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
         let highlight = worker_attention > 0;
         let bg = if highlight {
-            c::EMBER_BG
+            c::ember_bg()
         } else if resp.hovered() {
-            c::CONTROL_HOVER
+            c::control_hover()
         } else {
-            c::CONTROL
+            c::control()
         };
         ui.painter().rect_filled(r, CornerRadius::same(12), bg);
         if highlight {
-            ui.painter().rect_stroke(r, CornerRadius::same(12), Stroke::new(1.0, c::EMBER), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(r, CornerRadius::same(12), Stroke::new(1.0, c::ember()), egui::StrokeKind::Inside);
         }
         ui.painter().text(
             Pos2::new(r.left() + 15.5, cy),
             Align2::CENTER_CENTER,
             icons::USERS,
             icon_font(13.0),
-            c::TEXT_STRONG,
+            c::text_strong(),
         );
-        ui.painter().text(Pos2::new(r.left() + 28.0, cy), Align2::LEFT_CENTER, &text, font(12.0), c::TEXT_STRONG);
+        ui.painter().text(Pos2::new(r.left() + 28.0, cy), Align2::LEFT_CENTER, &text, font(12.0), c::text_strong());
         if let Some(n) = &need {
             ui.painter().text(
                 Pos2::new(r.left() + 28.0 + tw + 6.0, cy),
                 Align2::LEFT_CENTER,
                 n,
                 medium(12.0),
-                c::EMBER,
+                c::ember(),
             );
         }
         crate::theme::focus_ring(ui, &resp, CornerRadius::same(12));
@@ -170,9 +170,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, set: WsKey, host: HostKey, session
             Align2::CENTER_CENTER,
             Tone::Attention.icon(),
             icon_font(11.0),
-            c::EMBER,
+            c::ember(),
         );
-        ui.painter().text(Pos2::new(r.left() + 23.0, cy), Align2::LEFT_CENTER, label, medium(12.0), c::EMBER);
+        ui.painter().text(Pos2::new(r.left() + 23.0, cy), Align2::LEFT_CENTER, label, medium(12.0), c::ember());
         let tip = if a.text.is_empty() {
             format!("{label} · 터미널에서 답하세요")
         } else {
@@ -184,8 +184,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, set: WsKey, host: HostKey, session
     // Left: state, tool, folder · branch.
     let left = bar.left() + 12.0;
     let state_color = match st.tone {
-        Tone::Neutral => c::TEXT_2,
-        Tone::Waiting => c::TEXT_3,
+        Tone::Neutral => c::text_2(),
+        Tone::Waiting => c::text_3(),
         t => t.fg(),
     };
     widgets::dot(ui, Pos2::new(left + 3.5, cy), state_color, st.pulse, 3.5);
@@ -194,7 +194,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, set: WsKey, host: HostKey, session
     let mut lx = left + 13.0 + sw + 8.0;
     let tool_label = info.session.tool.label();
     if lx + 40.0 < x {
-        ui.painter().text(Pos2::new(lx, cy), Align2::LEFT_CENTER, tool_label, font(12.0), c::TEXT_3);
+        ui.painter().text(Pos2::new(lx, cy), Align2::LEFT_CENTER, tool_label, font(12.0), c::text_3());
         lx += widgets::text_width(ui, tool_label, font(12.0)) + 8.0;
     }
     let mut meta = data::tilde(&info.session.cwd);
@@ -210,7 +210,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, set: WsKey, host: HostKey, session
             Rect::from_min_max(Pos2::new(lx, bar.top()), Pos2::new(x, bar.bottom())),
             &meta,
             font(12.0),
-            c::TEXT_3,
+            c::text_3(),
             true,
         );
     }
@@ -222,7 +222,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, set: WsKey, host: HostKey, session
                 crate::views::history::pin_from_session_bar(app, host, session, message);
             }
         }
-        Some(1) => app.ui.modal = Some(Modal::Refresh { host, session }),
+        Some(1) => crate::views::refresh::at_once(app, host, session),
         _ => {}
     }
     if let Some(resp) = more_resp {

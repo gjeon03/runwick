@@ -76,7 +76,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Some(e) => format!("역할을 불러오지 못했어요: {}", e.message),
             None => "역할을 불러오는 중…".into(),
         };
-        ui.label(RichText::new(text).font(font(ty::BODY)).color(c::TEXT_3));
+        ui.label(RichText::new(text).font(font(ty::BODY)).color(c::text_3()));
         return;
     };
     // The edited role was deleted elsewhere: keep the text as a new role instead of losing it.
@@ -126,12 +126,12 @@ fn select(app: &mut App, list: &[Role], target: Option<RoleId>) {
 
 fn role_list(app: &mut App, ui: &mut egui::Ui, list: &[Role]) {
     let mut pick: Option<Option<RoleId>> = None;
-    if widgets::pill_button(ui, Some(icons::PLUS), "새 역할", 28.0, c::CONTROL).clicked() {
+    if widgets::pill_button(ui, Some(icons::PLUS), "새 역할", 28.0, c::control()).clicked() {
         pick = Some(None);
     }
     ui.add_space(6.0);
     let current = app.feat.settings.roles.draft.as_ref().and_then(|d| d.id);
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::same(4)).show(
+    egui::Frame::new().fill(c::panel()).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::same(4)).show(
         ui,
         |ui| {
             ui.set_width(ui.available_width());
@@ -144,13 +144,13 @@ fn role_list(app: &mut App, ui: &mut egui::Ui, list: &[Role]) {
                 let resp = widgets::row(ui, 40.0, on, &r.name);
                 let rect = resp.rect.shrink2(Vec2::new(10.0, 4.0));
                 let top = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width(), 17.0));
-                widgets::paint_clipped(ui, top, &r.name, medium(ty::BODY), c::TEXT_STRONG, true);
+                widgets::paint_clipped(ui, top, &r.name, medium(ty::BODY), c::text_strong(), true);
                 let sub = match r.preferred_tool {
                     Some(t) => format!("{} · 절차 {}단계", t.label(), r.procedure.len()),
                     None => format!("도구 지정 없음 · 절차 {}단계", r.procedure.len()),
                 };
                 let bottom = egui::Rect::from_min_size(rect.min + Vec2::new(0.0, 17.0), Vec2::new(rect.width(), 15.0));
-                widgets::paint_clipped(ui, bottom, &sub, font(11.5), c::TEXT_3, true);
+                widgets::paint_clipped(ui, bottom, &sub, font(11.5), c::text_3(), true);
                 if resp.on_hover_text(&r.name).clicked() && !on {
                     pick = Some(Some(r.id));
                 }
@@ -178,7 +178,7 @@ fn editor(app: &mut App, ui: &mut egui::Ui, list: &[Role]) {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("저장하지 않은 변경이 있어요.").font(font(12.5)).color(c::TEXT));
+                    ui.label(RichText::new("저장하지 않은 변경이 있어요.").font(font(12.5)).color(c::text()));
                     go = theme::link_button(ui, "버리고 이동").clicked();
                     stay = theme::link_button(ui, "계속 편집").clicked();
                 });
@@ -192,21 +192,23 @@ fn editor(app: &mut App, ui: &mut egui::Ui, list: &[Role]) {
     }
     let Some(mut d) = app.feat.settings.roles.draft.clone() else {
         egui::Frame::new()
-            .fill(c::PANEL)
+            .fill(c::panel())
             .corner_radius(CornerRadius::same(12))
             .inner_margin(egui::Margin::same(16))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    RichText::new("왼쪽에서 역할을 고르거나 새 역할을 만드세요.").font(font(12.5)).color(c::TEXT_3),
+                    RichText::new("왼쪽에서 역할을 고르거나 새 역할을 만드세요.").font(font(12.5)).color(c::text_3()),
                 );
             });
         return;
     };
     let mut act = None;
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::same(16)).show(
-        ui,
-        |ui| {
+    egui::Frame::new()
+        .fill(c::panel())
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 6.0;
             field(ui, "이름");
@@ -236,7 +238,7 @@ fn editor(app: &mut App, ui: &mut egui::Ui, list: &[Role]) {
             let mut remove = None;
             for (i, s) in d.steps.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{}.", i + 1)).font(mono(12.0)).color(c::TEXT_3));
+                    ui.label(RichText::new(format!("{}.", i + 1)).font(mono(12.0)).color(c::text_3()));
                     let w = ui.available_width() - 32.0;
                     ui.add(egui::TextEdit::singleline(s).desired_width(w).margin(egui::Margin::symmetric(8, 5)));
                     if theme::icon_button(ui, icons::X, &format!("{}단계 빼기", i + 1)).clicked() {
@@ -253,25 +255,25 @@ fn editor(app: &mut App, ui: &mut egui::Ui, list: &[Role]) {
             ui.add_space(4.0);
             field(ui, "미리보기 · 위임할 때 이렇게 전달돼요");
             egui::Frame::new()
-                .fill(c::TERMINAL)
+                .fill(c::terminal())
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(egui::Margin::symmetric(12, 10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.add(egui::Label::new(RichText::new(d.preview()).font(mono(12.0)).color(c::TEXT)).wrap());
+                    ui.add(egui::Label::new(RichText::new(d.preview()).font(mono(12.0)).color(c::text())).wrap());
                 });
             let st = &app.feat.settings.roles;
             if let Some(e) = &st.error {
-                ui.label(RichText::new(e).font(font(12.0)).color(c::ROSE));
+                ui.label(RichText::new(e).font(font(12.0)).color(c::rose()));
             }
             ui.add_space(4.0);
             let r = ui.available_rect_before_wrap();
-            ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, c::LINE));
+            ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, c::line()));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if d.id.is_some() {
                     if st.confirm_delete {
-                        ui.label(RichText::new("정말 삭제할까요?").font(font(12.5)).color(c::ROSE));
+                        ui.label(RichText::new("정말 삭제할까요?").font(font(12.5)).color(c::rose()));
                         if theme::danger_button(ui, "삭제").clicked() {
                             act = Some(Act::Delete);
                         }
@@ -292,8 +294,8 @@ fn editor(app: &mut App, ui: &mut egui::Ui, list: &[Role]) {
                     let label = if st.saving { "저장하는 중…" } else { "저장" };
                     let b = ui.add_enabled(
                         can,
-                        egui::Button::new(RichText::new(label).font(medium(ty::BODY)).color(c::ON_EMBER))
-                            .fill(c::EMBER)
+                        egui::Button::new(RichText::new(label).font(medium(ty::BODY)).color(c::on_ember()))
+                            .fill(c::ember())
                             .corner_radius(CornerRadius::same(7))
                             .min_size(Vec2::new(64.0, 30.0)),
                     );
@@ -304,15 +306,16 @@ fn editor(app: &mut App, ui: &mut egui::Ui, list: &[Role]) {
                         if theme::link_button(ui, "되돌리기").clicked() {
                             act = Some(Act::Revert);
                         }
-                        ui.label(RichText::new("저장 안 됨").font(font(12.0)).color(c::YELLOW));
+                        ui.label(RichText::new("저장 안 됨").font(font(12.0)).color(c::yellow()));
                     }
                 });
             });
             if let Some(r) = d.id.and_then(|id| list.iter().find(|r| r.id == id)) {
-                ui.label(RichText::new(format!("{} 저장", data::ago(r.updated_at))).font(font(11.5)).color(c::TEXT_3));
+                ui.label(
+                    RichText::new(format!("{} 저장", data::ago(r.updated_at))).font(font(11.5)).color(c::text_3()),
+                );
             }
-        },
-    );
+        });
     app.feat.settings.roles.draft = Some(d.clone());
     match act {
         Some(Act::Save) => save(app, d),
@@ -376,5 +379,5 @@ fn save(app: &mut App, d: Draft) {
 }
 
 fn field(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).font(medium(12.0)).color(c::TEXT_3));
+    ui.label(RichText::new(text).font(medium(12.0)).color(c::text_3()));
 }

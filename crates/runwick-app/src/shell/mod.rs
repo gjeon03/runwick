@@ -105,6 +105,13 @@ fn effective_page(app: &mut App) -> Page {
     page
 }
 
+fn behind_settings(app: &mut App) -> Page {
+    match data::projects(app).data {
+        Some(list) if data::visible_projects(&list).next().is_none() => Page::Welcome,
+        _ => Page::Work,
+    }
+}
+
 pub fn show(app: &mut App, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
     let ctx = ui.ctx().clone();
     frame.set_traffic_lights_position(&ctx, egui::Rangef::new(0.0, size::TITLEBAR), 14.0);
@@ -120,6 +127,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
     crate::views::assistant::frame(app, &ctx);
     open_requested_overlay(app, &ctx);
     let page = effective_page(app);
+    // Settings is a dialog: what it was opened from stays behind it.
+    let settings = page == Page::Settings;
+    let page = if settings { behind_settings(app) } else { page };
     app.ui.sync_panel();
     let room = app.ui.worker_fits(ctx.content_rect().width() - sidebar_width(app, &ctx));
     crate::views::collab::drawer::watch(app, room);
@@ -137,8 +147,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
     }
     match page {
         Page::Welcome => start::show_welcome(app, ui),
-        Page::Settings => settings_page::show(app, ui),
-        Page::Work => work(app, ui),
+        Page::Settings | Page::Work => work(app, ui),
+    }
+    if settings {
+        settings_page::show(app, &ctx);
     }
     crate::views::collab::show_overlays(app, &ctx);
     import::show_cards(app, &ctx);
@@ -220,7 +232,7 @@ fn open_requested_overlay(app: &mut App, ctx: &egui::Context) {
     let Some(req) = app.shell.overlay_request.clone() else { return };
     // Needs no project: it is also how the first one is made.
     if req == "new-project" {
-        new_project::open(app);
+        new_project::open(app, None);
         app.shell.overlay_request = None;
         return;
     }
@@ -260,7 +272,7 @@ pub(crate) fn resize_handle(ui: &mut egui::Ui, rect: Rect, id: &str) -> Option<f
         ui.painter().vline(
             x,
             rect.y_range(),
-            Stroke::new(2.0, if resp.dragged() { c::TEXT_3 } else { c::LINE_STRONG }),
+            Stroke::new(2.0, if resp.dragged() { c::text_3() } else { c::line_strong() }),
         );
     }
     resp.dragged().then(|| resp.drag_delta().x).filter(|d| *d != 0.0)
@@ -276,7 +288,7 @@ fn dropped(app: &mut App, ctx: &egui::Context) {
     app.shell.drop_hover = hover;
     let (folders, files): (Vec<_>, Vec<_>) = dropped.into_iter().partition(|path| path.is_dir());
     for path in folders {
-        actions::open_folder(app, path.to_string_lossy().to_string());
+        actions::open_folder(app, path.to_string_lossy().to_string(), None);
     }
     if !files.is_empty() && !crate::views::assistant::chat::images::drop_files(app, ctx, files) {
         app.toast_info("폴더만 열 수 있어요. 파일이 있는 폴더를 끌어다 놓으세요");
@@ -299,14 +311,14 @@ fn drop_overlay(app: &mut App, ctx: &egui::Context) {
     };
     ctx.memory_mut(|m| m.areas_mut().set_state(layer, state));
     let painter = ctx.layer_painter(layer);
-    painter.rect_filled(screen, egui::CornerRadius::ZERO, egui::Color32::from_black_alpha(140));
+    painter.rect_filled(screen, egui::CornerRadius::ZERO, c::shade(140));
     let r = screen.shrink(24.0);
-    painter.rect_stroke(r, egui::CornerRadius::same(14), Stroke::new(1.5, c::EMBER), egui::StrokeKind::Inside);
+    painter.rect_stroke(r, egui::CornerRadius::same(14), Stroke::new(1.5, c::ember()), egui::StrokeKind::Inside);
     painter.text(
         r.center(),
         egui::Align2::CENTER_CENTER,
         "놓으면 폴더를 프로젝트로 열어요",
         crate::theme::medium(16.0),
-        c::TEXT_STRONG,
+        c::text_strong(),
     );
 }

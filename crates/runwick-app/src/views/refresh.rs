@@ -169,8 +169,8 @@ fn show_plan(app: &mut App, ctx: &egui::Context, host: HostKey, plan: &Plan) -> 
             let label = if starting { "요청하는 중…" } else { primary };
             let b = ui.add_enabled(
                 !starting,
-                egui::Button::new(RichText::new(label).font(medium(ty::BODY)).color(c::ON_EMBER))
-                    .fill(c::EMBER)
+                egui::Button::new(RichText::new(label).font(medium(ty::BODY)).color(c::on_ember()))
+                    .fill(c::ember())
                     .corner_radius(CornerRadius::same(7))
                     .min_size(Vec2::new(0.0, 32.0)),
             );
@@ -195,6 +195,44 @@ fn show_plan(app: &mut App, ctx: &egui::Context, host: HostKey, plan: &Plan) -> 
         request(app, host, plan.session, when, false, plan.run);
     }
     !(close || cancel)
+}
+
+/// Refresh without a dialog: right away, or after what the session does now. The card shows how it
+/// goes, and a wait can be cancelled there.
+pub fn at_once(app: &mut App, host: HostKey, session: SessionId) {
+    if app.feat.refresh.starting == Some(session) {
+        return;
+    }
+    app.feat.refresh.starting = Some(session);
+    app.hub.call::<RefreshPlan>(host, Target { session }, move |app, res| {
+        app.feat.refresh.starting = None;
+        match res.map(|plan| (when_at_once(&plan), plan.run)) {
+            Ok((Ok(Some(when)), run)) => request(app, host, session, when, false, run),
+            // One is on its way already.
+            Ok((Ok(None), _)) => {
+                if !app.feat.refresh.watched.contains(&(host, session)) {
+                    app.feat.refresh.watched.push((host, session));
+                }
+            }
+            Ok((Err(why), _)) => app.toast_info(&why),
+            Err(e) => app.toast_error(&format!("새로고침하지 못했어요: {}", e.message)),
+        }
+    });
+}
+
+/// When a refresh without a question applies: `None` while one waits or runs, an error text when
+/// the session cannot be refreshed.
+fn when_at_once(plan: &Plan) -> Result<Option<When>, String> {
+    if plan.job.as_ref().is_some_and(|j| matches!(j.phase, JobPhase::Scheduled | JobPhase::Running)) {
+        return Ok(None);
+    }
+    if let Some(b) = plan.blockers.first() {
+        return Err(b.message.clone());
+    }
+    Ok(Some(match plan.state {
+        RunState::Busy | RunState::NeedsAnswer | RunState::Starting => When::AfterResponse,
+        RunState::Idle | RunState::Ended => When::Now,
+    }))
 }
 
 /// Ask the host to refresh (or only verify again).
@@ -264,7 +302,7 @@ fn changes(ui: &mut egui::Ui, plan: &Plan) {
             ui.label(
                 RichText::new("바뀐 설정이 없어요. 다시 시작하면 MCP 연결만 새로 맺어요.")
                     .font(font(12.5))
-                    .color(c::TEXT_2),
+                    .color(c::text_2()),
             );
         }
     });
@@ -294,10 +332,10 @@ fn change_row(ui: &mut egui::Ui, name: &str, what: &str) {
         ui.allocate_ui_with_layout(
             Vec2::new((w * 0.5).max(120.0), 18.0),
             egui::Layout::left_to_right(egui::Align::Center),
-            |ui| theme::truncated(ui, name, mono(12.5), c::TEXT_STRONG),
+            |ui| theme::truncated(ui, name, mono(12.5), c::text_strong()),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(what).font(font(12.0)).color(c::TEXT_2));
+            ui.label(RichText::new(what).font(font(12.0)).color(c::text_2()));
         });
     });
 }
@@ -320,40 +358,40 @@ fn kept(ui: &mut egui::Ui, plan: &Plan) {
         Some(Method::RestartShell) => "탭과 작업 공간. 다른 세션은 재시작하지 않습니다.",
         _ => "같은 대화, 핀과 기록, 작업 공간. 다른 세션은 재시작하지 않습니다.",
     };
-    ui.add(egui::Label::new(RichText::new(text).font(font(ty::BODY)).color(c::TEXT)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).font(font(ty::BODY)).color(c::text())).wrap());
 }
 
 /// A radio card. Returns whether it was clicked.
 fn choice(ui: &mut egui::Ui, on: bool, title: &str, tag: Option<&str>, desc: &str) -> bool {
     let w = ui.available_width();
-    let desc_galley = ui.painter().layout(desc.to_string(), font(12.5), c::TEXT_2, w - 44.0);
+    let desc_galley = ui.painter().layout(desc.to_string(), font(12.5), c::text_2(), w - 44.0);
     let h = 22.0 + desc_galley.size().y + 12.0;
     let (r, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, title));
     let bg = if on {
-        c::CONTROL
+        c::control()
     } else if resp.hovered() {
-        c::PANEL_2
+        c::panel_2()
     } else {
-        c::ROW
+        c::row()
     };
     ui.painter().rect_filled(r, CornerRadius::same(8), bg);
     if on {
-        ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, c::EMBER), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, c::ember()), egui::StrokeKind::Inside);
     }
     let dot = Pos2::new(r.left() + 19.0, r.top() + 19.0);
-    ui.painter().circle_stroke(dot, 6.5, Stroke::new(1.5, if on { c::EMBER } else { c::TEXT_3 }));
+    ui.painter().circle_stroke(dot, 6.5, Stroke::new(1.5, if on { c::ember() } else { c::text_3() }));
     if on {
-        ui.painter().circle_filled(dot, 3.5, c::EMBER);
+        ui.painter().circle_filled(dot, 3.5, c::ember());
     }
     let tx = r.left() + 34.0;
-    let title_g = ui.painter().layout_no_wrap(title.to_string(), medium(ty::BODY), c::TEXT_STRONG);
+    let title_g = ui.painter().layout_no_wrap(title.to_string(), medium(ty::BODY), c::text_strong());
     let tw = title_g.size().x;
-    ui.painter().galley(Pos2::new(tx, r.top() + 10.0), title_g, c::TEXT_STRONG);
+    ui.painter().galley(Pos2::new(tx, r.top() + 10.0), title_g, c::text_strong());
     if let Some(t) = tag {
-        ui.painter().text(Pos2::new(tx + tw + 6.0, r.top() + 19.0), Align2::LEFT_CENTER, t, font(12.0), c::EMBER);
+        ui.painter().text(Pos2::new(tx + tw + 6.0, r.top() + 19.0), Align2::LEFT_CENTER, t, font(12.0), c::ember());
     }
-    ui.painter().galley(Pos2::new(tx, r.top() + 30.0), desc_galley, c::TEXT_2);
+    ui.painter().galley(Pos2::new(tx, r.top() + 30.0), desc_galley, c::text_2());
     theme::focus_ring(ui, &resp, CornerRadius::same(8));
     resp.clicked()
 }
@@ -400,7 +438,7 @@ fn waiting_for(state: RunState, tool: Tool) -> (Tone, &'static str) {
 
 fn job_body(ui: &mut egui::Ui, job: &Job, plan: Option<&Plan>) {
     if let Some(m) = &job.message {
-        ui.add(egui::Label::new(RichText::new(m).font(font(12.5)).color(c::TEXT_2)).wrap());
+        ui.add(egui::Label::new(RichText::new(m).font(font(12.5)).color(c::text_2())).wrap());
     } else if let (JobPhase::Scheduled, Some(p)) = (job.phase, plan) {
         let (tone, text) = waiting_for(p.state, p.tool);
         note(ui, tone, text);
@@ -409,21 +447,21 @@ fn job_body(ui: &mut egui::Ui, job: &Job, plan: Option<&Plan>) {
     ui.spacing_mut().item_spacing.y = 7.0;
     for s in &job.steps {
         let (glyph, color, state) = match s.state {
-            StepState::Done => (icons::CHECK, c::MINT, "완료"),
-            StepState::Running => (icons::LOADER_CIRCLE, c::SKY, "진행 중"),
-            StepState::Pending => (icons::CLOCK, c::TEXT_OFF, "대기"),
-            StepState::Failed => (icons::CIRCLE_X, c::ROSE, "실패"),
-            StepState::Skipped => (icons::MINUS, c::TEXT_OFF, "건너뜀"),
+            StepState::Done => (icons::CHECK, c::mint(), "완료"),
+            StepState::Running => (icons::LOADER_CIRCLE, c::sky(), "진행 중"),
+            StepState::Pending => (icons::CLOCK, c::text_off(), "대기"),
+            StepState::Failed => (icons::CIRCLE_X, c::rose(), "실패"),
+            StepState::Skipped => (icons::MINUS, c::text_off(), "건너뜀"),
         };
-        let fg = if s.state == StepState::Pending { c::TEXT_3 } else { c::TEXT };
+        let fg = if s.state == StepState::Pending { c::text_3() } else { c::text() };
         item(ui, glyph, color, state, s.kind.label(), fg, s.message.as_deref());
     }
     for k in &job.checks {
         let (glyph, color, state, fg) = match k.state {
-            CheckState::Ok => (icons::CHECK, c::MINT, "확인됨", c::TEXT),
-            CheckState::NeedsAuth => (icons::CIRCLE_ALERT, c::EMBER, "인증 필요", c::TEXT_STRONG),
-            CheckState::Failed => (icons::CIRCLE_X, c::ROSE, "실패", c::TEXT_STRONG),
-            CheckState::Unknown => (icons::CIRCLE_HELP, c::GREY, "확인 불가", c::TEXT_2),
+            CheckState::Ok => (icons::CHECK, c::mint(), "확인됨", c::text()),
+            CheckState::NeedsAuth => (icons::CIRCLE_ALERT, c::ember(), "인증 필요", c::text_strong()),
+            CheckState::Failed => (icons::CIRCLE_X, c::rose(), "실패", c::text_strong()),
+            CheckState::Unknown => (icons::CIRCLE_HELP, c::grey(), "확인 불가", c::text_2()),
         };
         item(ui, glyph, color, state, &k.label, fg, k.detail.as_deref());
     }
@@ -445,7 +483,7 @@ fn item(
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.add(egui::Label::new(RichText::new(text).font(font(ty::BODY)).color(fg)).wrap());
             if let Some(s) = sub {
-                ui.add(egui::Label::new(RichText::new(s).font(font(12.0)).color(c::TEXT_3)).wrap());
+                ui.add(egui::Label::new(RichText::new(s).font(font(12.0)).color(c::text_3())).wrap());
             }
         });
     });
@@ -590,24 +628,19 @@ pub fn show_overlay(app: &mut App, ctx: &egui::Context) {
             .fixed_pos(Pos2::new(ctx.content_rect().right() - 12.0, y))
             .show(ctx, |ui| {
                 egui::Frame::new()
-                    .fill(c::PANEL_2)
-                    .stroke(Stroke::new(1.0, c::LINE_STRONG))
+                    .fill(c::panel_2())
+                    .stroke(Stroke::new(1.0, c::line_strong()))
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(egui::Margin::same(14))
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 12],
-                        blur: 40,
-                        spread: 0,
-                        color: egui::Color32::from_black_alpha(120),
-                    })
+                    .shadow(egui::epaint::Shadow { offset: [0, 12], blur: 40, spread: 0, color: c::shade(120) })
                     .show(ui, |ui| {
                         ui.set_width(width - 28.0);
                         ui.spacing_mut().item_spacing.y = 6.0;
                         ui.label(
-                            RichText::new(job_title(job.phase)).font(semibold(ty::PANEL_TITLE)).color(c::TEXT_STRONG),
+                            RichText::new(job_title(job.phase)).font(semibold(ty::PANEL_TITLE)).color(c::text_strong()),
                         );
                         if let Some(p) = &plan {
-                            ui.label(RichText::new(subtitle(p)).font(font(12.0)).color(c::TEXT_3));
+                            ui.label(RichText::new(subtitle(p)).font(font(12.0)).color(c::text_3()));
                         }
                         job_body(ui, &job, plan.as_deref());
                         ui.add_space(4.0);
@@ -685,21 +718,21 @@ pub fn pending_list(app: &mut App, ui: &mut egui::Ui, filter: PendingFilter, cur
                 "저장만으로 세션을 재시작하지 않아요. 필요한 세션만 골라 새로고침하세요. 대화는 그대로 이어집니다.",
             )
         };
-        ui.label(RichText::new(title).font(semibold(14.0)).color(c::TEXT_STRONG));
-        ui.label(RichText::new(desc).font(font(12.5)).color(c::TEXT_2));
+        ui.label(RichText::new(title).font(semibold(14.0)).color(c::text_strong()));
+        ui.label(RichText::new(desc).font(font(12.5)).color(c::text_2()));
     });
     if rows.is_empty() {
         return;
     }
     ui.add_space(6.0);
     let mut open = None;
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
+    egui::Frame::new().fill(c::panel()).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
         for (i, p) in rows.iter().enumerate() {
             if i > 0 {
                 let r = ui.available_rect_before_wrap();
-                ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, c::LINE));
+                ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, c::line()));
             }
             if pending_row(ui, p) {
                 open = Some(p.session);
@@ -707,7 +740,7 @@ pub fn pending_list(app: &mut App, ui: &mut egui::Ui, filter: PendingFilter, cur
         }
     });
     if let Some(session) = open {
-        app.ui.modal = Some(Modal::Refresh { host, session });
+        at_once(app, host, session);
     }
 }
 
@@ -728,7 +761,7 @@ fn pending_row(ui: &mut egui::Ui, p: &Pending) -> bool {
         ui.set_min_height(34.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            theme::tool_badge(ui, p.tool, 22.0, c::CONTROL);
+            theme::tool_badge(ui, p.tool, 22.0, c::control());
             let action = match (p.job, p.tool) {
                 (Some(JobPhase::Scheduled), _) => "예약됨",
                 (Some(_), _) => "진행 중",
@@ -740,7 +773,7 @@ fn pending_row(ui: &mut egui::Ui, p: &Pending) -> bool {
             ui.vertical(|ui| {
                 ui.set_width(text_w);
                 ui.spacing_mut().item_spacing.y = 1.0;
-                theme::truncated(ui, &p.title, medium(ty::BODY), c::TEXT_STRONG);
+                theme::truncated(ui, &p.title, medium(ty::BODY), c::text_strong());
                 let place = if p.workspace_name.is_empty() {
                     p.project_name.clone()
                 } else {
@@ -750,18 +783,18 @@ fn pending_row(ui: &mut egui::Ui, p: &Pending) -> bool {
                 if p.tool == Tool::Shell {
                     meta.push_str(" · 일반 셸은 대화를 이어갈 수 없어 새로 시작해요");
                 }
-                theme::truncated(ui, meta, font(12.0), c::TEXT_3);
+                theme::truncated(ui, meta, font(12.0), c::text_3());
                 let keys: Vec<String> = p
                     .env_changes
                     .iter()
                     .map(|c| c.key.clone())
                     .chain(p.mcp_changes.iter().map(|m| format!("MCP {}", m.name)))
                     .collect();
-                theme::truncated(ui, format!("바뀐 항목: {}", keys.join(", ")), font(11.5), c::TEXT_3);
+                theme::truncated(ui, format!("바뀐 항목: {}", keys.join(", ")), font(11.5), c::text_3());
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = format!("{action}: {}", p.title);
-                let resp = widgets::pill_button(ui, None, action, 28.0, c::CONTROL).on_hover_text(label);
+                let resp = widgets::pill_button(ui, None, action, 28.0, c::control()).on_hover_text(label);
                 clicked = resp.clicked();
             });
         });
@@ -773,12 +806,12 @@ fn pending_row(ui: &mut egui::Ui, p: &Pending) -> bool {
 // Small pieces
 
 fn label(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).font(medium(12.0)).color(c::TEXT_3));
+    ui.label(RichText::new(text).font(medium(12.0)).color(c::text_3()));
 }
 
 fn box_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(c::CONTROL)
+        .fill(c::control())
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(12, 10))
 }
@@ -798,13 +831,13 @@ fn note_inline(ui: &mut egui::Ui, tone: Tone, text: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.label(icon(tone.icon(), 12.0, tone.fg()));
-        ui.add(egui::Label::new(RichText::new(text).font(font(12.5)).color(c::TEXT)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).font(font(12.5)).color(c::text())).wrap());
     });
 }
 
 fn footer<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let r = ui.available_rect_before_wrap();
-    ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, c::LINE_STRONG));
+    ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, c::line_strong()));
     ui.add_space(10.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add).inner
 }
@@ -812,6 +845,24 @@ fn footer<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refresh_at_once_never_stops_an_answer() {
+        let plan = |state: &str, blockers: serde_json::Value| -> Plan {
+            serde_json::from_value(serde_json::json!({
+                "session": uuid::Uuid::nil(), "project_id": uuid::Uuid::nil(), "workspace_id": uuid::Uuid::nil(),
+                "title": "t", "tool": "claude", "state": state, "blockers": blockers, "env_from": 1, "env_to": 1,
+            }))
+            .unwrap()
+        };
+        let none = serde_json::json!([]);
+        assert_eq!(when_at_once(&plan("idle", none.clone())), Ok(Some(When::Now)));
+        for state in ["busy", "needs_answer", "starting"] {
+            assert_eq!(when_at_once(&plan(state, none.clone())), Ok(Some(When::AfterResponse)), "{state}");
+        }
+        let blocked = plan("ended", serde_json::json!([{"kind": "not_running", "message": "no run"}]));
+        assert_eq!(when_at_once(&blocked), Err("no run".into()));
+    }
 
     #[test]
     fn a_finished_result_gives_way_to_a_plan_for_newer_changes() {

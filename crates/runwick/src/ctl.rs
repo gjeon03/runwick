@@ -86,11 +86,23 @@ pub enum CtlCommand {
         #[arg(long)]
         json: bool,
     },
-    /// 프로젝트 등록·이름·즐겨찾기·보관 / Add, rename, favorite or archive a project
+    /// 프로젝트 등록·이름·그룹·즐겨찾기·보관 / Add, rename, group, favorite or archive a project
     #[command(after_help = CODES)]
     Project {
         #[command(subcommand)]
         cmd: ProjectCommand,
+    },
+    /// 프로젝트 그룹 목록 / List project groups
+    #[command(after_help = CODES)]
+    Groups {
+        #[arg(long)]
+        json: bool,
+    },
+    /// 프로젝트 그룹 만들기·이름·삭제 / Create, rename or delete a project group
+    #[command(after_help = CODES)]
+    Group {
+        #[command(subcommand)]
+        cmd: GroupCommand,
     },
     /// worktree 만들기·지우기 / Create or remove a worktree
     #[command(after_help = CODES)]
@@ -186,6 +198,20 @@ pub enum ProjectCommand {
         /// 새 프로젝트의 이름 / Name of a new project
         #[arg(long)]
         name: Option<String>,
+        /// 넣을 그룹의 이름 / Name of the group to put it in
+        #[arg(long)]
+        group: Option<String>,
+    },
+    /// 프로젝트를 그룹에 넣거나 빼요 / Put a project into a group or take it out
+    #[command(after_help = CODES)]
+    Group {
+        project: String,
+        /// 그룹의 이름 / Name of the group
+        #[arg(required_unless_present = "none")]
+        group: Option<String>,
+        /// 그룹에서 빼요 / Take it out of its group
+        #[arg(long, conflicts_with = "group")]
+        none: bool,
     },
     /// 프로젝트 이름을 바꿔요 / Rename a project
     #[command(after_help = CODES)]
@@ -201,6 +227,19 @@ pub enum ProjectCommand {
     /// 프로젝트를 보관해요 (사람이 확인해요) / Archive a project (the person confirms)
     #[command(after_help = CODES)]
     Archive { project: String },
+}
+
+#[derive(Subcommand, Debug, PartialEq)]
+pub enum GroupCommand {
+    /// 그룹을 만들어요 / Create a group
+    #[command(after_help = CODES)]
+    New { name: String },
+    /// 그룹 이름을 바꿔요 / Rename a group
+    #[command(after_help = CODES)]
+    Rename { group: String, name: String },
+    /// 그룹만 지워요. 프로젝트는 남아요 / Delete a group; its projects stay
+    #[command(after_help = CODES)]
+    Delete { group: String },
 }
 
 #[derive(Subcommand, Debug, PartialEq)]
@@ -305,6 +344,7 @@ impl CtlCommand {
     pub fn read_timeout(&self) -> Option<Duration> {
         match self {
             CtlCommand::Project { cmd: ProjectCommand::Archive { .. } }
+            | CtlCommand::Group { cmd: GroupCommand::Delete { .. } }
             | CtlCommand::Worktree { .. }
             | CtlCommand::Session {
                 cmd: SessionCommand::Start(_) | SessionCommand::Stop { .. } | SessionCommand::Archive { .. },
@@ -374,7 +414,8 @@ fn dispatch(cmd: CtlCommand) -> Result<i32, Fail> {
                 if !p.root_exists {
                     flags.push("folder-missing");
                 }
-                println!("{}\t{}\t{}\t{}", r.place.reference, p.name, r.place.label, flags.join(","));
+                let group = r.group.as_deref().unwrap_or("-");
+                println!("{}\t{}\t{}\t{group}\t{}", r.place.reference, p.name, r.place.label, flags.join(","));
             }
             none_note(rows.is_empty(), "프로젝트가 없어요 / no projects");
             Ok(exit::OK)
@@ -397,6 +438,35 @@ fn dispatch(cmd: CtlCommand) -> Result<i32, Fail> {
             Ok(exit::OK)
         }
         CtlCommand::Project { cmd } => project(&mut c, cmd),
+        CtlCommand::Groups { json } => {
+            let rows = c.call::<CtlGroups>(())?;
+            if json {
+                return print_json(&rows);
+            }
+            for r in &rows {
+                println!("{}\t{}\t{}", r.name, r.projects, r.id);
+            }
+            none_note(rows.is_empty(), "그룹이 없어요 / no groups");
+            Ok(exit::OK)
+        }
+        CtlCommand::Group { cmd } => {
+            let (name, said) = match cmd {
+                GroupCommand::New { name } => {
+                    (c.call::<CtlGroupNew>(GroupNew { name })?.name, "그룹을 만들었어요 / created the group")
+                }
+                GroupCommand::Rename { group, name } => {
+                    let p = Rename { target: group, title: name };
+                    (c.call::<CtlGroupRename>(p)?.name, "그룹 이름을 바꿨어요 / renamed the group")
+                }
+                GroupCommand::Delete { group } => {
+                    c.call::<CtlGroupDelete>(Target { target: group.clone() })?;
+                    (group, "그룹을 지웠어요. 프로젝트는 그대로예요 / deleted the group; its projects stay")
+                }
+            };
+            println!("{name}");
+            eprintln!("{said}");
+            Ok(exit::OK)
+        }
         CtlCommand::Worktree { cmd } => match cmd {
             WorktreeCommand::New { project, branch } => {
                 let r = c.call::<CtlWorktreeNew>(WorktreeNew { project, branch })?;
@@ -571,15 +641,30 @@ fn read_inputs(cmd: CtlCommand) -> Result<CtlCommand, Fail> {
 
 fn project(c: &mut Client, cmd: ProjectCommand) -> Result<i32, Fail> {
     let (row, said) = match cmd {
-        ProjectCommand::Add { folder, name } => (
-            c.call::<CtlProjectAdd>(ProjectAdd { path: folder, name })?,
+        ProjectCommand::Add { folder, name, group } => (
+            c.call::<CtlProjectAdd>(ProjectAdd { path: folder, name, group })?,
             "프로젝트로 등록했어요 / registered as a project",
+        ),
+        ProjectCommand::Group { project, group, none } => (
+            c.call::<CtlProjectUpdate>(ProjectEdit {
+                target: project,
+                name: None,
+                favorite: None,
+                group: Some(group.unwrap_or_default()),
+                archived: None,
+            })?,
+            if none {
+                "그룹에서 뺐어요 / taken out of its group"
+            } else {
+                "그룹에 넣었어요 / put into the group"
+            },
         ),
         ProjectCommand::Rename { project, name } => (
             c.call::<CtlProjectUpdate>(ProjectEdit {
                 target: project,
                 name: Some(name),
                 favorite: None,
+                group: None,
                 archived: None,
             })?,
             "이름을 바꿨어요 / renamed",
@@ -589,6 +674,7 @@ fn project(c: &mut Client, cmd: ProjectCommand) -> Result<i32, Fail> {
                 target: project,
                 name: None,
                 favorite: Some(!off),
+                group: None,
                 archived: None,
             })?,
             if off {
@@ -602,6 +688,7 @@ fn project(c: &mut Client, cmd: ProjectCommand) -> Result<i32, Fail> {
                 target: project,
                 name: None,
                 favorite: None,
+                group: None,
                 archived: Some(true),
             })?,
             "보관했어요 / archived",
@@ -743,8 +830,28 @@ mod tests {
         assert_eq!(parse("workspaces p:api --json"), C::Workspaces { project: s("p:api"), json: true });
         assert_eq!(
             parse("project add /tmp/x --name Shop"),
-            C::Project { cmd: ProjectCommand::Add { folder: s("/tmp/x"), name: Some(s("Shop")) } }
+            C::Project { cmd: ProjectCommand::Add { folder: s("/tmp/x"), name: Some(s("Shop")), group: None } }
         );
+        assert_eq!(
+            parse("project add /tmp/x --group Work"),
+            C::Project { cmd: ProjectCommand::Add { folder: s("/tmp/x"), name: None, group: Some(s("Work")) } }
+        );
+        assert_eq!(
+            parse("project group p:api Work"),
+            C::Project { cmd: ProjectCommand::Group { project: s("p:api"), group: Some(s("Work")), none: false } }
+        );
+        assert_eq!(
+            parse("project group p:api --none"),
+            C::Project { cmd: ProjectCommand::Group { project: s("p:api"), group: None, none: true } }
+        );
+        assert!(rejected("project group p:api") && rejected("project group p:api Work --none"));
+        assert_eq!(parse("groups"), C::Groups { json: false });
+        assert_eq!(parse("group new Work"), C::Group { cmd: GroupCommand::New { name: s("Work") } });
+        assert_eq!(
+            parse("group rename Work Home"),
+            C::Group { cmd: GroupCommand::Rename { group: s("Work"), name: s("Home") } }
+        );
+        assert_eq!(parse("group delete Work"), C::Group { cmd: GroupCommand::Delete { group: s("Work") } });
         assert_eq!(
             parse("project rename p:api Billing"),
             C::Project { cmd: ProjectCommand::Rename { project: s("p:api"), name: s("Billing") } }
@@ -868,6 +975,7 @@ mod tests {
         assert!(CONFIRM_READ_TIMEOUT > CONFIRM_WAIT);
         for line in [
             "project archive p:api",
+            "group delete Work",
             "worktree new p:api --branch b",
             "worktree remove w:api/b",
             "session start p:api --cli claude",
@@ -885,6 +993,9 @@ mod tests {
             "projects",
             "workspaces p:api",
             "project add /tmp/x",
+            "project group p:api Work",
+            "groups",
+            "group new Work",
             "project rename p:api N",
             "project favorite p:api",
             "sessions",

@@ -2,6 +2,7 @@
 //! Those about sessions are in `sessions`, what is said to them in `messages`, and reading their
 //! records in `records`. The person's notes are in `notes`.
 
+mod groups;
 mod messages;
 mod notes;
 mod records;
@@ -44,6 +45,7 @@ pub fn register(r: &mut Router) {
     gate::add::<CtlWorktreeRemove, _, _>(r, |ctx: Ctx, me, p: Target| async move {
         worktree_remove(&ctx.host, me, &p.target).await
     });
+    groups::register(r);
     sessions::register(r);
     messages::register(r);
     records::register(r);
@@ -132,7 +134,7 @@ fn project_row(store: &Store, p: &Project) -> ProjectRow {
         remote_url: p.remote_url.as_deref().map(one_line),
         ..p.clone()
     };
-    ProjectRow { place: refs::project_place(store, p), project }
+    ProjectRow { place: refs::project_place(store, p), group: groups::name_of(store, p), project }
 }
 
 fn workspace_row(store: &Store, p: &Project, w: &Workspace) -> WorkspaceRow {
@@ -241,12 +243,20 @@ fn project_add(host: &Host, me: SessionId, p: ProjectAdd) -> Result<ProjectRow, 
     let store = &host.store;
     let dir = resolve_folder(&p.path)?;
     let name = p.name.as_deref().map(given_name).transpose()?;
+    // Before anything is registered: a wrong name changes nothing.
+    let group = p.group.as_deref().map(|g| groups::find(store, g)).transpose()?;
     let dir_s = dir.to_string_lossy().into_owned();
     let before = workspace_at(store, &dir_s)?;
     let opened = open_folder(store, &dir_s)?;
     host.bus.changed(&[topic::PROJECTS, topic::WORKSPACES]);
     let mut project = opened.project;
-    let shown = format!("폴더: {}", one_line(&dir_s));
+    let mut shown = format!("폴더: {}", one_line(&dir_s));
+    let mut moved = false;
+    if let Some(group) = &group {
+        moved = groups::place(host, &project, Some(group))?;
+        shown.push_str(&format!("\n그룹: {}", one_line(&group.name)));
+        project = get_project(store, project.id)?;
+    }
     if opened.created {
         if let Some(name) = name {
             project = update_project(store, &ProjectUpdate { id: project.id, name: Some(name), ..Default::default() })?;
@@ -264,6 +274,7 @@ fn project_add(host: &Host, me: SessionId, p: ProjectAdd) -> Result<ProjectRow, 
     } else {
         let (summary, what) = match &before {
             Some((p, w)) if p.archived || w.archived => ("프로젝트 다시 쓰기", "보관했던 프로젝트를 다시 열었어요"),
+            Some(_) if moved => ("그룹으로 옮기기", "이미 등록된 프로젝트를 그룹으로 옮겼어요"),
             Some(_) => ("", ""),
             None if opened.workspace.kind == WorkspaceKind::Worktree => {
                 ("작업 공간 연결", "이 폴더를 프로젝트의 작업 공간으로 연결했어요")
@@ -304,12 +315,12 @@ async fn project_update(host: &Arc<Host>, me: SessionId, p: ProjectEdit) -> Resu
                 "보관한 프로젝트는 폴더를 다시 등록해서 되살려요 (project_add) / bring a project back by adding its folder again",
             ));
         }
-        Some(true) if p.name.is_some() || p.favorite.is_some() => {
+        Some(true) if p.name.is_some() || p.favorite.is_some() || p.group.is_some() => {
             return Err(RpcError::invalid(
-                "보관은 다른 변경과 함께 할 수 없어요 / archiving comes alone, without a name or favorite",
+                "보관은 다른 변경과 함께 할 수 없어요 / archiving comes alone, without a name, favorite or group",
             ));
         }
-        None if p.name.is_none() && p.favorite.is_none() => {
+        None if p.name.is_none() && p.favorite.is_none() && p.group.is_none() => {
             return Err(RpcError::invalid("바꿀 것이 없어요 / nothing to change"));
         }
         _ => {}
@@ -336,6 +347,8 @@ async fn project_update(host: &Arc<Host>, me: SessionId, p: ProjectEdit) -> Resu
         return Ok(project_row(store, &archived));
     }
     let name = p.name.as_deref().map(given_name).transpose()?;
+    let to = p.group.as_deref().map(str::trim);
+    let to = to.map(|g| if g.is_empty() { Ok(None) } else { groups::find(store, g).map(Some) }).transpose()?;
     let mut lines = Vec::new();
     if let Some(name) = &name {
         lines.push(format!("이름: {} → {name}", one_line(&project.name)));
@@ -344,6 +357,11 @@ async fn project_update(host: &Arc<Host>, me: SessionId, p: ProjectEdit) -> Resu
         lines.push(format!("즐겨찾기: {}", if favorite { "켬" } else { "끔" }));
     }
     let update = ProjectUpdate { id: project.id, name, favorite: p.favorite, ..Default::default() };
+    if let Some(group) = &to {
+        groups::place(host, &project, group.as_ref())?;
+        let name = group.as_ref().map_or("없음".into(), |g| one_line(&g.name));
+        lines.push(format!("그룹: {name}"));
+    }
     let changed = update_project(store, &update)?;
     host.bus.changed(&[topic::PROJECTS]);
     let target = CardTarget { project_id: Some(project.id), ..Default::default() };

@@ -321,8 +321,9 @@ async fn handoff_runs_with_the_normal_environment_and_prompt() {
     assert_eq!(argv[0], "configured");
     assert_eq!(std::path::Path::new(&argv[1]).canonicalize().unwrap(), temp.path().canonicalize().unwrap());
     assert_eq!(argv.last(), Some(&prompt));
-    assert_eq!(argv.len(), 6);
-    assert_eq!(argv[4], "--");
+    assert_eq!(argv.len(), 8);
+    assert_eq!(argv[2..4], ["--permission-mode", "bypassPermissions"]);
+    assert_eq!(argv[6], "--");
     assert_eq!(
         call::<runwick_core::api::sessions::SessionsGet>(&ctx, &router, ById { id }).await.unwrap().session,
         original

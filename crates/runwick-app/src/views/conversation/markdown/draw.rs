@@ -39,7 +39,7 @@ pub(super) fn blocks(ui: &mut Ui, blocks: &[Block]) {
             Kind::Quote(inner) => quote(ui, inner),
             Kind::Rule => {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, c::LINE_STRONG));
+                ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, c::line_strong()));
             }
         });
     }
@@ -58,10 +58,10 @@ fn gap(above: &Block, below: &Block) -> f32 {
 /// `marker` to the left of an item's text, which starts at `at`.
 fn marker(ui: &mut Ui, marker: &Marker, at: egui::Pos2) {
     let (text, color) = match marker {
-        Marker::Bullet => ("•".into(), c::TEXT_3),
-        Marker::Number(n) => (format!("{n}."), c::TEXT_2),
+        Marker::Bullet => ("•".into(), c::text_3()),
+        Marker::Number(n) => (format!("{n}."), c::text_2()),
         Marker::Task(done) => {
-            let (icon, color) = if *done { (icons::SQUARE_CHECK, c::MINT) } else { (icons::SQUARE, c::TEXT_3) };
+            let (icon, color) = if *done { (icons::SQUARE_CHECK, c::mint()) } else { (icons::SQUARE, c::text_3()) };
             let line = ui.fonts_mut(|f| f.row_height(&theme::font(14.0)));
             let center = at + vec2(-INDENT / 2.0 - 1.0, line / 2.0);
             ui.painter().text(center, Align2::CENTER_CENTER, icon, theme::icon_font(14.0), color);
@@ -80,8 +80,8 @@ fn place(ui: &mut Ui, rect: Rect, salt: impl std::hash::Hash + std::fmt::Debug, 
 
 fn code(ui: &mut Ui, job: &Arc<LayoutJob>) {
     let drawn = Frame::new()
-        .fill(c::PANEL)
-        .stroke(Stroke::new(1.0, c::LINE))
+        .fill(c::panel())
+        .stroke(Stroke::new(1.0, c::line()))
         .corner_radius(theme::size::RADIUS)
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
@@ -109,10 +109,10 @@ pub(crate) fn copy_button(ui: &mut Ui, rect: Rect, text: &str, name: &str) {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(COPIED - since));
     }
     let hot = response.hovered() || response.has_focus();
-    ui.painter().rect_filled(rect, CornerRadius::same(5), if hot { c::CONTROL_HOVER } else { c::PANEL });
+    ui.painter().rect_filled(rect, CornerRadius::same(5), if hot { c::control_hover() } else { c::panel() });
     let (glyph, color) = match copied {
-        Some(_) => (icons::CHECK, c::MINT),
-        None => (icons::COPY, if hot { c::TEXT } else { c::TEXT_3 }),
+        Some(_) => (icons::CHECK, c::mint()),
+        None => (icons::COPY, if hot { c::text() } else { c::text_3() }),
     };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, theme::icon_font(12.0), color);
     theme::focus_ring(ui, &response, CornerRadius::same(5));
@@ -126,7 +126,7 @@ fn quote(ui: &mut Ui, inner: &[Block]) {
         blocks(ui, inner);
     });
     let bar = Rect::from_min_size(drawn.response.rect.min, vec2(3.0, drawn.response.rect.height()));
-    ui.painter().rect_filled(bar, CornerRadius::same(2), c::LINE_STRONG);
+    ui.painter().rect_filled(bar, CornerRadius::same(2), c::line_strong());
 }
 
 fn table(ui: &mut Ui, table: &Table) {
@@ -160,9 +160,9 @@ fn rows(ui: &mut Ui, table: &Table, widths: &[f32], width: f32) {
         let (rect, _) = ui.allocate_exact_size(vec2(width, height + CELL.y * 2.0), Sense::hover());
         if r == 0 {
             let top = CornerRadius { nw: theme::size::RADIUS, ne: theme::size::RADIUS, sw: 0, se: 0 };
-            ui.painter().rect_filled(rect, top, c::PANEL_2);
+            ui.painter().rect_filled(rect, top, c::panel_2());
         } else {
-            ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, c::LINE));
+            ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, c::line()));
         }
         let mut left = rect.left();
         for (column, (galley, w)) in cells.into_iter().zip(widths).enumerate() {
@@ -181,7 +181,7 @@ fn rows(ui: &mut Ui, table: &Table, widths: &[f32], width: f32) {
         whole = whole.union(rect);
     }
     let radius = CornerRadius::same(theme::size::RADIUS);
-    ui.painter().rect_stroke(whole, radius, Stroke::new(1.0, c::LINE_STRONG), egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(whole, radius, Stroke::new(1.0, c::line_strong()), egui::StrokeKind::Inside);
 }
 
 fn lay_out(ui: &Ui, job: &LayoutJob, width: f32) -> Arc<Galley> {

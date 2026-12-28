@@ -237,7 +237,7 @@ fn one(ui: &mut egui::Ui, n: usize, attached: &Attached) -> bool {
     let width = if attached.thumb.is_some() { THUMB } else { 150.0 };
     let (rect, response) = ui.allocate_exact_size(vec2(width, THUMB), Sense::hover());
     let round = CornerRadius::same(6);
-    ui.painter().rect_filled(rect, round, c::CONTROL);
+    ui.painter().rect_filled(rect, round, c::control());
     if let Some(thumb) = &attached.thumb {
         let size = thumb.size_vec2();
         let size = size * (THUMB / size.max_elem()).min(1.0);
@@ -250,13 +250,13 @@ fn one(ui: &mut egui::Ui, n: usize, attached: &Attached) -> bool {
             UiBuilder::new().max_rect(at).layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(icon(icons::FILE, 14.0, c::TEXT_3));
-                let name = egui::RichText::new(&attached.name).font(font(12.0)).color(c::TEXT_2);
+                ui.label(icon(icons::FILE, 14.0, c::text_3()));
+                let name = egui::RichText::new(&attached.name).font(font(12.0)).color(c::text_2());
                 ui.add(egui::Label::new(name).truncate());
             },
         );
     }
-    ui.painter().rect_stroke(rect, round, Stroke::new(1.0, c::LINE_STRONG), StrokeKind::Inside);
+    ui.painter().rect_stroke(rect, round, Stroke::new(1.0, c::line_strong()), StrokeKind::Inside);
     response.on_hover_text(&attached.name);
     let at = Align2::RIGHT_TOP.anchor_size(rect.right_top() + vec2(-3.0, 3.0), Vec2::splat(16.0));
     round_button(ui, at, &format!("assistant:chat:image:{n}"), icons::X, "이미지 빼기", true, false)

@@ -459,6 +459,11 @@ pub fn ws_storage_key(ws: &WsKey) -> String {
 }
 
 impl UiState {
+    /// A dialog, the palette or the settings lies over the workroom and has the keyboard.
+    pub fn covered(&self) -> bool {
+        self.modal.is_some() || self.palette_open || self.page == Page::Settings
+    }
+
     /// Files open in any tab set, each once.
     pub fn open_files(&self) -> std::collections::BTreeSet<(WsKey, String)> {
         let tabs = self.tabsets.values().flat_map(|s| s.tabs.iter());

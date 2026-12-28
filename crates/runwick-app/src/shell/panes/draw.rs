@@ -40,7 +40,7 @@ fn pane(app: &mut App, ui: &mut egui::Ui, ws: WsKey, mut rect: Rect, tab: Tab, i
     } else {
         rect
     };
-    let bg = if term.is_some() { c::TERMINAL } else { c::DOC };
+    let bg = if term.is_some() { c::terminal() } else { c::doc() };
     ui.painter().rect_filled(content, CornerRadius::ZERO, bg);
     let mut child = ui.new_child(
         UiBuilder::new().max_rect(content).id_salt(("pane", tab.id)).layout(egui::Layout::top_down(egui::Align::Min)),
@@ -54,8 +54,7 @@ fn pane(app: &mut App, ui: &mut egui::Ui, ws: WsKey, mut rect: Rect, tab: Tab, i
     if let Some((host, session)) = term
         && app.ui.tabset(&ws).is_some_and(|s| s.focused_tab() == Some(tab.id))
         && (app.shell.center.focus_content || child.memory(|m| m.focused().is_none()))
-        && app.ui.modal.is_none()
-        && !app.ui.palette_open
+        && !app.ui.covered()
         && app.shell.center.picker.is_none()
     {
         if chat::in_pane(app, host, session) {
@@ -74,8 +73,7 @@ fn pane(app: &mut App, ui: &mut egui::Ui, ws: WsKey, mut rect: Rect, tab: Tab, i
     if let TabKind::Doc { ws: doc_ws, path } = &tab.kind
         && app.shell.center.focus_content
         && app.ui.tabset(&ws).is_some_and(|s| s.focused_tab() == Some(tab.id))
-        && app.ui.modal.is_none()
-        && !app.ui.palette_open
+        && !app.ui.covered()
         && app.shell.center.picker.is_none()
     {
         crate::views::docs::focus_editor(app, *doc_ws, path);
@@ -109,11 +107,11 @@ fn pane_header(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: &mut Rect, tab
     let focused = set.focused_pane == Some(pane);
     let sessions = tabs::session_map(app, ws);
     let look = tabs::look_in(app, ws, tab, &sessions);
-    ui.painter().rect_filled(header, CornerRadius::ZERO, if focused { c::CONTROL } else { c::NAV });
+    ui.painter().rect_filled(header, CornerRadius::ZERO, if focused { c::control() } else { c::nav() });
     ui.painter().hline(
         header.x_range(),
         header.bottom() - 1.0,
-        Stroke::new(if focused { 2.0 } else { 1.0 }, if focused { c::EMBER } else { c::LINE }),
+        Stroke::new(if focused { 2.0 } else { 1.0 }, if focused { c::ember() } else { c::line() }),
     );
     let badge = Rect::from_center_size(Pos2::new(header.left() + 18.0, header.center().y), Vec2::new(20.0, 18.0));
     split_picker::paint_mark(ui, badge, &look.mark);
@@ -127,7 +125,7 @@ fn pane_header(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: &mut Rect, tab
         title,
         &if set.zoomed { format!("확대 중 · {}", look.title) } else { look.title },
         font(12.0),
-        if focused { c::TEXT_STRONG } else { c::TEXT_2 },
+        if focused { c::text_strong() } else { c::text_2() },
         true,
     );
     let controls = Rect::from_min_size(
@@ -151,7 +149,7 @@ fn pane_header(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: &mut Rect, tab
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if widgets::pill_button(ui, None, "바꾸기", 24.0, c::CONTROL).clicked() {
+            if widgets::pill_button(ui, None, "바꾸기", 24.0, c::control()).clicked() {
                 // What is offered belongs to the workspace of the focused pane.
                 app.ui.tabset_mut(&ws).focused_pane = Some(pane);
                 split_picker::open(app, ws, Target::Replace(pane));
@@ -187,7 +185,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: Rect) {
         let strip = Rect::from_min_size(body.min, Vec2::new(body.width(), 28.0));
         content.min.y += strip.height();
         app.shell.center.pane_band_height = strip.height();
-        ui.painter().rect_filled(strip, CornerRadius::ZERO, c::PANEL);
+        ui.painter().rect_filled(strip, CornerRadius::ZERO, c::panel());
         ui.scope_builder(
             UiBuilder::new()
                 .max_rect(strip.shrink2(Vec2::new(8.0, 2.0)))
@@ -200,10 +198,10 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: Rect) {
                         format!("다른 칸 {}개가 숨겨져 있어요", set.pane_count() - 1)
                     })
                     .font(font(11.5))
-                    .color(if attention.hidden.is_some() { c::YELLOW } else { c::TEXT_2 }),
+                    .color(if attention.hidden.is_some() { c::yellow() } else { c::text_2() }),
                 );
                 let label = if attention.hidden.is_some() { "확인" } else { "다음 칸 보기" };
-                if widgets::pill_button(ui, Some(icons::ARROW_RIGHT), label, 24.0, c::CONTROL).clicked() {
+                if widgets::pill_button(ui, Some(icons::ARROW_RIGHT), label, 24.0, c::control()).clicked() {
                     if let Some(pane) = attention.hidden {
                         app.ui.tabset_mut(&ws).focused_pane = Some(pane);
                     } else {
@@ -228,8 +226,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: Rect) {
             .input(|i| i.pointer.press_origin())
             .is_some_and(|p| geometry.dividers.iter().any(|d| d.handle().contains(p)))
         && app.shell.center.picker.is_none()
-        && app.ui.modal.is_none()
-        && !app.ui.palette_open
+        && !app.ui.covered()
     {
         app.shell.center.resizing = true;
     }
@@ -240,7 +237,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: Rect) {
                 ui.painter().rect_stroke(
                     *rect,
                     CornerRadius::ZERO,
-                    Stroke::new(2.0, c::YELLOW),
+                    Stroke::new(2.0, c::yellow()),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -248,7 +245,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: Rect) {
     }
     if !single {
         for divider in &geometry.dividers {
-            ui.painter().rect_filled(divider.rect, CornerRadius::ZERO, c::LINE);
+            ui.painter().rect_filled(divider.rect, CornerRadius::ZERO, c::line());
             let id = ui.scope_id().with(("pane-divider", ws, &divider.path, divider.index));
             let response = ui.interact(divider.handle(), id, egui::Sense::click_and_drag());
             response.widget_info(|| {
@@ -259,7 +256,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: Rect) {
                     Axis::Horizontal => egui::CursorIcon::ResizeHorizontal,
                     Axis::Vertical => egui::CursorIcon::ResizeVertical,
                 });
-                ui.painter().rect_filled(divider.rect, CornerRadius::ZERO, c::EMBER);
+                ui.painter().rect_filled(divider.rect, CornerRadius::ZERO, c::ember());
             }
             if response.double_clicked() {
                 app.ui.tabset_mut(&ws).equalize_split(&divider.path);

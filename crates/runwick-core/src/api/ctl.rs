@@ -5,7 +5,7 @@
 
 use crate::Ts;
 use crate::api::collab::ReqStatus;
-use crate::api::projects::{Project, Workspace};
+use crate::api::projects::{Project, ProjectGroupId, Workspace};
 use crate::api::records::Role;
 use crate::api::sessions::Tool;
 use crate::method;
@@ -54,6 +54,22 @@ method!(CtlShow, "ctl.show", Target => Shown);
 pub struct ProjectRow {
     pub place: Place,
     pub project: Project,
+    /// Name of the group it is in.
+    #[serde(default)]
+    pub group: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GroupRow {
+    pub id: ProjectGroupId,
+    pub name: String,
+    /// How many projects the assistant can see in it.
+    pub projects: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GroupNew {
+    pub name: String,
 }
 
 /// [`ProjectRow`] for a workspace.
@@ -70,6 +86,9 @@ pub struct ProjectAdd {
     /// The name of a project this creates; a project that exists keeps its name.
     #[serde(default)]
     pub name: Option<String>,
+    /// A group to put it in, by name or id; also a project that exists.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 /// A change to one project. Archiving comes alone and waits for the person.
@@ -80,6 +99,9 @@ pub struct ProjectEdit {
     pub name: Option<String>,
     #[serde(default)]
     pub favorite: Option<bool>,
+    /// The group to move it to, by name or id; empty takes it out of its group.
+    #[serde(default)]
+    pub group: Option<String>,
     /// Only `true`: a project comes back by adding its folder again.
     #[serde(default)]
     pub archived: Option<bool>,
@@ -95,6 +117,11 @@ pub struct WorktreeNew {
 method!(CtlProjects, "ctl.projects", () => Vec<ProjectRow>);
 method!(CtlProjectAdd, "ctl.project_add", ProjectAdd => ProjectRow);
 method!(CtlProjectUpdate, "ctl.project_update", ProjectEdit => ProjectRow);
+// Groups are named by their name or id. A new title in `Rename` is the new name.
+method!(CtlGroups, "ctl.groups", () => Vec<GroupRow>);
+method!(CtlGroupNew, "ctl.group_new", GroupNew => GroupRow);
+method!(CtlGroupRename, "ctl.group_rename", Rename => GroupRow);
+method!(CtlGroupDelete, "ctl.group_delete", Target => ());
 method!(CtlWorkspaces, "ctl.workspaces", Target => Vec<WorkspaceRow>);
 method!(CtlWorktreeNew, "ctl.worktree_new", WorktreeNew => WorkspaceRow);
 method!(CtlWorktreeRemove, "ctl.worktree_remove", Target => ());

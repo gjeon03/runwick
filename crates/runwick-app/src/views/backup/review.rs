@@ -31,14 +31,14 @@ fn staged(app: &mut App, ui: &mut egui::Ui) {
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(icon(icons::SHIELD, 14.0, c::YELLOW));
-            ui.label(RichText::new(format!("검토를 기다리는 환경변수 {}", list.len())).font(medium(ty::BODY)).color(c::TEXT_STRONG));
+            ui.label(icon(icons::SHIELD, 14.0, c::yellow()));
+            ui.label(RichText::new(format!("검토를 기다리는 환경변수 {}", list.len())).font(medium(ty::BODY)).color(c::text_strong()));
         });
         ui.add(
             egui::Label::new(
                 RichText::new("다른 컴퓨터에서 바꾼 공통 환경변수와 '겹친 변경'에서 올린 값은 이 컴퓨터에서 바로 쓰지 않아요. 내용을 확인하고 정해 주세요. 쓰지 않아도 다른 컴퓨터의 값은 그대로예요. 이 컴퓨터에서 직접 바꾸거나 지우면 그 변경이 우선해요.")
                     .font(font(ty::SMALL))
-                    .color(c::TEXT_3),
+                    .color(c::text_3()),
             )
             .wrap(),
         );
@@ -48,7 +48,7 @@ fn staged(app: &mut App, ui: &mut egui::Ui) {
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - 190.0).max(160.0));
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(&v.key).font(mono(12.5)).color(c::TEXT_STRONG));
+                        ui.label(RichText::new(&v.key).font(mono(12.5)).color(c::text_strong()));
                         fmt::device_badge(ui, &v.device, false);
                         if v.rejected {
                             theme::chip(ui, Tone::Waiting, "쓰지 않기로 함");
@@ -56,17 +56,17 @@ fn staged(app: &mut App, ui: &mut egui::Ui) {
                     });
                     if v.dangerous {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(icon(icons::TRIANGLE_ALERT, 12.0, c::ROSE));
-                            ui.label(RichText::new("프로그램 실행에 영향을 주는 변수예요. 값을 꼭 확인하세요").font(font(ty::SMALL)).color(c::ROSE));
+                            ui.label(icon(icons::TRIANGLE_ALERT, 12.0, c::rose()));
+                            ui.label(RichText::new("프로그램 실행에 영향을 주는 변수예요. 값을 꼭 확인하세요").font(font(ty::SMALL)).color(c::rose()));
                         });
                     }
                     if v.remove {
-                        ui.label(RichText::new("다른 컴퓨터에서 지웠어요").font(font(12.5)).color(c::TEXT));
+                        ui.label(RichText::new("다른 컴퓨터에서 지웠어요").font(font(12.5)).color(c::text()));
                     } else {
-                        theme::truncated(ui, &v.value, mono(12.0), c::TEXT);
+                        theme::truncated(ui, &v.value, mono(12.0), c::text());
                     }
                     if !v.description.is_empty() {
-                        ui.label(RichText::new(&v.description).font(font(ty::SMALL)).color(c::TEXT_3));
+                        ui.label(RichText::new(&v.description).font(font(ty::SMALL)).color(c::text_3()));
                     }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -116,25 +116,25 @@ fn conflicts(app: &mut App, ui: &mut egui::Ui) {
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(icon(icons::GIT_COMPARE, 14.0, c::YELLOW));
-            ui.label(RichText::new(format!("겹친 변경 {}", list.len())).font(medium(ty::BODY)).color(c::TEXT_STRONG));
+            ui.label(icon(icons::GIT_COMPARE, 14.0, c::yellow()));
+            ui.label(RichText::new(format!("겹친 변경 {}", list.len())).font(medium(ty::BODY)).color(c::text_strong()));
         });
         ui.add(
             egui::Label::new(
                 RichText::new("두 컴퓨터에서 같은 기록을 바꿔 한쪽 내용만 남은 경우예요. 남지 않은 내용은 여기 그대로 있고, 되돌리면 새 변경으로 다시 동기화돼요. 되돌리면서 바뀌는 내용도 여기에 남아요. 환경변수는 바로 바꾸지 않고 검토 목록에 올려요.")
                     .font(font(ty::SMALL))
-                    .color(c::TEXT_3),
+                    .color(c::text_3()),
             )
             .wrap(),
         );
         for item in list.iter() {
             ui.add_space(4.0);
-            egui::Frame::new().fill(c::ROW).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+            egui::Frame::new().fill(c::row()).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     theme::chip(ui, Tone::Check, item.kind.label());
-                    theme::truncated(ui, &item.title, medium(12.5), c::TEXT_STRONG);
-                    ui.label(RichText::new(fmt::when_full(item.at)).font(font(11.5)).color(c::TEXT_3));
+                    theme::truncated(ui, &item.title, medium(12.5), c::text_strong());
+                    ui.label(RichText::new(fmt::when_full(item.at)).font(font(11.5)).color(c::text_3()));
                 });
                 let who = if item.lost_device == item.kept_device {
                     format!("{}에서 되돌리기 전 내용이에요", item.kept_device)
@@ -148,12 +148,12 @@ fn conflicts(app: &mut App, ui: &mut egui::Ui) {
                 } else {
                     format!("{}의 변경 대신 {} 쪽을 뒀어요", item.lost_device, item.kept_device)
                 };
-                ui.label(RichText::new(who).font(font(12.5)).color(c::TEXT_2));
-                egui::CollapsingHeader::new(RichText::new("남지 않은 내용 보기").font(font(12.0)).color(c::TEXT_2))
+                ui.label(RichText::new(who).font(font(12.5)).color(c::text_2()));
+                egui::CollapsingHeader::new(RichText::new("남지 않은 내용 보기").font(font(12.0)).color(c::text_2()))
                     .id_salt(("sync-conflict", item.id))
                     .show(ui, |ui| {
                         egui::ScrollArea::vertical().max_height(160.0).id_salt(("sync-conflict-text", item.id)).show(ui, |ui| {
-                            ui.add(egui::Label::new(RichText::new(&item.lost_text).font(mono(12.0)).color(c::TEXT)).wrap());
+                            ui.add(egui::Label::new(RichText::new(&item.lost_text).font(mono(12.0)).color(c::text())).wrap());
                         });
                     });
                 ui.horizontal(|ui| {

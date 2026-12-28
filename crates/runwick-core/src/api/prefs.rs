@@ -4,9 +4,21 @@ use crate::method;
 use crate::rpc::topic;
 use serde::{Deserialize, Serialize};
 
+/// The colors of the window and its terminals.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+    /// What the computer uses.
+    System,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Prefs {
+    pub theme: Theme,
     /// Scale of the whole interface; 1.0 is the design size.
     pub ui_scale: f32,
     /// Terminal text size in points.
@@ -16,11 +28,22 @@ pub struct Prefs {
     pub option_as_meta: bool,
     /// Ask before stopping a run.
     pub confirm_stop: bool,
+    /// Ask the person before an AI runs a command, changes a file or acts on Runwick. Off (the
+    /// default): everything is allowed and nothing waits.
+    pub ask_first: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { ui_scale: 1.0, terminal_font_size: 12.5, reduce_motion: false, option_as_meta: true, confirm_stop: true }
+        Self {
+            theme: Theme::Dark,
+            ui_scale: 1.0,
+            terminal_font_size: 12.5,
+            reduce_motion: false,
+            option_as_meta: true,
+            confirm_stop: true,
+            ask_first: false,
+        }
     }
 }
 
@@ -78,7 +101,7 @@ mod tests {
         assert_eq!(p.ui_scale, 1.25);
         assert_eq!(p.terminal_font_size, 13.5);
         let p: Prefs = serde_json::from_str(r#"{"reduce_motion":true}"#).unwrap();
-        assert!(p.reduce_motion && p.option_as_meta && p.confirm_stop);
+        assert!(p.reduce_motion && p.option_as_meta && p.confirm_stop && !p.ask_first);
         assert_eq!(p.terminal_font_size, 12.5);
     }
 }

@@ -55,7 +55,7 @@ pub fn show_docked(app: &mut App, ui: &mut egui::Ui, panel: &RightPanel) {
         .exact_size(width)
         .resizable(false)
         .show_separator_line(true)
-        .frame(egui::Frame::new().fill(c::PANEL))
+        .frame(egui::Frame::new().fill(c::panel()))
         .show(ui, |ui| body(app, ui, panel));
     let rect = resp.response.rect;
     app.shell.right.rect = Some(rect);
@@ -74,10 +74,9 @@ pub fn show_overlay(app: &mut App, ctx: &egui::Context, panel: &RightPanel) {
     egui::Area::new(egui::Id::unique("right-overlay")).order(egui::Order::Middle).fixed_pos(rect.min).show(ctx, |ui| {
         ui.set_min_size(rect.size());
         ui.set_max_size(rect.size());
-        let shadow =
-            egui::epaint::Shadow { offset: [-20, 0], blur: 48, spread: 0, color: egui::Color32::from_black_alpha(115) };
+        let shadow = egui::epaint::Shadow { offset: [-20, 0], blur: 48, spread: 0, color: c::shade(115) };
         ui.painter().with_clip_rect(screen).add(shadow.as_shape(rect, CornerRadius::ZERO));
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, c::PANEL);
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, c::panel());
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| body(app, ui, panel));
     });
 }
@@ -165,13 +164,13 @@ fn target_row(app: &mut App, ui: &mut egui::Ui) {
             let toggle = if pinned { "이 세션에 고정됨" } else { "선택 따라가기" };
             let mut job = egui::text::LayoutJob::default();
             if pinned {
-                job.append(icons::LOCK, 0.0, egui::TextFormat::simple(crate::theme::icon_font(12.0), c::TEXT_2));
+                job.append(icons::LOCK, 0.0, egui::TextFormat::simple(crate::theme::icon_font(12.0), c::text_2()));
             }
-            job.append(toggle, if pinned { 5.0 } else { 0.0 }, egui::TextFormat::simple(font(11.5), c::TEXT_2));
+            job.append(toggle, if pinned { 5.0 } else { 0.0 }, egui::TextFormat::simple(font(11.5), c::text_2()));
             let toggle_width = widgets::text_width(ui, toggle, font(11.5)) + if pinned { 37.0 } else { 20.0 };
             let label_width = (ui.available_width() - toggle_width - ui.spacing().item_spacing.x).max(40.0);
             ui.allocate_ui(Vec2::new(label_width, 20.0), |ui| {
-                crate::theme::truncated(ui, &label, font(11.5), c::TEXT_2).on_hover_text(&label);
+                crate::theme::truncated(ui, &label, font(11.5), c::text_2()).on_hover_text(&label);
             });
             if ui
                 .add_enabled(target.is_some(), egui::Button::selectable(pinned, job))
@@ -221,8 +220,8 @@ fn navigation(app: &mut App, ui: &mut egui::Ui) {
 
 fn panel_head(app: &mut App, ui: &mut egui::Ui, panel: &RightPanel) {
     let r = ui.max_rect();
-    ui.painter().rect_filled(r, CornerRadius::ZERO, c::PANEL);
-    ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, c::LINE));
+    ui.painter().rect_filled(r, CornerRadius::ZERO, c::panel());
+    ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, c::line()));
     let mut x = r.left() + 8.0;
     let cy = r.center().y;
     let mut switch = None;
@@ -234,16 +233,16 @@ fn panel_head(app: &mut App, ui: &mut egui::Ui, panel: &RightPanel) {
         let resp = ui.interact(ir, ui.scope_id().with(("panel-item", title)), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, title));
         if on {
-            ui.painter().rect_filled(ir, CornerRadius::same(6), c::CONTROL);
+            ui.painter().rect_filled(ir, CornerRadius::same(6), c::control());
         } else if resp.hovered() {
-            ui.painter().rect_filled(ir, CornerRadius::same(6), c::ROW);
+            ui.painter().rect_filled(ir, CornerRadius::same(6), c::row());
         }
         ui.painter().text(
             ir.center(),
             egui::Align2::CENTER_CENTER,
             title,
             f,
-            if on { c::TEXT_STRONG } else { c::TEXT_2 },
+            if on { c::text_strong() } else { c::text_2() },
         );
         crate::theme::focus_ring(ui, &resp, CornerRadius::same(6));
         if resp.clicked() && !on {

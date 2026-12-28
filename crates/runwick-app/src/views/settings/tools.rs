@@ -55,7 +55,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             (false, Some(t)) => format!("{} 확인", data::ago(t)),
             (false, None) => "아직 확인하지 않았어요".to_string(),
         };
-        ui.label(RichText::new(text).font(font(12.0)).color(c::TEXT_3));
+        ui.label(RichText::new(text).font(font(12.0)).color(c::text_3()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let b = ui.add_enabled_ui(!checking, |ui| theme::secondary_button(ui, "다시 확인")).inner;
             if b.clicked() {
@@ -75,7 +75,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Some(e) => format!("CLI 정보를 불러오지 못했어요: {}", e.message),
             None => "CLI를 찾는 중…".into(),
         };
-        ui.label(RichText::new(text).font(font(ty::BODY)).color(c::TEXT_3));
+        ui.label(RichText::new(text).font(font(ty::BODY)).color(c::text_3()));
         return;
     };
     for t in list.iter() {
@@ -102,29 +102,29 @@ fn tool_card(ui: &mut egui::Ui, t: &ToolInfo) {
     };
     group(ui, &name, |ui| {
         ui.horizontal(|ui| {
-            theme::tool_badge(ui, t.tool, 28.0, c::CONTROL);
+            theme::tool_badge(ui, t.tool, 28.0, c::control());
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.horizontal(|ui| {
                     let version = t.version.clone().unwrap_or_else(|| "버전 확인 불가".into());
                     let v = if t.installed { version } else { "—".into() };
-                    ui.label(RichText::new(v).font(medium(ty::BODY)).color(c::TEXT_STRONG));
+                    ui.label(RichText::new(v).font(medium(ty::BODY)).color(c::text_strong()));
                     let (tone, text) = status(t);
                     let glyph = if t.installed { tone.icon() } else { data::NOT_INSTALLED_ICON };
                     theme::chip_with_icon(ui, tone, Some(glyph), &text);
                 });
                 let path = t.path.clone().unwrap_or_else(|| "경로 없음".into());
-                theme::truncated(ui, path, mono(12.0), c::TEXT_3);
+                theme::truncated(ui, path, mono(12.0), c::text_3());
             });
         });
         support_row(ui, t);
         if let Some(n) = &t.note {
-            ui.add(egui::Label::new(RichText::new(n).font(font(12.0)).color(c::TEXT_3)).wrap());
+            ui.add(egui::Label::new(RichText::new(n).font(font(12.0)).color(c::text_3())).wrap());
         }
         if !t.installed && t.tool != Tool::Shell {
             let lookup = if t.tool == Tool::Codex { "command -v codex" } else { "command -v claude" };
             command_line(ui, "터미널에서 실행 경로 확인", lookup);
-            ui.label(RichText::new("설치 방법").font(medium(12.0)).color(c::TEXT_2));
+            ui.label(RichText::new("설치 방법").font(medium(12.0)).color(c::text_2()));
             for (label, cmd) in install_commands(t.tool) {
                 command_line(ui, label, cmd);
             }
@@ -134,7 +134,7 @@ fn tool_card(ui: &mut egui::Ui, t: &ToolInfo) {
                         "Runwick은 설치 명령을 대신 실행하지 않아요. 터미널에서 직접 실행한 뒤 ‘다시 확인’을 누르세요.",
                     )
                     .font(font(12.0))
-                    .color(c::TEXT_3),
+                    .color(c::text_3()),
                 )
                 .wrap(),
             );
@@ -156,24 +156,26 @@ fn support_row(ui: &mut egui::Ui, t: &ToolInfo) {
             let (glyph, fg, word) = match (on, label) {
                 // What Runwick can do once the CLI is there; nothing works before that, so no
                 // check mark (it would read as available).
-                (true, _) if !t.installed => (icons::CIRCLE, c::TEXT_OFF, "설치 후 지원"),
-                (true, _) => (icons::CHECK, c::MINT, "지원"),
+                (true, _) if !t.installed => (icons::CIRCLE, c::text_off(), "설치 후 지원"),
+                (true, _) => (icons::CHECK, c::mint(), "지원"),
                 // A shell keeps no conversation, but a refresh still applies new settings by
                 // starting a new shell in the same session.
-                (false, "새로고침") if t.tool == Tool::Shell => (icons::ROTATE_CCW, c::TEXT_2, "새 셸로 다시 시작"),
-                (false, _) => (icons::MINUS, c::TEXT_OFF, "미지원"),
+                (false, "새로고침") if t.tool == Tool::Shell => {
+                    (icons::ROTATE_CCW, c::text_2(), "새 셸로 다시 시작")
+                }
+                (false, _) => (icons::MINUS, c::text_off(), "미지원"),
             };
             egui::Frame::new()
-                .fill(c::ROW)
+                .fill(c::row())
                 .corner_radius(CornerRadius::same(5))
                 .inner_margin(egui::Margin::symmetric(8, 3))
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.horizontal(|ui| {
                         ui.label(icon(glyph, 11.0, fg));
-                        let label_fg = if t.installed { c::TEXT } else { c::TEXT_3 };
+                        let label_fg = if t.installed { c::text() } else { c::text_3() };
                         ui.label(RichText::new(label).font(font(12.0)).color(label_fg));
-                        ui.label(RichText::new(word).font(font(11.5)).color(c::TEXT_3));
+                        ui.label(RichText::new(word).font(font(11.5)).color(c::text_3()));
                     });
                 })
                 .response
@@ -185,13 +187,13 @@ fn support_row(ui: &mut egui::Ui, t: &ToolInfo) {
 /// A command shown as text with a copy button.
 fn command_line(ui: &mut egui::Ui, label: &str, cmd: &str) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).font(font(12.0)).color(c::TEXT_3));
+        ui.label(RichText::new(label).font(font(12.0)).color(c::text_3()));
         egui::Frame::new()
-            .fill(c::TERMINAL)
+            .fill(c::terminal())
             .corner_radius(CornerRadius::same(6))
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(cmd).font(mono(12.0)).color(c::TEXT)).selectable(true));
+                ui.add(egui::Label::new(RichText::new(cmd).font(mono(12.0)).color(c::text())).selectable(true));
             });
         if theme::icon_button(ui, icons::COPY, &format!("복사: {cmd}")).clicked() {
             ui.ctx().copy_text(cmd.to_string());

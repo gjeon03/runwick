@@ -80,7 +80,7 @@ pub fn show_panel(app: &mut App, ui: &mut egui::Ui, host: HostKey, request: Uuid
 }
 
 pub fn show_tab(app: &mut App, ui: &mut egui::Ui, host: HostKey, request: Uuid) {
-    ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, c::DOC);
+    ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, c::doc());
     show(app, ui, host, request, false);
 }
 
@@ -111,14 +111,14 @@ fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, request: Uuid, panel: b
             checks(ui, &cx, &open_logs, &mut acts);
             not_done(ui, &cx);
             if let Some(answer) = &cx.view.answer {
-                ui.label(RichText::new("전체 답변").font(medium(12.0)).color(c::TEXT_3));
+                ui.label(RichText::new("전체 답변").font(medium(12.0)).color(c::text_3()));
                 if cx.view.answer_from == Some(SummaryFrom::Screen) {
                     // Terminal cells line up only in the terminal's font and width.
                     egui::ScrollArea::horizontal().id_salt(("screen-answer", request, panel)).show(ui, |ui| {
-                        ui.add(egui::Label::new(RichText::new(answer).font(mono(12.0)).color(c::TEXT)).extend());
+                        ui.add(egui::Label::new(RichText::new(answer).font(mono(12.0)).color(c::text())).extend());
                     });
                 } else {
-                    ui.add(egui::Label::new(RichText::new(answer).font(font(ty::BODY)).color(c::TEXT)).wrap());
+                    ui.add(egui::Label::new(RichText::new(answer).font(font(ty::BODY)).color(c::text())).wrap());
                 }
             }
         });
@@ -129,7 +129,7 @@ fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, request: Uuid, panel: b
 fn bullet(ui: &mut egui::Ui, glyph: &str, color: Color32, text: &str) {
     ui.horizontal_top(|ui| {
         ui.label(icon(glyph, 13.0, color));
-        ui.add(egui::Label::new(RichText::new(text).font(font(12.5)).color(c::TEXT)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).font(font(12.5)).color(c::text())).wrap());
     });
 }
 
@@ -139,11 +139,11 @@ fn failed_head(ui: &mut egui::Ui, cx: &Ctx) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.horizontal(|ui| {
-            ui.label(icon(icons::TRIANGLE_ALERT, 13.0, c::ROSE));
-            ui.label(RichText::new(format!("{what} · 시도 {}", r.attempt)).font(medium(12.5)).color(c::ROSE));
+            ui.label(icon(icons::TRIANGLE_ALERT, 13.0, c::rose()));
+            ui.label(RichText::new(format!("{what} · 시도 {}", r.attempt)).font(medium(12.5)).color(c::rose()));
         });
         if let Some(reason) = &r.reason {
-            ui.add(egui::Label::new(RichText::new(reason).font(font(12.5)).color(c::TEXT_2)).wrap());
+            ui.add(egui::Label::new(RichText::new(reason).font(font(12.5)).color(c::text_2())).wrap());
         }
     });
 }
@@ -162,18 +162,18 @@ fn summary(ui: &mut egui::Ui, cx: &Ctx) {
                     None => "",
                 };
                 let text = r.result.as_ref().and_then(|r| r.summary.clone()).unwrap_or_else(|| first_line(a, 240));
-                ui.add(egui::Label::new(RichText::new(text).font(font(ty::BODY)).color(c::TEXT_STRONG)).wrap());
-                ui.label(RichText::new(from).font(font(11.5)).color(c::TEXT_3));
+                ui.add(egui::Label::new(RichText::new(text).font(font(ty::BODY)).color(c::text_strong())).wrap());
+                ui.label(RichText::new(from).font(font(11.5)).color(c::text_3()));
             }
             None if r.status == ReqStatus::Done => {
                 ui.label(
                     RichText::new("결과 수집 중 · 대화 기록에서 답을 아직 찾지 못했어요")
                         .font(font(12.5))
-                        .color(c::TEXT_3),
+                        .color(c::text_3()),
                 );
             }
             None => {
-                ui.label(RichText::new("아직 결과 요약이 없어요").font(font(12.5)).color(c::TEXT_3));
+                ui.label(RichText::new("아직 결과 요약이 없어요").font(font(12.5)).color(c::text_3()));
             }
         }
         let mut meta = format!(
@@ -187,10 +187,10 @@ fn summary(ui: &mut egui::Ui, cx: &Ctx) {
             (Some(b), Some(h)) => meta.push_str(&format!("\n{} → {} · 시도 {}", short(b), short(h), r.attempt)),
             _ => meta.push_str(&format!("\n시도 {}", r.attempt)),
         }
-        let resp = ui.label(RichText::new(meta).font(mono(11.0)).color(c::TEXT_3));
+        let resp = ui.label(RichText::new(meta).font(mono(11.0)).color(c::text_3()));
         resp.on_hover_text(&v.worker_cwd);
         if !v.folder_exists {
-            ui.label(RichText::new("작업 폴더가 없어져 기록해 둔 결과만 보여요").font(font(12.0)).color(c::YELLOW));
+            ui.label(RichText::new("작업 폴더가 없어져 기록해 둔 결과만 보여요").font(font(12.0)).color(c::yellow()));
         }
     });
 }
@@ -215,9 +215,9 @@ fn reported_unchanged(ui: &mut egui::Ui, cx: &Ctx) {
     }
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
-        ui.label(RichText::new("작업자가 보고한 파일 (변경 없음)").font(medium(12.0)).color(c::TEXT_3));
+        ui.label(RichText::new("작업자가 보고한 파일 (변경 없음)").font(medium(12.0)).color(c::text_3()));
         for p in &list {
-            theme::truncated(ui, p, mono(11.5), c::TEXT_2);
+            theme::truncated(ui, p, mono(11.5), c::text_2());
         }
     });
 }
@@ -226,30 +226,30 @@ fn changed_files(ui: &mut egui::Ui, cx: &Ctx, selected: Option<&str>, acts: &mut
     let list = cx.view.request.result.as_ref().map(|x| x.files.clone()).unwrap_or_default();
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
-        ui.label(RichText::new(format!("변경 파일 {}", list.len())).font(medium(12.0)).color(c::TEXT_3));
+        ui.label(RichText::new(format!("변경 파일 {}", list.len())).font(medium(12.0)).color(c::text_3()));
         if list.is_empty() {
             let text = if cx.view.request.result.is_none() {
                 "작업이 끝나면 바뀐 파일을 보여 줘요"
             } else {
                 "시작 기준과 비교해 바뀐 파일이 없어요"
             };
-            ui.label(RichText::new(text).font(font(12.5)).color(c::TEXT_3));
+            ui.label(RichText::new(text).font(font(12.5)).color(c::text_3()));
             return;
         }
         if cx.view.request.result.as_ref().is_some_and(|x| x.shared_folder) {
             ui.horizontal_top(|ui| {
-                ui.label(icon(icons::TRIANGLE_ALERT, 13.0, c::YELLOW));
+                ui.label(icon(icons::TRIANGLE_ALERT, 13.0, c::yellow()));
                 ui.add(
                     egui::Label::new(
                         RichText::new("같은 폴더에서 다른 실행이 바꾼 파일이 섞여 있을 수 있어요")
                             .font(font(12.5))
-                            .color(c::YELLOW),
+                            .color(c::yellow()),
                     )
                     .wrap(),
                 );
             });
         }
-        egui::Frame::new().fill(c::ROW).corner_radius(CornerRadius::same(8)).show(ui, |ui| {
+        egui::Frame::new().fill(c::row()).corner_radius(CornerRadius::same(8)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
             for f in &list {
@@ -258,8 +258,8 @@ fn changed_files(ui: &mut egui::Ui, cx: &Ctx, selected: Option<&str>, acts: &mut
                 let r = resp.rect.shrink2(egui::vec2(10.0, 0.0));
                 let mut right = r.right();
                 for (text, color) in [
-                    (f.removed.filter(|d| *d > 0).map(|d| format!("−{d}")), Color32::from_rgb(0xFF, 0x9C, 0x9C)),
-                    (f.added.map(|a| format!("+{a}")), Color32::from_rgb(0x7E, 0xE0, 0xA8)),
+                    (f.removed.filter(|d| *d > 0).map(|d| format!("−{d}")), c::removed()),
+                    (f.added.map(|a| format!("+{a}")), c::added()),
                 ] {
                     if let Some(t) = text {
                         let w = widgets::text_width(ui, &t, mono(11.0));
@@ -280,7 +280,7 @@ fn changed_files(ui: &mut egui::Ui, cx: &Ctx, selected: Option<&str>, acts: &mut
                     egui::Rect::from_min_max(r.min, egui::pos2(right - 4.0, r.max.y)),
                     &label,
                     mono(11.5),
-                    c::TEXT,
+                    c::text(),
                     true,
                 );
                 if resp.on_hover_text(&f.path).clicked() {
@@ -308,7 +308,7 @@ fn diff_view(app: &mut App, ui: &mut egui::Ui, host: HostKey, request: Uuid, pat
         widgets::empty_note(ui, &t);
         return;
     };
-    egui::Frame::new().fill(c::TERMINAL).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(
+    egui::Frame::new().fill(c::terminal()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(
         ui,
         |ui| {
             ui.set_width(ui.available_width());
@@ -316,13 +316,13 @@ fn diff_view(app: &mut App, ui: &mut egui::Ui, host: HostKey, request: Uuid, pat
                 ui.label(
                     RichText::new("바이너리 파일이라 내용을 비교해 보여 줄 수 없어요")
                         .font(font(12.0))
-                        .color(c::TEXT_3),
+                        .color(c::text_3()),
                 );
                 return;
             }
             if d.text.trim().is_empty() {
                 ui.label(
-                    RichText::new("시작 기준과 같아요 (또는 파일이 없어졌어요)").font(font(12.0)).color(c::TEXT_3),
+                    RichText::new("시작 기준과 같아요 (또는 파일이 없어졌어요)").font(font(12.0)).color(c::text_3()),
                 );
                 return;
             }
@@ -338,20 +338,20 @@ fn diff_view(app: &mut App, ui: &mut egui::Ui, host: HostKey, request: Uuid, pat
                         || line.starts_with("diff ")
                         || line.starts_with("index ")
                     {
-                        c::TEXT_3
+                        c::text_3()
                     } else if line.starts_with('+') {
-                        Color32::from_rgb(0xBD, 0xF2, 0xD2)
+                        c::mint_text()
                     } else if line.starts_with('-') {
-                        Color32::from_rgb(0xFF, 0xB4, 0xBA)
+                        c::rose_text()
                     } else if line.starts_with("@@") {
-                        c::SKY
+                        c::sky()
                     } else {
-                        c::TEXT_2
+                        c::text_2()
                     };
                     ui.add(egui::Label::new(RichText::new(line).font(mono(12.0)).color(color)).extend());
                 }
                 if d.truncated {
-                    ui.label(RichText::new("… 너무 길어 일부만 보여요").font(font(12.0)).color(c::TEXT_3));
+                    ui.label(RichText::new("… 너무 길어 일부만 보여요").font(font(12.0)).color(c::text_3()));
                 }
             });
         },
@@ -363,33 +363,33 @@ fn checks(ui: &mut egui::Ui, cx: &Ctx, open_logs: &std::collections::HashSet<(Uu
     let list = r.result.as_ref().map(|x| x.checks.clone()).unwrap_or_default();
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
-        ui.label(RichText::new("검증").font(medium(12.0)).color(c::TEXT_3));
-        egui::Frame::new().fill(c::ROW).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(
+        ui.label(RichText::new("검증").font(medium(12.0)).color(c::text_3()));
+        egui::Frame::new().fill(c::row()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(
             ui,
             |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 8.0;
                 if list.is_empty() {
                     ui.horizontal(|ui| {
-                        ui.label(icon(icons::MINUS, 13.0, c::TEXT_3));
+                        ui.label(icon(icons::MINUS, 13.0, c::text_3()));
                         ui.label(
                             RichText::new(checks_empty_label(r.tool, cx.view.answer.is_some()))
                                 .font(font(12.5))
-                                .color(c::TEXT_2),
+                                .color(c::text_2()),
                         );
                     });
                     return;
                 }
                 if cx.view.checks_stale {
                     ui.horizontal(|ui| {
-                        ui.label(icon(icons::TRIANGLE_ALERT, 13.0, c::YELLOW));
+                        ui.label(icon(icons::TRIANGLE_ALERT, 13.0, c::yellow()));
                         ui.add(
                             egui::Label::new(
                                 RichText::new(
                                     "검증 뒤에 파일이 바뀌었어요. 아래 결과는 이전 버전 기준이라 통과로 쓰지 않아요.",
                                 )
                                 .font(font(12.5))
-                                .color(c::YELLOW),
+                                .color(c::yellow()),
                             )
                             .wrap(),
                         );
@@ -399,24 +399,26 @@ fn checks(ui: &mut egui::Ui, cx: &Ctx, open_logs: &std::collections::HashSet<(Uu
                     let (glyph, color, word) = if cx.view.checks_stale {
                         (
                             icons::TRIANGLE_ALERT,
-                            c::YELLOW,
+                            c::yellow(),
                             if ch.passed { "통과 · 이전 버전 기준" } else { "실패 · 이전 버전 기준" },
                         )
                     } else if ch.passed {
-                        (icons::CHECK, c::MINT, "통과")
+                        (icons::CHECK, c::mint(), "통과")
                     } else {
-                        (icons::X, c::ROSE, "실패")
+                        (icons::X, c::rose(), "실패")
                     };
                     ui.horizontal_top(|ui| {
                         ui.label(icon(glyph, 13.0, color)).on_hover_text(word);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.add(egui::Label::new(RichText::new(&ch.command).font(mono(12.0)).color(c::TEXT)).wrap());
+                            ui.add(
+                                egui::Label::new(RichText::new(&ch.command).font(mono(12.0)).color(c::text())).wrap(),
+                            );
                             let at = ch.revision.as_deref().map(short).unwrap_or_else(|| "기준 없음".into());
                             ui.label(
                                 RichText::new(format!("{word} · {at} 기준 · {}", data::ago(ch.at)))
                                     .font(font(12.0))
-                                    .color(c::TEXT_3),
+                                    .color(c::text_3()),
                             );
                             if let Some(log) = &ch.log {
                                 let open = open_logs.contains(&(r.id, i));
@@ -424,7 +426,7 @@ fn checks(ui: &mut egui::Ui, cx: &Ctx, open_logs: &std::collections::HashSet<(Uu
                                 if ui
                                     .add(
                                         egui::Label::new(
-                                            RichText::new(t).font(font(12.0)).color(c::TEXT_2).underline(),
+                                            RichText::new(t).font(font(12.0)).color(c::text_2()).underline(),
                                         )
                                         .sense(Sense::click()),
                                     )
@@ -434,15 +436,13 @@ fn checks(ui: &mut egui::Ui, cx: &Ctx, open_logs: &std::collections::HashSet<(Uu
                                 }
                                 if open {
                                     egui::Frame::new()
-                                        .fill(c::TERMINAL)
+                                        .fill(c::terminal())
                                         .corner_radius(CornerRadius::same(6))
                                         .inner_margin(Margin::same(8))
                                         .show(ui, |ui| {
                                             ui.add(
                                                 egui::Label::new(
-                                                    RichText::new(log)
-                                                        .font(mono(11.5))
-                                                        .color(Color32::from_rgb(0xFF, 0x9C, 0x9C)),
+                                                    RichText::new(log).font(mono(11.5)).color(c::removed()),
                                                 )
                                                 .wrap(),
                                             );
@@ -464,9 +464,9 @@ fn not_done(ui: &mut egui::Ui, cx: &Ctx) {
     }
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
-        ui.label(RichText::new("하지 못한 일").font(medium(12.0)).color(c::TEXT_3));
+        ui.label(RichText::new("하지 못한 일").font(medium(12.0)).color(c::text_3()));
         for n in &list {
-            bullet(ui, icons::MINUS, c::TEXT_3, n);
+            bullet(ui, icons::MINUS, c::text_3(), n);
         }
     });
 }

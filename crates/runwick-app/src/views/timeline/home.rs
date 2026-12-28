@@ -18,10 +18,10 @@ fn monday(d: NaiveDate) -> NaiveDate {
 fn shade(n: u32) -> egui::Color32 {
     match n {
         0 => egui::Color32::TRANSPARENT,
-        1..=5 => c::ROW,
-        6..=15 => c::CONTROL,
-        16..=30 => c::CONTROL_HOVER,
-        _ => c::TEXT_OFF.gamma_multiply(0.6),
+        1..=5 => c::row(),
+        6..=15 => c::control(),
+        16..=30 => c::control_hover(),
+        _ => c::text_off().gamma_multiply(0.6),
     }
 }
 
@@ -58,10 +58,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, tab: TabId) {
                 }
                 (None, Some(e)) => {
                     theme::chip(ui, theme::Tone::Recover, "타임라인을 읽지 못했어요");
-                    ui.label(RichText::new(&e.message).font(font(ty::SMALL)).color(c::TEXT_2));
+                    ui.label(RichText::new(&e.message).font(font(ty::SMALL)).color(c::text_2()));
                 }
                 (None, None) => {
-                    ui.label(RichText::new("기록을 모으는 중…").font(font(ty::BODY)).color(c::TEXT_3));
+                    ui.label(RichText::new("기록을 모으는 중…").font(font(ty::BODY)).color(c::text_3()));
                 }
             }
         });
@@ -74,12 +74,12 @@ fn header(app: &mut App, ui: &mut egui::Ui, week: NaiveDate, today: NaiveDate) {
         280.0,
         260.0,
         |ui| {
-            ui.label(RichText::new("타임라인").font(semibold(ty::TITLE)).color(c::TEXT_STRONG));
+            ui.label(RichText::new("타임라인").font(semibold(ty::TITLE)).color(c::text_strong()));
             ui.add(
                 egui::Label::new(
                     RichText::new("세션, 대화, 핀, 커밋, 협업 기록을 날짜별로 모아요.")
                         .font(font(ty::BODY))
-                        .color(c::TEXT_2),
+                        .color(c::text_2()),
                 )
                 .wrap(),
             );
@@ -94,7 +94,7 @@ fn navigation(app: &mut App, ui: &mut egui::Ui, week: NaiveDate, today: NaiveDat
         ui.spacing_mut().button_padding.x = 4.0;
         let this_week = monday(today);
         let previous =
-            ui.add_sized(Vec2::new(24.0, 30.0), egui::Button::new(theme::icon(icons::CHEVRON_LEFT, 13.0, c::TEXT)));
+            ui.add_sized(Vec2::new(24.0, 30.0), egui::Button::new(theme::icon(icons::CHEVRON_LEFT, 13.0, c::text())));
         if previous.on_hover_text("지난 주").clicked() {
             app.feat.timeline.week = Some(week - Duration::days(7));
             app.feat.timeline.day = None;
@@ -107,11 +107,14 @@ fn navigation(app: &mut App, ui: &mut egui::Ui, week: NaiveDate, today: NaiveDat
         };
         ui.add_sized(
             Vec2::new(124.0, 30.0),
-            egui::Label::new(RichText::new(label).font(medium(13.0)).color(c::TEXT_STRONG)),
+            egui::Label::new(RichText::new(label).font(medium(13.0)).color(c::text_strong())),
         );
         let next = ui
             .add_enabled_ui(week < this_week, |ui| {
-                ui.add_sized(Vec2::new(24.0, 30.0), egui::Button::new(theme::icon(icons::CHEVRON_RIGHT, 13.0, c::TEXT)))
+                ui.add_sized(
+                    Vec2::new(24.0, 30.0),
+                    egui::Button::new(theme::icon(icons::CHEVRON_RIGHT, 13.0, c::text())),
+                )
             })
             .inner;
         if next.on_hover_text("다음 주").clicked() {
@@ -153,7 +156,7 @@ fn controls(app: &mut App, ui: &mut egui::Ui, tab: TabId) {
 
 fn grid(app: &mut App, ui: &mut egui::Ui, range: &Range, week: NaiveDate, day: NaiveDate, today: NaiveDate) {
     egui::Frame::new()
-        .fill(c::PANEL)
+        .fill(c::panel())
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 12 })
         .show(ui, |ui| {
@@ -169,7 +172,7 @@ fn grid(app: &mut App, ui: &mut egui::Ui, range: &Range, week: NaiveDate, day: N
                     Align2::LEFT_CENTER,
                     "프로젝트",
                     font(12.0),
-                    c::TEXT_3,
+                    c::text_3(),
                 );
                 for i in 0..7 {
                     let d = week + Duration::days(i);
@@ -192,16 +195,16 @@ fn grid(app: &mut App, ui: &mut egui::Ui, range: &Range, week: NaiveDate, day: N
                     );
                     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, !future, d == day, &label));
                     if d == day {
-                        ui.painter().rect_filled(r, CornerRadius::same(7), c::CONTROL_HOVER);
+                        ui.painter().rect_filled(r, CornerRadius::same(7), c::control_hover());
                     } else if resp.hovered() && !future {
-                        ui.painter().rect_filled(r, CornerRadius::same(7), c::ROW);
+                        ui.painter().rect_filled(r, CornerRadius::same(7), c::row());
                     }
                     let fg = if future {
-                        c::TEXT_OFF
+                        c::text_off()
                     } else if d == day {
-                        c::TEXT_STRONG
+                        c::text_strong()
                     } else {
-                        c::TEXT_2
+                        c::text_2()
                     };
                     ui.painter().text(
                         Pos2::new(r.center().x, r.center().y - 6.0),
@@ -216,7 +219,7 @@ fn grid(app: &mut App, ui: &mut egui::Ui, range: &Range, week: NaiveDate, day: N
                             Align2::CENTER_CENTER,
                             "오늘",
                             font(10.5),
-                            c::TEXT_3,
+                            c::text_3(),
                         );
                     }
                     if resp.clicked() {
@@ -225,7 +228,7 @@ fn grid(app: &mut App, ui: &mut egui::Ui, range: &Range, week: NaiveDate, day: N
                 }
                 if range.projects.is_empty() {
                     ui.add_space(6.0);
-                    ui.label(RichText::new("이 주에는 남은 기록이 없어요.").font(font(ty::SMALL)).color(c::TEXT_3));
+                    ui.label(RichText::new("이 주에는 남은 기록이 없어요.").font(font(ty::SMALL)).color(c::text_3()));
                 }
                 for p in &range.projects {
                     let (row, _) = ui.allocate_exact_size(Vec2::new(w, 38.0), Sense::hover());
@@ -233,7 +236,7 @@ fn grid(app: &mut App, ui: &mut egui::Ui, range: &Range, week: NaiveDate, day: N
                     let nresp = ui.interact(nr, ui.scope_id().with(("proj", p.project_id)), Sense::click());
                     nresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &p.name));
                     if nresp.hovered() {
-                        ui.painter().rect_filled(nr, CornerRadius::same(6), c::ROW);
+                        ui.painter().rect_filled(nr, CornerRadius::same(6), c::row());
                     }
                     let sub = (!p.root_exists).then_some("폴더 없음");
                     let name_rect = Rect::from_min_max(
@@ -245,7 +248,7 @@ fn grid(app: &mut App, ui: &mut egui::Ui, range: &Range, week: NaiveDate, day: N
                         name_rect,
                         &p.name,
                         medium(13.0),
-                        c::TEXT_STRONG,
+                        c::text_strong(),
                         true,
                     );
                     if let Some(s) = sub {
@@ -254,7 +257,7 @@ fn grid(app: &mut App, ui: &mut egui::Ui, range: &Range, week: NaiveDate, day: N
                             Align2::LEFT_CENTER,
                             s,
                             font(11.5),
-                            c::TEXT_3,
+                            c::text_3(),
                         );
                     }
                     let nresp = if cut { nresp.on_hover_text(&p.name) } else { nresp };
@@ -279,9 +282,11 @@ fn grid(app: &mut App, ui: &mut egui::Ui, range: &Range, week: NaiveDate, day: N
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
-                ui.label(RichText::new("숫자는 그날 실제로 남은 기록 수예요.").font(font(12.0)).color(c::TEXT_3));
+                ui.label(RichText::new("숫자는 그날 실제로 남은 기록 수예요.").font(font(12.0)).color(c::text_3()));
                 ui.label(
-                    RichText::new("칸이나 요일을 누르면 아래에 그날 기록을 펼쳐요.").font(font(12.0)).color(c::TEXT_3),
+                    RichText::new("칸이나 요일을 누르면 아래에 그날 기록을 펼쳐요.")
+                        .font(font(12.0))
+                        .color(c::text_3()),
                 );
             });
         });
@@ -305,19 +310,19 @@ fn cell(
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !future, &label));
     let p = ui.painter();
     if future {
-        p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, c::ROW), egui::StrokeKind::Inside);
+        p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, c::row()), egui::StrokeKind::Inside);
         return;
     }
     p.rect_filled(r, CornerRadius::same(6), shade(n));
     if on {
-        p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, c::TEXT_3), egui::StrokeKind::Inside);
+        p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, c::text_3()), egui::StrokeKind::Inside);
     } else if resp.hovered() {
-        p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, c::LINE_STRONG), egui::StrokeKind::Inside);
+        p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, c::line_strong()), egui::StrokeKind::Inside);
     }
     let (txt, fg) = if n == 0 {
-        ("·".to_string(), c::TEXT_OFF)
+        ("·".to_string(), c::text_off())
     } else {
-        (n.to_string(), if n > 30 { c::TEXT_STRONG } else { c::TEXT })
+        (n.to_string(), if n > 30 { c::text_strong() } else { c::text() })
     };
     p.text(r.center(), Align2::CENTER_CENTER, txt, mono(12.0), fg);
     theme::focus_ring(ui, &resp, CornerRadius::same(6));
@@ -337,13 +342,13 @@ fn day_section(app: &mut App, ui: &mut egui::Ui, range: &Range, day: NaiveDate, 
             fmt::weekday(day),
             if day == today { " · 오늘" } else { "" }
         );
-        ui.label(RichText::new(title).font(semibold(16.0)).color(c::TEXT_STRONG));
+        ui.label(RichText::new(title).font(semibold(16.0)).color(c::text_strong()));
         ui.label(
-            RichText::new(format!("프로젝트 {}곳 · 기록 {total}건", cards.len())).font(font(12.5)).color(c::TEXT_3),
+            RichText::new(format!("프로젝트 {}곳 · 기록 {total}건", cards.len())).font(font(12.5)).color(c::text_3()),
         );
     });
     if cards.is_empty() {
-        ui.label(RichText::new("이 날은 남은 기록이 없어요.").font(font(ty::BODY)).color(c::TEXT_3));
+        ui.label(RichText::new("이 날은 남은 기록이 없어요.").font(font(ty::BODY)).color(c::text_3()));
         return;
     }
     let w = ui.available_width();
@@ -370,7 +375,7 @@ fn day_section(app: &mut App, ui: &mut egui::Ui, range: &Range, day: NaiveDate, 
 
 fn day_card(app: &mut App, ui: &mut egui::Ui, pd: &ProjectDay, name: &str, _tab: TabId) {
     let off = app.feat.timeline.kinds_off.clone();
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(14)).show(
+    egui::Frame::new().fill(c::panel()).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(14)).show(
         ui,
         |ui| {
             ui.set_width(ui.available_width());
@@ -379,10 +384,10 @@ fn day_card(app: &mut App, ui: &mut egui::Ui, pd: &ProjectDay, name: &str, _tab:
                 let count = format!("기록 {}건", pd.count);
                 let cw = crate::shell::widgets::text_width(ui, &count, font(12.0));
                 ui.allocate_ui(Vec2::new(ui.available_width() - cw - 8.0, 20.0), |ui| {
-                    theme::truncated(ui, name.to_string(), semibold(13.0), c::TEXT_STRONG);
+                    theme::truncated(ui, name.to_string(), semibold(13.0), c::text_strong());
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(count).font(font(12.0)).color(c::TEXT_3));
+                    ui.label(RichText::new(count).font(font(12.0)).color(c::text_3()));
                 });
             });
             let shown: Vec<_> = pd.events.iter().filter(|e| !off.contains(&e.kind)).take(4).collect();
@@ -392,18 +397,18 @@ fn day_card(app: &mut App, ui: &mut egui::Ui, pd: &ProjectDay, name: &str, _tab:
                     event_row(app, ui, e, pd.project_id, false);
                 }
                 if shown.is_empty() {
-                    ui.label(RichText::new("선택한 종류의 기록이 없어요.").font(font(12.0)).color(c::TEXT_3));
+                    ui.label(RichText::new("선택한 종류의 기록이 없어요.").font(font(12.0)).color(c::text_3()));
                 }
             });
             let shown_count: u32 = shown.iter().map(|e| e.count).sum();
             ui.horizontal_wrapped(|ui| {
                 let rest = pd.count.saturating_sub(shown_count);
                 if rest > 0 {
-                    ui.label(RichText::new(format!("나머지 기록 {rest}건")).font(font(12.0)).color(c::TEXT_3));
+                    ui.label(RichText::new(format!("나머지 기록 {rest}건")).font(font(12.0)).color(c::text_3()));
                 }
                 ui.scope(|ui| {
                     let link = ui.add(
-                        egui::Button::new(RichText::new("프로젝트 타임라인 →").font(font(12.0)).color(c::TEXT))
+                        egui::Button::new(RichText::new("프로젝트 타임라인 →").font(font(12.0)).color(c::text()))
                             .frame(false),
                     );
                     if link.clicked() {

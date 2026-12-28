@@ -109,7 +109,7 @@ impl Page {
             Event::InlineHtml(s) if matches!(s.as_ref(), "<br>" | "<br/>" | "<br />") => self.text("\n"),
             Event::InlineHtml(s) => self.text(&s),
             Event::Code(s) => {
-                let format = TextFormat { background: c::ROW, ..self.format(theme::mono(13.0)) };
+                let format = TextFormat { background: c::row(), ..self.format(theme::mono(13.0)) };
                 self.job.append(&s, 0.0, format);
             }
             Event::SoftBreak | Event::HardBreak => self.text("\n"),
@@ -243,7 +243,7 @@ impl Page {
     }
 
     fn format(&self, font_id: egui::FontId) -> TextFormat {
-        let color = if self.around.is_empty() { c::TEXT } else { c::TEXT_2 };
+        let color = if self.around.is_empty() { c::text() } else { c::text_2() };
         let strikethrough = if self.struck > 0 { egui::Stroke::new(1.0, color) } else { egui::Stroke::NONE };
         TextFormat { font_id, color, italics: self.italic > 0, strikethrough, ..Default::default() }
     }

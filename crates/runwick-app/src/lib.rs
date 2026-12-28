@@ -17,6 +17,8 @@ macro_rules! hook_env {
 pub mod app;
 pub mod client;
 pub mod icons;
+#[cfg(target_os = "macos")]
+mod ime_keys;
 pub mod presence;
 pub mod remote;
 pub mod shell;

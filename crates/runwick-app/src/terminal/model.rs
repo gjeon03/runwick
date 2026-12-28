@@ -39,7 +39,7 @@ impl Dimensions for GridSize {
 /// through as an OSC string (about 48 KiB of text once decoded), so this is the limit.
 pub const MAX_CLIPBOARD: usize = 32 * 1024;
 
-/// A program asked to put text on the clipboard (OSC 52). Never acted on silently.
+/// A program asked to put text on the clipboard (OSC 52). Done without asking, and told in a toast.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CopyRequest {
     pub text: String,

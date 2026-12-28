@@ -22,7 +22,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: Rect, rect
                 .map(|drag| DropSource::Pane(drag.pane))
         });
     let Some(source) = source else { return };
-    if app.ui.modal.is_some() || app.ui.palette_open || app.shell.center.picker.is_some() {
+    if app.ui.covered() || app.shell.center.picker.is_some() {
         egui::DragAndDrop::clear_payload(ui.ctx());
         return;
     }
@@ -58,7 +58,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey, body: Rect, rect
 }
 
 fn paint_preview(ui: &egui::Ui, rect: Rect, label: &str, enabled: bool) {
-    let accent = if enabled { c::EMBER } else { ui.visuals().weak_text_color() };
+    let accent = if enabled { c::ember() } else { ui.visuals().weak_text_color() };
     let painter = ui.painter_at(rect.intersect(ui.clip_rect()));
     painter.rect_filled(rect, CornerRadius::ZERO, accent.gamma_multiply(0.16));
     painter.rect_stroke(rect.shrink(2.0), CornerRadius::same(4), Stroke::new(2.0, accent), StrokeKind::Inside);

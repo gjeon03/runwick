@@ -58,8 +58,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, cards: &[&Card], all: &[Card]) {
         .outer_margin(Margin { left: 12, right: 12, top: 2, bottom: 8 })
         .inner_margin(Margin::symmetric(0, 3))
         .corner_radius(size::RADIUS)
-        .fill(c::PANEL)
-        .stroke(Stroke::new(1.0, c::LINE));
+        .fill(c::panel())
+        .stroke(Stroke::new(1.0, c::line()));
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;

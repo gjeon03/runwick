@@ -126,7 +126,7 @@ fn show_results(app: &mut App, ui: &mut egui::Ui, cx: &Ctx, acts: &mut Vec<Act>,
             r.shrink2(Vec2::new(8.0, 0.0)),
             if picker { "↑↓ · Enter 선택" } else { "↑↓ · Enter 열기 · ⌘Enter 나란히" },
             font(11.5),
-            c::TEXT_OFF,
+            c::text_off(),
             true,
         );
         let tip =
@@ -149,9 +149,9 @@ fn hit_row(ui: &mut egui::Ui, hit: &FileHit, selected: bool, unsaved: bool, stal
     let label = shown.clone();
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, &label));
     let bg = if selected {
-        Some(c::CONTROL)
+        Some(c::control())
     } else if resp.hovered() {
-        Some(c::ROW)
+        Some(c::row())
     } else {
         None
     };
@@ -165,21 +165,21 @@ fn hit_row(ui: &mut egui::Ui, hit: &FileHit, selected: bool, unsaved: bool, stal
         Align2::CENTER_CENTER,
         file_icon(&hit.path, false, false),
         icon_font(13.0),
-        c::TEXT_3.gamma_multiply(alpha),
+        c::text_3().gamma_multiply(alpha),
     );
     let mut right = rect.right() - 8.0;
     if unsaved {
-        ui.painter().circle_filled(Pos2::new(right - 3.0, cy), 3.0, c::TEXT_STRONG);
+        ui.painter().circle_filled(Pos2::new(right - 3.0, cy), 3.0, c::text_strong());
         right -= 12.0;
     }
     let x = rect.left() + 27.0;
     let mut job = LayoutJob::default();
     for (i, ch) in name.chars().enumerate() {
         let matched = hit.matched.contains(&((name_start + i) as u32));
-        let (f, col) = if matched { (medium(12.5), c::TEXT_STRONG) } else { (font(12.5), c::TEXT_2) };
+        let (f, col) = if matched { (medium(12.5), c::text_strong()) } else { (font(12.5), c::text_2()) };
         let mut format = TextFormat::simple(f, col.gamma_multiply(alpha));
         if matched {
-            format.underline = egui::Stroke::new(1.0, c::TEXT_3);
+            format.underline = egui::Stroke::new(1.0, c::text_3());
         }
         let mut buf = [0u8; 4];
         job.append(ch.encode_utf8(&mut buf), 0.0, format);
@@ -188,11 +188,11 @@ fn hit_row(ui: &mut egui::Ui, hit: &FileHit, selected: bool, unsaved: bool, stal
     job.wrap = egui::text::TextWrapping::truncate_at_width(name_max.max(20.0));
     let galley = ui.painter().layout_job(job);
     let name_w = galley.size().x;
-    ui.painter().galley(Pos2::new(x, cy - galley.size().y / 2.0), galley, c::TEXT_2);
+    ui.painter().galley(Pos2::new(x, cy - galley.size().y / 2.0), galley, c::text_2());
     if !dir.is_empty() {
         let r = Rect::from_min_max(Pos2::new(x + name_w + 8.0, rect.top()), Pos2::new(right - 2.0, rect.bottom()));
         if r.width() > 16.0 {
-            widgets::paint_clipped(ui, r, &dir, mono(11.0), c::TEXT_3.gamma_multiply(alpha), true);
+            widgets::paint_clipped(ui, r, &dir, mono(11.0), c::text_3().gamma_multiply(alpha), true);
         }
     }
     theme::focus_ring(ui, &resp, CornerRadius::same(5));

@@ -164,7 +164,7 @@ fn bucket_drop(ui: &egui::Ui, r: Rect, group: Option<Uuid>, acts: &mut Vec<Actio
         && let Drag::Project(id) = *drag
         && pointer_over(ui, r).is_some()
     {
-        ui.painter().rect_stroke(r.shrink(1.0), 5, egui::Stroke::new(1.5, c::EMBER), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(r.shrink(1.0), 5, egui::Stroke::new(1.5, c::ember()), egui::StrokeKind::Inside);
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         if released(ui) {
             acts.push(Action::Move(ProjectMove { id, group_id: group, before: None }));
@@ -179,12 +179,18 @@ pub fn ungrouped_row(ui: &mut egui::Ui, acts: &mut Vec<Action>) {
         Align2::LEFT_CENTER,
         "그룹 없음",
         font(11.5),
-        c::TEXT_3,
+        c::text_3(),
     );
     bucket_drop(ui, r, None, acts);
 }
 
-pub fn group_row(ui: &mut egui::Ui, group: &ProjectGroup, groups: &[ProjectGroup], acts: &mut Vec<Action>) {
+pub fn group_row(
+    ui: &mut egui::Ui,
+    group: &ProjectGroup,
+    groups: &[ProjectGroup],
+    acts: &mut Vec<Action>,
+    adds: &mut Vec<Act>,
+) {
     ui.add_space(4.0);
     let resp =
         ui.push_id(group.id, |ui| widgets::row(ui, 28.0, false, &group.name).interact(Sense::click_and_drag())).inner;
@@ -195,16 +201,21 @@ pub fn group_row(ui: &mut egui::Ui, group: &ProjectGroup, groups: &[ProjectGroup
         Align2::CENTER_CENTER,
         icon,
         icon_font(12.0),
-        c::TEXT_3,
+        c::text_3(),
     );
     widgets::paint_clipped(
         ui,
-        Rect::from_min_max(Pos2::new(r.left() + 23.0, r.top()), Pos2::new(r.right() - 6.0, r.bottom())),
+        Rect::from_min_max(Pos2::new(r.left() + 23.0, r.top()), Pos2::new(r.right() - 32.0, r.bottom())),
         &group.name,
         medium(12.5),
-        c::TEXT_3,
+        c::text_3(),
         true,
     );
+    let plus = Rect::from_min_size(Pos2::new(r.right() - 28.0, r.center().y - 12.0), Vec2::new(24.0, 24.0));
+    let add = ui.scope_builder(egui::UiBuilder::new().id_salt(("group-add", group.id)).max_rect(plus), |ui| {
+        widgets::icon_btn(ui, icons::PLUS, &format!("{} 그룹에 프로젝트 추가", group.name), 24.0, 24.0, 12.0)
+    });
+    egui::Popup::menu(&add.inner).show(|ui| add_items(ui, Some(group.id), adds));
     if resp.clicked() {
         acts.push(Action::Collapse(group.id, !group.collapsed));
     }
@@ -212,6 +223,8 @@ pub fn group_row(ui: &mut egui::Ui, group: &ProjectGroup, groups: &[ProjectGroup
     resp.clone()
         .on_hover_text(format!("{}\n끌어서 그룹 순서를 바꿔요. 프로젝트를 놓으면 이 그룹으로 옮겨요", group.name));
     resp.context_menu(|ui| {
+        add_items(ui, Some(group.id), adds);
+        widgets::menu_sep(ui);
         if widgets::menu_item(ui, icons::PENCIL, "이름 바꾸기").clicked() {
             acts.push(Action::Rename(group.clone()));
         }
@@ -256,23 +269,43 @@ pub fn group_row(ui: &mut egui::Ui, group: &ProjectGroup, groups: &[ProjectGroup
     }
 }
 
-pub fn add_row(app: &mut App, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
-    ui.add_space(4.0);
+/// `＋` beside the search field: it stays in view however long the list is.
+pub fn add_button(app: &mut App, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+    let resp = widgets::icon_btn(ui, icons::PLUS, "프로젝트 추가", super::ADD_W, 26.0, 14.0);
+    crate::terminal::verify::target("project-add", resp.rect);
     let mut create = false;
-    ui.menu_button(egui::RichText::new("＋ 추가").font(font(12.5)).color(c::TEXT_3), |ui| {
-        if widgets::menu_item(ui, icons::FOLDER_GIT_2, "새 프로젝트…").clicked() {
-            crate::shell::new_project::open(app);
-        }
-        if widgets::menu_item(ui, icons::FOLDER_OPEN, "폴더 열기…").clicked() {
-            acts.push(Act::OpenFolder);
-        }
-        if widgets::menu_item(ui, icons::FOLDER_PLUS, "새 그룹…").clicked() {
-            create = true;
-        }
+    egui::Popup::menu(&resp).show(|ui| {
+        add_items(ui, None, acts);
+        widgets::menu_sep(ui);
+        create = widgets::menu_item(ui, icons::FOLDER_PLUS, "새 그룹…").clicked();
     });
     if create {
         apply(app, vec![Action::Create(None)]);
     }
+}
+
+/// The two ways to add a project; it goes straight into `group`.
+fn add_items(ui: &mut egui::Ui, group: Option<Uuid>, acts: &mut Vec<Act>) {
+    ui.set_width(200.0);
+    if widgets::menu_item(ui, icons::FOLDER_GIT_2, "새 프로젝트…").clicked() {
+        acts.push(Act::NewProject(group));
+    }
+    if widgets::menu_item(ui, icons::FOLDER_OPEN, "폴더 열기…").clicked() {
+        acts.push(Act::OpenFolder(group));
+    }
+}
+
+/// Put a project that was just added into the group it was added from, and show it there.
+pub fn join(app: &mut App, project: &Project, group: Option<Uuid>) {
+    let Some(id) = group else { return };
+    if project.group_id != group {
+        apply(app, vec![Action::Move(ProjectMove { id: project.id, group_id: group, before: None })]);
+    }
+    apply(app, vec![Action::Collapse(id, false)]);
+}
+
+/// Dragging near an edge of the list scrolls it.
+pub fn scroll_while_dragging(ui: &mut egui::Ui) {
     if egui::DragAndDrop::payload::<Drag>(ui.ctx()).is_some()
         && let Some(pos) = ui.input(|i| i.pointer.interact_pos()).filter(|p| ui.clip_rect().contains(*p))
     {
@@ -318,7 +351,7 @@ pub fn editor(app: &mut App, ui: &mut egui::Ui) {
     let Some(edit) = &mut st.edit else { return };
     let mut save = false;
     let mut cancel = false;
-    egui::Frame::new().fill(c::PANEL).corner_radius(6).inner_margin(8).show(ui, |ui| {
+    egui::Frame::new().fill(c::panel()).corner_radius(6).inner_margin(8).show(ui, |ui| {
         ui.label(
             egui::RichText::new(if edit.id.is_some() { "그룹 이름 바꾸기" } else { "새 그룹" }).font(medium(12.5)),
         );
@@ -341,7 +374,7 @@ pub fn editor(app: &mut App, ui: &mut egui::Ui) {
             });
         });
         if st.saving {
-            ui.label(egui::RichText::new("저장하는 중…").font(font(11.5)).color(c::TEXT_3));
+            ui.label(egui::RichText::new("저장하는 중…").font(font(11.5)).color(c::text_3()));
         }
     });
     if cancel && !st.saving {

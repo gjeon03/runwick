@@ -738,7 +738,13 @@ pub(crate) async fn start_session_from(
         run::start(
             host,
             rt,
-            run::Launch { session: &launch_session, resume, initial_prompt: prompt.as_deref(), chat: origin.chat },
+            run::Launch {
+                session: &launch_session,
+                resume,
+                initial_prompt: prompt.as_deref(),
+                chat: origin.chat,
+                ask_first: crate::prefs::ask_first(&host.store),
+            },
             overlay,
         )
     })
@@ -1031,7 +1037,18 @@ pub(crate) async fn restart_expected(
     let failures_before =
         attention::resume_failures(tool, &rt.lock().screen.text(RESUME_SCROLLBACK).map_err(RpcError::internal)?);
     launch(&host, &rt, &change, resume, move |host, rt, overlay| {
-        run::start(host, rt, run::Launch { session: &session, resume, initial_prompt: None, chat }, overlay)
+        run::start(
+            host,
+            rt,
+            run::Launch {
+                session: &session,
+                resume,
+                initial_prompt: None,
+                chat,
+                ask_first: crate::prefs::ask_first(&host.store),
+            },
+            overlay,
+        )
     })
     .await;
     // Another host may have acquired the SQLite start transaction after our preflight.

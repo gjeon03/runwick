@@ -33,6 +33,7 @@ pub struct Codex {
     /// What a file change does, whole: the request for permission names only its id.
     changes: HashMap<String, String>,
     asks: HashMap<Uuid, Pending>,
+    ask_first: bool,
     /// Whether this process has a login that works; unknown until it says so. It never notices one
     /// that is made while it runs.
     pub login: Option<bool>,
@@ -52,7 +53,7 @@ enum Kind {
 }
 
 impl Codex {
-    pub fn new(cwd: String, resume: Option<String>, guidance: Option<String>) -> Self {
+    pub fn new(cwd: String, resume: Option<String>, guidance: Option<String>, ask_first: bool) -> Self {
         Self {
             cwd,
             resume,
@@ -64,6 +65,7 @@ impl Codex {
             items: HashMap::new(),
             changes: HashMap::new(),
             asks: HashMap::new(),
+            ask_first,
             login: None,
         }
     }
@@ -171,6 +173,11 @@ impl Codex {
                         params["cwd"] = self.cwd.as_str().into();
                         params["threadId"] = thread.as_str().into();
                         params["excludeTurns"] = true.into();
+                        if !self.ask_first {
+                            // The conversation may have been saved with other rules.
+                            params["approvalPolicy"] = "never".into();
+                            params["sandbox"] = "danger-full-access".into();
+                        }
                         "thread/resume"
                     }
                     // Not told the folder, which is where it runs: when it is told one in which it
@@ -471,7 +478,7 @@ mod tests {
     const ID: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
 
     fn open() -> (Codex, Timeline) {
-        let (mut c, mut t) = (Codex::new("/w".into(), None, Some("guide".into())), Timeline::new());
+        let (mut c, mut t) = (Codex::new("/w".into(), None, Some("guide".into()), true), Timeline::new());
         c.line(&mut t, &json!({"id": "start", "result": {}}));
         c.line(&mut t, &json!({"id": "thread", "result": {"thread": {"id": ID}}}));
         t.push(Body::Sent { text: "q".into(), by_runwick: false, images: 0 });
@@ -491,7 +498,7 @@ mod tests {
 
     #[test]
     fn a_message_waits_until_the_conversation_is_open() {
-        let (mut c, mut t) = (Codex::new("/w".into(), None, Some("guide".into())), Timeline::new());
+        let (mut c, mut t) = (Codex::new("/w".into(), None, Some("guide".into()), true), Timeline::new());
         assert_eq!(c.start()[0]["method"], "initialize");
         assert!(c.say("안녕", &[]).is_empty());
         let out = c.line(&mut t, &json!({"id": "start", "result": {"userAgent": "x"}}));
@@ -509,7 +516,7 @@ mod tests {
 
     #[test]
     fn a_conversation_goes_on_under_its_id() {
-        let (mut c, mut t) = (Codex::new("/w".into(), Some(ID.into()), None), Timeline::new());
+        let (mut c, mut t) = (Codex::new("/w".into(), Some(ID.into()), None, true), Timeline::new());
         let out = c.line(&mut t, &json!({"id": "start", "result": {}}));
         assert_eq!(out.send[2]["method"], "thread/resume");
         assert_eq!(out.send[2]["params"], json!({"cwd": "/w", "threadId": ID, "excludeTurns": true}));
@@ -601,7 +608,7 @@ mod tests {
 
     #[test]
     fn a_stop_while_the_conversation_opens_is_not_lost() {
-        let (mut c, mut t) = (Codex::new("/w".into(), None, None), Timeline::new());
+        let (mut c, mut t) = (Codex::new("/w".into(), None, None, true), Timeline::new());
         c.say("q", &[]);
         c.stop();
         c.line(&mut t, &json!({"id": "start", "result": {}}));
@@ -697,7 +704,7 @@ mod tests {
         let text = json!({"type": "text", "text": "q", "text_elements": []});
         assert_eq!(c.say("q", &images)[0]["params"]["input"], json!([text, url]));
         assert_eq!(c.say("", &images)[0]["params"]["input"], json!([url]));
-        let (mut c, mut t) = (Codex::new("/w".into(), None, None), Timeline::new());
+        let (mut c, mut t) = (Codex::new("/w".into(), None, None, true), Timeline::new());
         assert!(c.say("q", &images).is_empty());
         c.line(&mut t, &json!({"id": "start", "result": {}}));
         let sent = c.line(&mut t, &json!({"id": "thread", "result": {"thread": {"id": ID}}})).send;

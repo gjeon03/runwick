@@ -136,7 +136,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
                 activate = Some(0);
             }
             ui.separator();
-            ui.label(egui::RichText::new("열린 탭").font(font(12.0)).color(c::TEXT_3));
+            ui.label(egui::RichText::new("열린 탭").font(font(12.0)).color(c::text_3()));
             egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 270.0).clamp(80.0, 280.0)).show(
                 ui,
                 |ui| {
@@ -171,7 +171,7 @@ pub(super) fn show(app: &mut App, ctx: &egui::Context) {
             {
                 activate = Some(count - 1);
             }
-            ui.label(egui::RichText::new("↑↓ 이동 · Enter 열기 · Esc 취소").font(font(11.5)).color(c::TEXT_3));
+            ui.label(egui::RichText::new("↑↓ 이동 · Enter 열기 · Esc 취소").font(font(11.5)).color(c::text_3()));
         }
         if theme::secondary_button(ui, "취소").clicked() {
             cancel = true;
@@ -244,7 +244,7 @@ pub(super) fn target_row(ui: &mut egui::Ui, mark: &tabs::Mark, title: &str, sele
     let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), title));
     if selected || response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, CornerRadius::same(5), c::CONTROL);
+        ui.painter().rect_filled(rect, CornerRadius::same(5), c::control());
     }
     let badge = Rect::from_center_size(Pos2::new(rect.left() + 16.0, rect.center().y), Vec2::new(20.0, 18.0));
     paint_mark(ui, badge, mark);
@@ -253,7 +253,7 @@ pub(super) fn target_row(ui: &mut egui::Ui, mark: &tabs::Mark, title: &str, sele
         Rect::from_min_max(Pos2::new(badge.right() + 8.0, rect.top()), rect.max),
         title,
         font(12.5),
-        c::TEXT_STRONG,
+        c::text_strong(),
         true,
     );
     theme::focus_ring(ui, &response, CornerRadius::same(5));
@@ -263,9 +263,9 @@ pub(super) fn target_row(ui: &mut egui::Ui, mark: &tabs::Mark, title: &str, sele
 
 pub(super) fn paint_mark(ui: &egui::Ui, badge: Rect, mark: &tabs::Mark) {
     match mark {
-        tabs::Mark::Tool(tool) => theme::paint_tool_badge(ui.painter(), badge, *tool, c::CONTROL),
+        tabs::Mark::Tool(tool) => theme::paint_tool_badge(ui.painter(), badge, *tool, c::control()),
         tabs::Mark::Icon(icon) => {
-            ui.painter().text(badge.center(), Align2::CENTER_CENTER, *icon, icon_font(12.0), c::TEXT_2);
+            ui.painter().text(badge.center(), Align2::CENTER_CENTER, *icon, icon_font(12.0), c::text_2());
         }
     }
 }

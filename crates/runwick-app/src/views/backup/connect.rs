@@ -97,14 +97,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         if let Some(e) = &w.error {
             ui.add_space(4.0);
             egui::Frame::new()
-                .fill(c::ROSE_BG)
+                .fill(c::rose_bg())
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(icon(icons::CIRCLE_ALERT, 13.0, c::ROSE));
-                        ui.label(RichText::new(e).font(font(12.5)).color(c::TEXT));
+                        ui.label(icon(icons::CIRCLE_ALERT, 13.0, c::rose()));
+                        ui.label(RichText::new(e).font(font(12.5)).color(c::text()));
                     });
                 });
         }
@@ -200,17 +200,17 @@ fn start_preview(app: &mut App, w: &mut Wizard, url: String) {
 fn working(ui: &mut egui::Ui, title: &str, detail: &str) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.add(egui::Spinner::new().size(16.0).color(c::TEXT_2));
+        ui.add(egui::Spinner::new().size(16.0).color(c::text_2()));
         ui.vertical(|ui| {
-            ui.label(RichText::new(title).font(medium(ty::BODY)).color(c::TEXT_STRONG));
-            ui.label(RichText::new(detail).font(font(12.5)).color(c::TEXT_3));
+            ui.label(RichText::new(title).font(medium(ty::BODY)).color(c::text_strong()));
+            ui.label(RichText::new(detail).font(font(12.5)).color(c::text_3()));
         });
     });
     ui.add_space(8.0);
     ui.label(
         RichText::new("다른 작업은 그대로 해도 돼요. 저장소가 크면 몇 분 걸릴 수 있어요.")
             .font(font(ty::SMALL))
-            .color(c::TEXT_3),
+            .color(c::text_3()),
     );
 }
 
@@ -227,7 +227,7 @@ fn choose(app: &mut App, ui: &mut egui::Ui, w: &mut Wizard, acts: &mut Vec<Act>)
     }
     if logged_in && !w.import {
         ui.add_space(4.0);
-        ui.label(RichText::new("새 비공개 저장소 만들기").font(medium(12.5)).color(c::TEXT_2));
+        ui.label(RichText::new("새 비공개 저장소 만들기").font(medium(12.5)).color(c::text_2()));
         ui.horizontal(|ui| {
             let edit = egui::TextEdit::singleline(&mut w.new_name)
                 .font(mono(12.5))
@@ -246,7 +246,7 @@ fn choose(app: &mut App, ui: &mut egui::Ui, w: &mut Wizard, acts: &mut Vec<Act>)
         ui.label(
             RichText::new("내 GitHub 계정에 비공개로 만들어요. 대화 원문이 들어가니 공개로 바꾸지 마세요.")
                 .font(font(ty::SMALL))
-                .color(c::TEXT_3),
+                .color(c::text_3()),
         );
     }
     if logged_in {
@@ -254,7 +254,7 @@ fn choose(app: &mut App, ui: &mut egui::Ui, w: &mut Wizard, acts: &mut Vec<Act>)
         repo_list(app, ui, w, acts);
     }
     ui.add_space(6.0);
-    ui.label(RichText::new("저장소 주소 붙여넣기 (SSH 또는 HTTPS)").font(medium(12.5)).color(c::TEXT_2));
+    ui.label(RichText::new("저장소 주소 붙여넣기 (SSH 또는 HTTPS)").font(medium(12.5)).color(c::text_2()));
     ui.horizontal(|ui| {
         let edit = egui::TextEdit::singleline(&mut w.url)
             .font(mono(12.5))
@@ -273,12 +273,12 @@ fn choose(app: &mut App, ui: &mut egui::Ui, w: &mut Wizard, acts: &mut Vec<Act>)
             "이 컴퓨터의 git 인증(SSH 키, 자격 증명 도우미, gh)을 그대로 써요. Runwick은 토큰을 저장하지 않아요.",
         )
         .font(font(ty::SMALL))
-        .color(c::TEXT_3),
+        .color(c::text_3()),
     );
 }
 
 fn repo_list(app: &mut App, ui: &mut egui::Ui, w: &mut Wizard, acts: &mut Vec<Act>) {
-    ui.label(RichText::new("내 저장소에서 고르기").font(medium(12.5)).color(c::TEXT_2));
+    ui.label(RichText::new("내 저장소에서 고르기").font(medium(12.5)).color(c::text_2()));
     let q = app.hub.query::<SyncGhRepos>(HOST, &());
     let Some(list) = q.data else {
         match q.error {
@@ -291,14 +291,14 @@ fn repo_list(app: &mut App, ui: &mut egui::Ui, w: &mut Wizard, acts: &mut Vec<Ac
     let needle = w.filter.trim().to_lowercase();
     let shown: Vec<&GhRepo> =
         list.iter().filter(|r| needle.is_empty() || r.name.to_lowercase().contains(&needle)).collect();
-    egui::Frame::new().fill(c::ROW).corner_radius(CornerRadius::same(8)).show(ui, |ui| {
+    egui::Frame::new().fill(c::row()).corner_radius(CornerRadius::same(8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         egui::ScrollArea::vertical().id_salt("sync-repos").max_height(180.0).auto_shrink([false, true]).show(
             ui,
             |ui| {
                 if shown.is_empty() {
                     ui.add_space(6.0);
-                    ui.label(RichText::new("맞는 저장소가 없어요").font(font(12.5)).color(c::TEXT_3));
+                    ui.label(RichText::new("맞는 저장소가 없어요").font(font(12.5)).color(c::text_3()));
                     ui.add_space(6.0);
                 }
                 for r in shown {
@@ -307,7 +307,7 @@ fn repo_list(app: &mut App, ui: &mut egui::Ui, w: &mut Wizard, acts: &mut Vec<Ac
                     let name = r.name.clone();
                     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
                     if resp.hovered() {
-                        ui.painter().rect_filled(rect, CornerRadius::same(6), c::CONTROL);
+                        ui.painter().rect_filled(rect, CornerRadius::same(6), c::control());
                     }
                     let mut child = ui.new_child(
                         egui::UiBuilder::new()
@@ -317,15 +317,15 @@ fn repo_list(app: &mut App, ui: &mut egui::Ui, w: &mut Wizard, acts: &mut Vec<Ac
                     child.label(icon(
                         if r.private { icons::LOCK } else { icons::GLOBE },
                         12.0,
-                        if r.private { c::TEXT_3 } else { c::YELLOW },
+                        if r.private { c::text_3() } else { c::yellow() },
                     ));
-                    child.label(RichText::new(&r.name).font(font(12.5)).color(c::TEXT_STRONG));
+                    child.label(RichText::new(&r.name).font(font(12.5)).color(c::text_strong()));
                     if !r.private {
-                        child.label(RichText::new("공개 저장소").font(font(11.5)).color(c::YELLOW));
+                        child.label(RichText::new("공개 저장소").font(font(11.5)).color(c::yellow()));
                     }
                     if let Some(t) = r.updated_at {
                         child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(fmt::when(t)).font(font(11.5)).color(c::TEXT_3));
+                            ui.label(RichText::new(fmt::when(t)).font(font(11.5)).color(c::text_3()));
                         });
                     }
                     theme::focus_ring(ui, &resp, CornerRadius::same(6));
@@ -345,11 +345,11 @@ fn repo_list(app: &mut App, ui: &mut egui::Ui, w: &mut Wizard, acts: &mut Vec<Ac
 
 fn preview(ui: &mut egui::Ui, p: &ConnectPreview, import: bool, acts: &mut Vec<Act>) {
     ui.horizontal(|ui| {
-        ui.label(icon(icons::FOLDER_GIT_2, 15.0, c::TEXT_2));
-        ui.label(RichText::new(&p.repo.display).font(semibold(ty::BODY)).color(c::TEXT_STRONG));
+        ui.label(icon(icons::FOLDER_GIT_2, 15.0, c::text_2()));
+        ui.label(RichText::new(&p.repo.display).font(semibold(ty::BODY)).color(c::text_strong()));
         fmt::device_badge(ui, &p.repo.branch, false);
     });
-    theme::truncated(ui, &p.repo.url, mono(11.5), c::TEXT_3);
+    theme::truncated(ui, &p.repo.url, mono(11.5), c::text_3());
     let ok = matches!(p.content, RepoContent::Empty | RepoContent::Runwick);
     match p.content {
         RepoContent::Empty => status_line(ui, Tone::Info, "비어 있는 저장소", "이 컴퓨터의 기록을 처음 올려요"),
@@ -374,7 +374,7 @@ fn preview(ui: &mut egui::Ui, p: &ConnectPreview, import: bool, acts: &mut Vec<A
     }
     if !p.devices.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("동기화한 기기").font(medium(12.0)).color(c::TEXT_3));
+            ui.label(RichText::new("동기화한 기기").font(medium(12.0)).color(c::text_3()));
             for d in &p.devices {
                 let label = match (d.this, d.last_sync) {
                     (true, _) => format!("{} (이 컴퓨터)", d.name),
@@ -392,7 +392,7 @@ fn preview(ui: &mut egui::Ui, p: &ConnectPreview, import: bool, acts: &mut Vec<A
             ui.label(
                 RichText::new("이미 이 컴퓨터에 있는 기록이에요. 다시 가져와도 겹치지 않아요.")
                     .font(font(ty::SMALL))
-                    .color(c::TEXT_3),
+                    .color(c::text_3()),
             );
         }
         if !p.unlinked_projects.is_empty() {
@@ -404,24 +404,24 @@ fn preview(ui: &mut egui::Ui, p: &ConnectPreview, import: bool, acts: &mut Vec<A
                         p.unlinked_projects.join(", ")
                     ))
                     .font(font(12.5))
-                    .color(c::TEXT_2),
+                    .color(c::text_2()),
                 )
                 .wrap(),
             );
         }
     }
-    egui::Frame::new().fill(c::NAV).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(
+    egui::Frame::new().fill(c::nav()).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(
         ui,
         |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("가져오지 않는 것").font(medium(12.0)).color(c::TEXT_3));
-            ui.add(egui::Label::new(RichText::new(NOT_SYNCED.join(" · ")).font(font(12.5)).color(c::TEXT)).wrap());
+            ui.label(RichText::new("가져오지 않는 것").font(medium(12.0)).color(c::text_3()));
+            ui.add(egui::Label::new(RichText::new(NOT_SYNCED.join(" · ")).font(font(12.5)).color(c::text())).wrap());
             ui.label(
                 RichText::new(
                     "가져온다고 CLI를 실행하거나 재개하지 않아요. 다른 컴퓨터의 세션은 읽기 전용 기록으로 보여요.",
                 )
                 .font(font(ty::SMALL))
-                .color(c::TEXT_3),
+                .color(c::text_3()),
             );
         },
     );
@@ -458,7 +458,7 @@ fn done(app: &mut App, ui: &mut egui::Ui, r: &SyncReport, acts: &mut Vec<Act>) {
                     "이 컴퓨터에 폴더가 없는 프로젝트 {unlinked}개가 있어요. 설정의 ‘이 컴퓨터에 연결된 폴더 없음’에서 폴더를 연결하거나, 같은 저장소를 열면 자동으로 연결돼요."
                 ))
                 .font(font(12.5))
-                .color(c::TEXT_2),
+                .color(c::text_2()),
             )
             .wrap(),
         );

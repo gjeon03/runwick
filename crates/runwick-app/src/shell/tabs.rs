@@ -159,8 +159,8 @@ pub(super) fn session_map(app: &mut App, ws: WsKey) -> Arc<SessionMap> {
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
     let bar = ui.max_rect();
-    ui.painter().rect_filled(bar, CornerRadius::ZERO, c::NAV);
-    ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, c::LINE));
+    ui.painter().rect_filled(bar, CornerRadius::ZERO, c::nav());
+    ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, c::line()));
     let set = app.ui.tabset(&ws).cloned().unwrap_or_default();
     let split_on = set.pane_count() > 1;
     let visible_tabs = set.panes();
@@ -170,7 +170,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
     let tabs_rect = Rect::from_min_max(bar.min, Pos2::new(bar.right() - tools_w, bar.bottom() - 1.0));
     let tools_rect =
         Rect::from_min_max(Pos2::new(tabs_rect.right(), bar.top()), Pos2::new(bar.right(), bar.bottom() - 1.0));
-    ui.painter().vline(tools_rect.left() + 0.5, tools_rect.y_range(), Stroke::new(1.0, c::LINE));
+    ui.painter().vline(tools_rect.left() + 0.5, tools_rect.y_range(), Stroke::new(1.0, c::line()));
     let sessions = session_map(app, ws);
     let mut close = None;
     // The tab menu's "탭 닫기 (실행 유지)" keeps the run; × and ⌘W follow `actions::close_run`.
@@ -179,6 +179,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
     let mut split_with = None;
     let mut rename = None;
     let mut gathered = None;
+    let mut refresh = None;
     let mut reorder = None;
     if !set.tabs.is_empty() {
         let n = set.tabs.len() as f32;
@@ -227,21 +228,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                                     split_with = Some((tab.id, direction));
                                 }
                             }
-                            if ui
-                                .add_enabled_ui(i > 0, |ui| widgets::menu_item(ui, icons::ARROW_LEFT, "왼쪽으로 이동"))
-                                .inner
-                                .clicked()
+                            if let TabKind::Terminal { host, session } = tab.kind
+                                && widgets::menu_item(ui, icons::REFRESH_CW, "새로고침 (MCP·환경변수 적용)").clicked()
                             {
-                                reorder = Some((tab.id, i - 1));
-                            }
-                            if ui
-                                .add_enabled_ui(i + 1 < set.tabs.len(), |ui| {
-                                    widgets::menu_item(ui, icons::ARROW_RIGHT, "오른쪽으로 이동")
-                                })
-                                .inner
-                                .clicked()
-                            {
-                                reorder = Some((tab.id, i + 2));
+                                refresh = Some((host, session));
                             }
                             if let TabKind::Terminal { host, session } = &tab.kind
                                 && widgets::menu_item(ui, icons::PENCIL, "이름 바꾸기").clicked()
@@ -281,7 +271,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                         ui.painter().vline(
                             x,
                             tabs_rect.shrink2(Vec2::new(0.0, 4.0)).y_range(),
-                            Stroke::new(3.0, c::EMBER),
+                            Stroke::new(3.0, c::ember()),
                         );
                         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                         // Scroll overflowing tabs while dragging near either visible edge.
@@ -343,14 +333,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
             Some(icons::COLUMNS_2),
             split_label,
             26.0,
-            if split_on { c::CONTROL } else { c::NAV },
+            if split_on { c::control() } else { c::nav() },
         )
         .on_hover_text("선택한 칸을 나누고 배치를 조절해요");
         if split_on {
             ui.painter().rect_stroke(
                 split_r,
                 CornerRadius::same(6),
-                Stroke::new(1.0, c::LINE_STRONG),
+                Stroke::new(1.0, c::line_strong()),
                 egui::StrokeKind::Inside,
             );
         }
@@ -365,7 +355,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                 }
             }
             ui.separator();
-            ui.label(egui::RichText::new("배치").font(font(ty::SMALL)).color(c::TEXT_3));
+            ui.label(egui::RichText::new("배치").font(font(ty::SMALL)).color(c::text_3()));
             for preset in Preset::ALL {
                 if widgets::menu_item(ui, panes::preset_icon(preset), preset.label()).clicked() {
                     panes::perform(app, panes::Command::Preset(preset));
@@ -391,6 +381,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
     if let Some((id, gap)) = reorder {
         app.ui.tabset_mut(&ws).reorder(id, gap);
         app.shell.center.revealed_tab = None;
+    }
+    if let Some((host, session)) = refresh {
+        crate::views::refresh::at_once(app, host, session);
     }
     if let Some((host, session)) = gathered {
         gather::toggle(app, host, session);
@@ -431,11 +424,11 @@ fn tab_ui(
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Tab, true, active, &title));
     let painter = ui.painter_at(r);
     let bg = if active {
-        Some(c::TERMINAL)
+        Some(c::terminal())
     } else if in_split {
-        Some(c::WINDOW)
+        Some(c::window())
     } else if resp.hovered() {
-        Some(c::PANEL_2)
+        Some(c::panel_2())
     } else {
         None
     };
@@ -444,17 +437,17 @@ fn tab_ui(
     }
     if active {
         // The active tab merges into the content below.
-        painter.hline(r.x_range(), r.bottom() + 0.5, Stroke::new(2.0, c::TERMINAL));
+        painter.hline(r.x_range(), r.bottom() + 0.5, Stroke::new(2.0, c::terminal()));
     }
-    painter.vline(r.right() - 0.5, r.y_range(), Stroke::new(1.0, c::LINE));
+    painter.vline(r.right() - 0.5, r.y_range(), Stroke::new(1.0, c::line()));
     let cy = r.center().y;
-    let fg = if active || in_split { c::TEXT_STRONG } else { c::TEXT_2 };
+    let fg = if active || in_split { c::text_strong() } else { c::text_2() };
     let badge = Rect::from_min_size(Pos2::new(r.left() + 10.0, cy - 9.0), Vec2::new(20.0, 18.0));
     match lk.mark {
-        Mark::Tool(tool) => theme::paint_tool_badge(&painter, badge, tool, c::CONTROL),
+        Mark::Tool(tool) => theme::paint_tool_badge(&painter, badge, tool, c::control()),
         Mark::Icon(g) => {
-            painter.rect_filled(badge, CornerRadius::same(4), c::CONTROL);
-            painter.text(badge.center(), Align2::CENTER_CENTER, g, icon_font(11.0), c::TEXT);
+            painter.rect_filled(badge, CornerRadius::same(4), c::control());
+            painter.text(badge.center(), Align2::CENTER_CENTER, g, icon_font(11.0), c::text());
         }
     }
     let close_r = Rect::from_center_size(Pos2::new(r.right() - 16.0, cy), Vec2::splat(18.0));
@@ -476,9 +469,9 @@ fn tab_ui(
     }
     if lk.workers > 0 {
         let n = lk.workers.to_string();
-        painter.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, &n, font(11.5), c::TEXT_3);
+        painter.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, &n, font(11.5), c::text_3());
         right -= widgets::text_width(ui, &n, font(11.5)) + 3.0;
-        painter.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, icons::USERS, icon_font(11.0), c::TEXT_3);
+        painter.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, icons::USERS, icon_font(11.0), c::text_3());
         right -= 17.0;
     }
     let text_rect = Rect::from_min_max(Pos2::new(badge.right() + 7.0, r.top()), Pos2::new(right, r.bottom()));
@@ -488,14 +481,14 @@ fn tab_ui(
         let tip = lk.close_tip;
         cr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
         if cr.hovered() {
-            painter.rect_filled(close_r, CornerRadius::same(4), c::CONTROL_HOVER);
+            painter.rect_filled(close_r, CornerRadius::same(4), c::control_hover());
         }
         painter.text(
             close_r.center(),
             Align2::CENTER_CENTER,
             icons::X,
             icon_font(12.0),
-            if cr.hovered() { c::TEXT_STRONG } else { c::TEXT_3 },
+            if cr.hovered() { c::text_strong() } else { c::text_3() },
         );
         let cr = cr.on_hover_text(tip);
         if cr.clicked() || cr.middle_clicked() {

@@ -1,5 +1,5 @@
 //! An agent's `--split` waits for the person: a worktree takes a lot of disk space, so none is made
-//! before a window allows it. Kept in memory; after a restart the agent's command asks again.
+//! before a window allows it (unless everything is allowed, `Prefs::ask_first`). Kept in memory; after a restart the agent's command asks again.
 
 use super::{changed, denied, rt};
 use crate::host::{Client, Host};

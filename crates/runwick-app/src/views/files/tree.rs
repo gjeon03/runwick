@@ -29,7 +29,7 @@ pub fn git_color(m: GitMark) -> Color32 {
         GitMark::Added | GitMark::Untracked => Tone::Running.fg(),
         GitMark::Deleted | GitMark::Conflicted => Tone::Recover.fg(),
         GitMark::Renamed => Tone::Info.fg(),
-        GitMark::Contains => c::TEXT_3,
+        GitMark::Contains => c::text_3(),
     }
 }
 
@@ -41,7 +41,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, cx: &Ctx, acts: &mut Vec<Act>) {
             widgets::empty_note(ui, "빈 폴더예요. 새 문서를 만들거나 CLI가 만든 파일이 생기면 여기에 보여요.");
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
-                if widgets::pill_button(ui, Some(icons::FILE_PLUS), "새 문서", 26.0, c::ROW).clicked() {
+                if widgets::pill_button(ui, Some(icons::FILE_PLUS), "새 문서", 26.0, c::row()).clicked() {
                     acts.push(Act::NewDoc(String::new()));
                 }
             });
@@ -104,7 +104,7 @@ fn dim_line(ui: &mut egui::Ui, depth: usize, text: &str) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, ROW_H - 3.0), Sense::hover());
     let r = Rect::from_min_max(Pos2::new(rect.left() + indent_x(depth) + 16.0, rect.top()), rect.max);
-    widgets::paint_clipped(ui, r, text, font(12.0), c::TEXT_3, true);
+    widgets::paint_clipped(ui, r, text, font(12.0), c::text_3(), true);
 }
 
 fn error_note(ui: &mut egui::Ui, e: &RpcError, depth: usize, acts: &mut Vec<Act>) {
@@ -117,7 +117,7 @@ fn error_note(ui: &mut egui::Ui, e: &RpcError, depth: usize, acts: &mut Vec<Act>
         widgets::empty_note(ui, &msg);
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            if widgets::pill_button(ui, Some(icons::REFRESH_CW), "다시 시도", 26.0, c::ROW).clicked() {
+            if widgets::pill_button(ui, Some(icons::REFRESH_CW), "다시 시도", 26.0, c::row()).clicked() {
                 acts.push(Act::Refresh);
             }
         });
@@ -137,9 +137,9 @@ fn row(ui: &mut egui::Ui, depth: usize, e: &FileEntry, open: bool, selected: boo
     let label = name.clone();
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, &label));
     let bg = if selected {
-        Some(c::CONTROL)
+        Some(c::control())
     } else if resp.hovered() {
-        Some(c::ROW)
+        Some(c::row())
     } else {
         None
     };
@@ -150,21 +150,21 @@ fn row(ui: &mut egui::Ui, depth: usize, e: &FileEntry, open: bool, selected: boo
     let x = rect.left() + indent_x(depth);
     if e.is_dir {
         let chevron = if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
-        ui.painter().text(Pos2::new(x + 5.0, cy), Align2::CENTER_CENTER, chevron, icon_font(11.0), c::TEXT_3);
+        ui.painter().text(Pos2::new(x + 5.0, cy), Align2::CENTER_CENTER, chevron, icon_font(11.0), c::text_3());
     }
     let icon_x = x + 16.0;
     let glyph = file_icon(&e.path, e.is_dir, open);
-    ui.painter().text(Pos2::new(icon_x + 6.5, cy), Align2::CENTER_CENTER, glyph, icon_font(13.0), c::TEXT_3);
+    ui.painter().text(Pos2::new(icon_x + 6.5, cy), Align2::CENTER_CENTER, glyph, icon_font(13.0), c::text_3());
     let mut right = rect.right() - 8.0;
     if let Some(m) = e.git {
         ui.painter().text(Pos2::new(right, cy), Align2::RIGHT_CENTER, m.letter(), mono(10.5), git_color(m));
         right -= 14.0;
     }
     if unsaved {
-        ui.painter().circle_filled(Pos2::new(right - 3.0, cy), 3.0, c::TEXT_STRONG);
+        ui.painter().circle_filled(Pos2::new(right - 3.0, cy), 3.0, c::text_strong());
         right -= 12.0;
     }
-    let fg = if selected { c::TEXT_STRONG } else { c::TEXT_2 };
+    let fg = if selected { c::text_strong() } else { c::text_2() };
     let name_rect = Rect::from_min_max(Pos2::new(icon_x + 19.0, rect.top()), Pos2::new(right - 2.0, rect.bottom()));
     widgets::paint_clipped(ui, name_rect, &name, font(12.5), fg, true);
     theme::focus_ring(ui, &resp, CornerRadius::same(5));

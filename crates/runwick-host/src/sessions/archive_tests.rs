@@ -67,7 +67,13 @@ async fn lifecycle_start_keeps_the_terminal_while_the_database_is_busy_and_clien
                     run::start(
                         host,
                         &rt,
-                        run::Launch { session: &session, resume: false, initial_prompt: None, chat: false },
+                        run::Launch {
+                            session: &session,
+                            resume: false,
+                            initial_prompt: None,
+                            chat: false,
+                            ask_first: true,
+                        },
                         &overlay,
                     )
                 }));
@@ -243,7 +249,7 @@ async fn another_window_can_retry_the_same_provider_conversation_after_exec_fail
     .expect("the argument probe should finish writing to its terminal");
     assert_eq!(record::get(&ctx.host.store, id).unwrap().session.exit_code, Some(0));
     let output = rt.lock().screen.text(10).unwrap();
-    assert!(output.lines().any(|line| line.trim_start().starts_with("--resume saved-id")), "{output}");
+    assert!(output.lines().any(|line| line.trim_start().ends_with("--resume saved-id")), "{output}");
 }
 
 #[tokio::test]

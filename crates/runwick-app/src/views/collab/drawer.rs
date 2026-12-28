@@ -212,12 +212,12 @@ fn draw(app: &mut App, ui: &mut egui::Ui, host: HostKey, worker: SessionId, mut 
             0 => "직접 대화 중 · 자동 지시는 다시 맡길 때까지 기다려요".to_string(),
             n => format!("직접 대화 중 · 자동 지시 {n}건이 다시 맡길 때까지 기다려요"),
         };
-        strip(ui, c::VIOLET_BG, c::VIOLET, icons::KEYBOARD, &text, Some("다시 맡기기"), || {
+        strip(ui, c::violet_bg(), c::violet(), icons::KEYBOARD, &text, Some("다시 맡기기"), || {
             acts.push(Act::Release)
         });
     }
     if center && !matches!(detail, PanelDetail::Result { .. }) {
-        strip(ui, c::ROW, c::TEXT_2, icons::EYE, "가운데 탭에 열려 있어 여기서는 보기만 해요", None, || {});
+        strip(ui, c::row(), c::text_2(), icons::EYE, "가운데 탭에 열려 있어 여기서는 보기만 해요", None, || {});
     }
 
     let writes = direct && alive && !center;
@@ -274,8 +274,8 @@ fn tabs(
 ) {
     const HEIGHT: f32 = 34.0;
     let row = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), HEIGHT));
-    ui.painter().rect_filled(row, 0.0, c::NAV);
-    ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, c::LINE));
+    ui.painter().rect_filled(row, 0.0, c::nav());
+    ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, c::line()));
     ui.allocate_rect(row, Sense::hover());
     let mut line = ui.new_child(UiBuilder::new().max_rect(row.shrink2(Vec2::new(8.0, 3.0))).id_salt("worker-tabs"));
     egui::ScrollArea::horizontal()
@@ -298,11 +298,11 @@ fn tabs(
                         egui::WidgetInfo::selected(egui::Role::Tab, true, on, format!("{title} · {state}"))
                     });
                     if on || resp.hovered() {
-                        ui.painter().rect_filled(rect, CornerRadius::same(6), if on { c::CONTROL } else { c::ROW });
+                        ui.painter().rect_filled(rect, CornerRadius::same(6), if on { c::control() } else { c::row() });
                     }
                     widgets::tone_dot(ui, pos2(rect.left() + 11.0, rect.center().y), tone, tone == Tone::Running);
                     let text = Rect::from_min_max(pos2(rect.left() + 21.0, rect.top()), rect.max - Vec2::new(8.0, 0.0));
-                    widgets::paint_clipped(ui, text, title, f, if on { c::TEXT_STRONG } else { c::TEXT_2 }, true);
+                    widgets::paint_clipped(ui, text, title, f, if on { c::text_strong() } else { c::text_2() }, true);
                     theme::focus_ring(ui, &resp, CornerRadius::same(6));
                     crate::terminal::verify::target(&format!("worker:{title}"), rect);
                     if resp.on_hover_text(format!("{title}\n{state}")).clicked() && !on {
@@ -339,9 +339,9 @@ fn head(
     egui::Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.horizontal(|ui| {
-            theme::tool_badge(ui, s.tool, 20.0, c::CONTROL);
+            theme::tool_badge(ui, s.tool, 20.0, c::control());
             ui.label(RichText::new(state).font(medium(12.0)).color(tone.fg()));
-            theme::truncated(ui, s.role.as_deref().unwrap_or(s.tool.label()), font(12.0), c::TEXT_3);
+            theme::truncated(ui, s.role.as_deref().unwrap_or(s.tool.label()), font(12.0), c::text_3());
         });
         ui.horizontal(|ui| {
             let host = match detail {
@@ -378,8 +378,8 @@ fn head(
                 if direct {
                     return;
                 }
-                let button = egui::Button::new(RichText::new("직접 대화").font(medium(12.5)).color(c::ON_EMBER))
-                    .fill(c::EMBER)
+                let button = egui::Button::new(RichText::new("직접 대화").font(medium(12.5)).color(c::on_ember()))
+                    .fill(c::ember())
                     .min_size(Vec2::new(0.0, 28.0))
                     .corner_radius(CornerRadius::same(size::RADIUS_SM));
                 let button = ui.add_enabled(alive && !center, button);

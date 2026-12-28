@@ -24,7 +24,7 @@ pub fn capture_unsent(app: &mut App, ctx: &egui::Context, host: HostKey, session
         }
         return;
     }
-    if app.ui.modal.is_some() || app.ui.palette_open || app.shell.modal.confirmation_open() {
+    if app.ui.covered() || app.shell.modal.confirmation_open() {
         return;
     }
     if crate::terminal::focused_session(app) != Some((host, session)) {
@@ -64,7 +64,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId)
     let head: Option<Head> = match &status {
         Status::Connected(_) => {
             if let Some((title, msg)) = super::space::stop_note(app, id) {
-                Some((icons::CIRCLE_STOP, c::GREY, title, msg, None, Some(("닫기", false, Act::DismissStop))))
+                Some((icons::CIRCLE_STOP, c::grey(), title, msg, None, Some(("닫기", false, Act::DismissStop))))
             } else if let Some(b) = remote::back(app, id) {
                 let alive = crate::terminal::live(app, host, session)
                     .or_else(|| record.as_ref().and_then(|r| r.live.clone()))
@@ -82,14 +82,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId)
                 // The held input must be decided before the note goes away.
                 let pending = app.feat.devices.remote.unsent.get(&key).is_some_and(|h| !h.state.finished());
                 let act = (!pending).then_some(("닫기", false, Act::DismissBack));
-                Some((icons::CHECK, c::MINT, "다시 연결됐어요".into(), msg, None, act))
+                Some((icons::CHECK, c::mint(), "다시 연결됐어요".into(), msg, None, act))
             } else {
                 None
             }
         }
         Status::Off => Some((
             icons::UNPLUG,
-            c::GREY,
+            c::grey(),
             "연결을 끊었어요".into(),
             format!("{name}의 실행은 계속돼요. 다시 연결하면 지금 상태부터 보여 드릴게요."),
             None,
@@ -120,11 +120,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId)
             } else {
                 ("다시 연결", true, Act::Reconnect)
             };
-            Some((icons::WIFI_OFF, c::GREY, title, msg, cause, Some(act)))
+            Some((icons::WIFI_OFF, c::grey(), title, msg, cause, Some(act)))
         }
         Status::Connecting { .. } => Some((
             icons::LOADER_CIRCLE,
-            c::GREY,
+            c::grey(),
             format!("{name}에 연결하는 중…"),
             "실행은 그 기기에서 계속되고 있어요. 연결되면 지금 화면을 받아 와요.".into(),
             None,
@@ -132,7 +132,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId)
         )),
         Status::Refused(remote::Refusal::Version { .. }) => Some((
             icons::TRIANGLE_ALERT,
-            c::YELLOW,
+            c::yellow(),
             "Runwick 버전이 달라 연결하지 않았어요".into(),
             remote::explain(&status, &name).map(|x| x.1).unwrap_or_default(),
             None,
@@ -140,7 +140,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId)
         )),
         Status::Refused(_) | Status::Setup(_) => Some((
             icons::TRIANGLE_ALERT,
-            c::YELLOW,
+            c::yellow(),
             format!("{name}에 연결하지 않았어요"),
             remote::explain(&status, &name).map(|x| x.1).unwrap_or_default(),
             None,
@@ -153,7 +153,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId)
     if head.is_none() && held.is_none() {
         return live;
     }
-    egui::Frame::new().fill(c::PANEL).inner_margin(egui::Margin { left: 16, right: 14, top: 11, bottom: 12 }).show(
+    egui::Frame::new().fill(c::panel()).inner_margin(egui::Margin { left: 16, right: 14, top: 11, bottom: 12 }).show(
         ui,
         |ui| {
             ui.set_width(ui.available_width());
@@ -179,12 +179,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId)
                         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
                             ui.add(
-                                egui::Label::new(RichText::new(title).font(semibold(ty::BODY)).color(c::TEXT_STRONG))
+                                egui::Label::new(RichText::new(title).font(semibold(ty::BODY)).color(c::text_strong()))
                                     .wrap(),
                             );
-                            ui.add(egui::Label::new(RichText::new(msg).font(font(12.5)).color(c::TEXT_2)).wrap());
+                            ui.add(egui::Label::new(RichText::new(msg).font(font(12.5)).color(c::text_2())).wrap());
                             if let Some(cause) = cause {
-                                ui.add(egui::Label::new(RichText::new(cause).font(font(12.5)).color(c::TEXT_2)).wrap());
+                                ui.add(
+                                    egui::Label::new(RichText::new(cause).font(font(12.5)).color(c::text_2())).wrap(),
+                                );
                             }
                         });
                     });
@@ -195,7 +197,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId)
             }
         },
     );
-    ui.painter().hline(ui.max_rect().x_range(), ui.min_rect().bottom(), egui::Stroke::new(1.0, c::LINE));
+    ui.painter().hline(ui.max_rect().x_range(), ui.min_rect().bottom(), egui::Stroke::new(1.0, c::line()));
 
     for a in acts {
         match a {
@@ -269,7 +271,7 @@ fn unsent_box(
         }
     };
     egui::Frame::new()
-        .fill(c::ROW)
+        .fill(c::row())
         .corner_radius(CornerRadius::same(9))
         .inner_margin(egui::Margin::symmetric(12, 9))
         .outer_margin(egui::Margin { left: 25, ..Default::default() })
@@ -308,17 +310,17 @@ fn unsent_box(
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             ui.label(
-                                RichText::new("연결 중단 중 작성한 초안").font(medium(12.5)).color(c::TEXT_STRONG),
+                                RichText::new("연결 중단 중 작성한 초안").font(medium(12.5)).color(c::text_strong()),
                             );
                             if !h.text.is_empty() {
                                 ui.label(
                                     RichText::new(format!("“{}”", unsent::preview(&h.text)))
                                         .font(theme::mono(12.5))
-                                        .color(c::TEXT_STRONG),
+                                        .color(c::text_strong()),
                                 );
                             }
                         });
-                        ui.add(egui::Label::new(RichText::new(msg).font(font(ty::SMALL)).color(c::TEXT_2)).wrap());
+                        ui.add(egui::Label::new(RichText::new(msg).font(font(ty::SMALL)).color(c::text_2())).wrap());
                     });
                 });
             });

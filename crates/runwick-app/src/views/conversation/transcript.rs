@@ -106,7 +106,7 @@ fn messages(app: &mut App, ui: &mut Ui, origin: &Origin, id: Id, reader: &mut Re
         ui.weak("연결이 끊겼어요 · 마지막으로 읽은 대화");
     }
     if let Some(e) = &q.error {
-        ui.colored_label(c::YELLOW, format!("대화를 갱신하지 못했어요 · {}", e.message));
+        ui.colored_label(c::yellow(), format!("대화를 갱신하지 못했어요 · {}", e.message));
     }
     let Some(page) = q.data else {
         if q.error.is_none() {
@@ -229,7 +229,7 @@ fn full_message(app: &mut App, ui: &mut Ui, origin: &Origin, reader: &mut Reader
         }
     });
     if let Some(e) = q.error {
-        ui.colored_label(c::YELLOW, format!("전문을 갱신하지 못했어요 · {}", e.message));
+        ui.colored_label(c::yellow(), format!("전문을 갱신하지 못했어요 · {}", e.message));
     }
     if let Some(page) = q.data {
         ScrollArea::vertical().id_salt(("full", ws, message_id, offset)).show(ui, |ui| {
@@ -256,16 +256,16 @@ fn body(ui: &mut Ui, role: Role, text: &str, font: egui::FontId) {
     if role == Role::Assistant {
         ui.scope(|ui| super::markdown::show(ui, text));
     } else {
-        ui.add(egui::Label::new(RichText::new(text).font(font).color(c::TEXT)).selectable(true).wrap());
+        ui.add(egui::Label::new(RichText::new(text).font(font).color(c::text())).selectable(true).wrap());
     }
 }
 
 fn message(app: &mut App, ui: &mut Ui, origin: &Origin, role: Role, text: &str) {
     let info = origin.session;
     let (name, color) = if role == Role::User {
-        ("나", c::TEXT_2)
+        ("나", c::text_2())
     } else {
-        (info.session.tool.label(), if info.session.tool == Tool::Claude { c::CLAUDE } else { c::CODEX })
+        (info.session.tool.label(), if info.session.tool == Tool::Claude { c::claude() } else { c::codex() })
     };
     Frame::new().inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
         ui.set_width(ui.available_width());

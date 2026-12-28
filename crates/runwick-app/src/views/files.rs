@@ -185,7 +185,7 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui, cx: &Ctx, acts: &mut Vec<Act>) {
             ui.painter().rect_stroke(
                 resp.rect,
                 egui::CornerRadius::same(6),
-                egui::Stroke::new(1.0, c::LINE_STRONG),
+                egui::Stroke::new(1.0, c::line_strong()),
                 egui::StrokeKind::Inside,
             );
         }

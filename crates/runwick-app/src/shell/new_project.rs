@@ -8,9 +8,12 @@ use crate::client::HostKey;
 use crate::state::Modal;
 use crate::theme::{self, c, font, medium, ty};
 use egui::{CornerRadius, RichText, Vec2};
-use runwick_core::api::projects::{CreateFolder, Created, Project, ProjectKind, ProjectsCreate, folder_name_problem};
+use runwick_core::api::projects::{
+    CreateFolder, Created, Project, ProjectGroupsList, ProjectKind, ProjectsCreate, folder_name_problem,
+};
 use runwick_core::rpc::{RpcError, codes};
 use std::path::{Path, PathBuf};
+use uuid::Uuid;
 
 const TAKEN: &str = "이미 있는 폴더예요. 폴더 열기로 추가해 주세요";
 const OLD_HOST: &str = "실행 관리자가 이전 버전이에요. 업데이트 적용 후 다시 만들어 주세요";
@@ -43,10 +46,12 @@ pub struct State {
     /// The host's refusal of the last request.
     error: Option<String>,
     focus: bool,
+    /// The group the project is added to.
+    group: Option<Uuid>,
 }
 
 /// Open the dialog with an empty name, git on, and the place of the last opened project.
-pub fn open(app: &mut App) {
+pub fn open(app: &mut App, group: Option<Uuid>) {
     let st = &mut app.shell.new_project;
     st.name.clear();
     st.parent = None;
@@ -54,6 +59,7 @@ pub fn open(app: &mut App) {
     st.busy = false;
     st.error = None;
     st.focus = true;
+    st.group = group;
     app.ui.modal = Some(Modal::NewProject);
 }
 
@@ -106,6 +112,8 @@ fn finish(app: &mut App, res: Result<Created, RpcError>) {
                 app.ui.modal = None;
             }
             actions::select_opened(app, &made.opened);
+            let group = app.shell.new_project.group;
+            super::sidebar::join_group(app, &made.opened.project, group);
             if !made.opened.created {
                 // The new folder belongs to a project Runwick knew (it is inside its repository).
                 app.toast_info(&format!("새 폴더를 {} 프로젝트에 추가했어요", made.opened.project.name));
@@ -135,6 +143,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) -> bool {
         let list = q.data.map(|l| l.to_vec()).unwrap_or_default();
         app.shell.new_project.parent = Some(default_parent(&list, &runwick_core::paths::user_home()));
     }
+    let groups = app.hub.query::<ProjectGroupsList>(HostKey::Local, &()).data;
+    let groups = groups.as_deref().map(Vec::as_slice).unwrap_or_default();
     let (mut create, mut enter, mut cancel, mut pick) = (false, false, false, false);
     let composing = app.shell.keys.composing;
     let st = &mut app.shell.new_project;
@@ -144,7 +154,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) -> bool {
     let ready = !st.busy && blocked.is_none();
     let ((), close) = dialog(ctx, "new-project", 440.0, |ui| {
         dialog_title(ui, "새 프로젝트", Some("새 폴더를 만들고 프로젝트로 추가해요."));
-        ui.label(RichText::new("이름").font(medium(12.5)).color(c::TEXT_2));
+        ui.label(RichText::new("이름").font(medium(12.5)).color(c::text_2()));
         let te = ui.add(
             egui::TextEdit::singleline(&mut st.name)
                 .hint_text("new-project")
@@ -161,22 +171,22 @@ pub fn show(app: &mut App, ctx: &egui::Context) -> bool {
             enter = true;
         }
         ui.add_space(2.0);
-        ui.label(RichText::new("위치").font(medium(12.5)).color(c::TEXT_2));
+        ui.label(RichText::new("위치").font(medium(12.5)).color(c::text_2()));
         ui.horizontal(|ui| {
             const BUTTON: f32 = 64.0;
             // Reads like the name field and fills the row up to the button.
             let place = st.parent.as_deref().map(|p| data::tilde(&p.to_string_lossy())).unwrap_or_default();
             let field = ui.available_width() - BUTTON - ui.spacing().item_spacing.x;
             egui::Frame::new()
-                .fill(c::ROW)
+                .fill(c::row())
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(egui::Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_width(field - 20.0);
-                    ui.add(egui::Label::new(RichText::new(place).font(font(ty::BODY)).color(c::TEXT)).truncate());
+                    ui.add(egui::Label::new(RichText::new(place).font(font(ty::BODY)).color(c::text())).truncate());
                 });
-            let change = egui::Button::new(RichText::new("변경…").font(medium(ty::BODY)).color(c::TEXT))
-                .fill(c::CONTROL)
+            let change = egui::Button::new(RichText::new("변경…").font(medium(ty::BODY)).color(c::text()))
+                .fill(c::control())
                 .corner_radius(CornerRadius::same(theme::size::RADIUS_SM + 1))
                 .min_size(Vec2::new(BUTTON, 30.0));
             if ui.add(change).clicked() {
@@ -185,22 +195,34 @@ pub fn show(app: &mut App, ctx: &egui::Context) -> bool {
         });
         if let Some(t) = target(st).filter(|_| !st.name.trim().is_empty()) {
             let line = format!("만들 폴더: {}", data::tilde(&t.to_string_lossy()));
-            ui.add(egui::Label::new(RichText::new(line).font(font(ty::SMALL)).color(c::TEXT_3)).truncate());
+            ui.add(egui::Label::new(RichText::new(line).font(font(ty::SMALL)).color(c::text_3())).truncate());
+        }
+        if !groups.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("그룹").font(medium(12.5)).color(c::text_2()));
+                let name = |id| groups.iter().find(|g| Some(g.id) == id).map_or("그룹 없음", |g| g.name.as_str());
+                egui::ComboBox::from_id_salt("new-project-group").selected_text(name(st.group)).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut st.group, None, "그룹 없음");
+                    for g in groups {
+                        ui.selectable_value(&mut st.group, Some(g.id), &g.name);
+                    }
+                });
+            });
         }
         ui.checkbox(&mut st.git, RichText::new("git 저장소로 시작 (빈 첫 커밋 포함)").font(font(12.5)));
         if let Some(n) = notice(st) {
-            ui.add(egui::Label::new(RichText::new(n).font(font(ty::SMALL)).color(c::YELLOW)).wrap());
+            ui.add(egui::Label::new(RichText::new(n).font(font(ty::SMALL)).color(c::yellow())).wrap());
         }
         if let Some(msg) = &shown {
-            ui.add(egui::Label::new(RichText::new(msg).font(font(ty::SMALL)).color(c::ROSE)).wrap());
+            ui.add(egui::Label::new(RichText::new(msg).font(font(ty::SMALL)).color(c::rose())).wrap());
         }
         ui.add_space(6.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let label = if st.busy { "만드는 중…" } else { "만들기" };
             let b = ui.add_enabled(
                 ready,
-                egui::Button::new(RichText::new(label).font(medium(ty::BODY)).color(c::ON_EMBER))
-                    .fill(c::EMBER)
+                egui::Button::new(RichText::new(label).font(medium(ty::BODY)).color(c::on_ember()))
+                    .fill(c::ember())
                     .corner_radius(CornerRadius::same(6))
                     .min_size(Vec2::new(64.0, 30.0)),
             );
@@ -311,7 +333,7 @@ mod tests {
     #[test]
     fn a_created_project_closes_the_dialog_and_is_selected() {
         let mut app = App::offline(&egui::Context::default());
-        open(&mut app);
+        open(&mut app, None);
         assert_eq!(app.ui.modal, Some(Modal::NewProject));
         let made = created();
         let ws = WsKey { host: HostKey::Local, id: made.opened.workspace.id };
@@ -323,7 +345,7 @@ mod tests {
     #[test]
     fn a_refusal_stays_in_the_dialog() {
         let mut app = App::offline(&egui::Context::default());
-        open(&mut app);
+        open(&mut app, None);
         app.shell.new_project.busy = true;
         finish(&mut app, Err(RpcError::invalid("이미 있는 폴더예요. 폴더 열기로 추가해 주세요")));
         assert_eq!(app.ui.modal, Some(Modal::NewProject));
@@ -334,7 +356,7 @@ mod tests {
     #[test]
     fn an_old_host_asks_for_the_update() {
         let mut app = App::offline(&egui::Context::default());
-        open(&mut app);
+        open(&mut app, None);
         finish(&mut app, Err(RpcError::new(codes::UNKNOWN_METHOD, "unknown method: projects.create")));
         assert_eq!(
             app.shell.new_project.error.as_deref(),
@@ -346,7 +368,7 @@ mod tests {
     fn a_second_submit_while_busy_sends_nothing() {
         let dir = folder();
         let mut app = App::offline(&egui::Context::default());
-        open(&mut app);
+        open(&mut app, None);
         app.shell.new_project.parent = Some(dir.0.clone());
         assert!(!submit(&mut app), "an empty name");
         app.shell.new_project.name = "new-api".into();
@@ -360,7 +382,7 @@ mod tests {
         let dir = folder();
         std::fs::create_dir(dir.0.join("taken")).unwrap();
         let mut app = App::offline(&egui::Context::default());
-        open(&mut app);
+        open(&mut app, None);
         app.shell.new_project.parent = Some(dir.0.clone());
         app.shell.new_project.name = " taken ".into();
         assert_eq!(problem(&app.shell.new_project).as_deref(), Some("이미 있는 폴더예요. 폴더 열기로 추가해 주세요"));
@@ -370,12 +392,12 @@ mod tests {
     #[test]
     fn opening_again_starts_over_from_the_last_opened_project() {
         let mut app = App::offline(&egui::Context::default());
-        open(&mut app);
+        open(&mut app, None);
         app.shell.new_project.name = "old".into();
         app.shell.new_project.parent = Some(PathBuf::from("/x"));
         app.shell.new_project.git = false;
         app.shell.new_project.error = Some("e".into());
-        open(&mut app);
+        open(&mut app, None);
         let st = &app.shell.new_project;
         // No place yet: the dialog takes it from the projects list when it shows.
         assert_eq!((st.name.as_str(), st.parent.as_deref(), st.git, st.error.as_deref()), ("", None, true, None));
@@ -399,7 +421,7 @@ mod tests {
     #[test]
     fn joining_an_existing_project_says_so() {
         let mut app = App::offline(&egui::Context::default());
-        open(&mut app);
+        open(&mut app, None);
         let mut made = created();
         made.opened.created = false;
         finish(&mut app, Ok(made));

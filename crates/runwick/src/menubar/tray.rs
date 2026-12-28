@@ -31,6 +31,7 @@ const ICON_PNG: &[u8] = include_bytes!("../../../../assets/icons/tray@2x.png");
 const ID_OPEN: &str = "open";
 const ID_ACTIVITY: &str = "activity";
 const ID_QUIT: &str = "quit";
+const ID_SETTINGS: &str = "settings";
 const ID_HIDE: &str = "hide";
 const ID_ROW: &str = "row:";
 
@@ -152,6 +153,7 @@ impl Tray {
             ID_OPEN => None,
             ID_ACTIVITY => Some(OpenRequest::Activity),
             ID_QUIT => Some(OpenRequest::Quit),
+            ID_SETTINGS => Some(OpenRequest::Settings),
             other => match other.strip_prefix(ID_ROW).and_then(|s| s.parse().ok()) {
                 Some(session) => Some(OpenRequest::Session(session)),
                 None => return,
@@ -211,6 +213,7 @@ fn menu(view: &View) -> Menu {
     items.push(Box::new(sep()));
     items.push(Box::new(item(ID_OPEN, "Runwick 열기")));
     items.push(Box::new(item(ID_ACTIVITY, "전체 활동")));
+    items.push(Box::new(item(ID_SETTINGS, "설정…")));
     items.push(Box::new(item(ID_QUIT, "작업까지 종료…")));
     items.push(Box::new(sep()));
     items.push(Box::new(item(ID_HIDE, "메뉴 막대 아이콘 끄기")));

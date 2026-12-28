@@ -77,34 +77,26 @@ impl State {
 /// (backdrop click or Esc).
 pub fn dialog<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> (R, bool) {
     let frame = egui::Frame::new()
-        .fill(c::PANEL)
-        .stroke(egui::Stroke::new(1.0, c::LINE_STRONG))
+        .fill(c::panel())
+        .stroke(egui::Stroke::new(1.0, c::line_strong()))
         .corner_radius(CornerRadius::same(size::RADIUS_LG))
         .inner_margin(egui::Margin::same(20))
-        .shadow(egui::epaint::Shadow {
-            offset: [0, 18],
-            blur: 56,
-            spread: 0,
-            color: egui::Color32::from_black_alpha(130),
-        });
-    let resp = egui::Modal::new(egui::Id::unique(id))
-        .backdrop_color(egui::Color32::from_black_alpha(150))
-        .frame(frame)
-        .show(ctx, |ui| {
-            let w = width.min(ctx.content_rect().width() - 48.0);
-            ui.set_width(w);
-            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-            add(ui)
-        });
+        .shadow(egui::epaint::Shadow { offset: [0, 18], blur: 56, spread: 0, color: c::shade(130) });
+    let resp = egui::Modal::new(egui::Id::unique(id)).backdrop_color(c::shade(150)).frame(frame).show(ctx, |ui| {
+        let w = width.min(ctx.content_rect().width() - 48.0);
+        ui.set_width(w);
+        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+        add(ui)
+    });
     let close = resp.should_close();
     (resp.inner, close)
 }
 
 /// Title + optional description at the top of a dialog.
 pub fn dialog_title(ui: &mut egui::Ui, title: &str, desc: Option<&str>) {
-    ui.label(RichText::new(title).font(semibold(ty::PANEL_TITLE + 1.0)).color(c::TEXT_STRONG));
+    ui.label(RichText::new(title).font(semibold(ty::PANEL_TITLE + 1.0)).color(c::text_strong()));
     if let Some(d) = desc {
-        ui.add(egui::Label::new(RichText::new(d).font(font(12.5)).color(c::TEXT_2)).wrap());
+        ui.add(egui::Label::new(RichText::new(d).font(font(12.5)).color(c::text_2())).wrap());
     }
     ui.add_space(4.0);
 }
@@ -210,24 +202,24 @@ pub(super) fn show_session_chooser(
             let label = format!("{} — {}", tool.label(), line.text);
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, line.startable, on, &label));
             let bg = if on {
-                c::CONTROL
+                c::control()
             } else if resp.hovered() && line.startable {
-                c::PANEL_2
+                c::panel_2()
             } else {
-                c::ROW
+                c::row()
             };
             ui.painter().rect_filled(r, CornerRadius::same(8), bg);
             if on {
                 ui.painter().rect_stroke(
                     r,
                     CornerRadius::same(8),
-                    egui::Stroke::new(1.0, c::TEXT_3),
+                    egui::Stroke::new(1.0, c::text_3()),
                     egui::StrokeKind::Inside,
                 );
             }
             let badge = Rect::from_center_size(Pos2::new(r.left() + 26.0, r.center().y), Vec2::splat(28.0));
-            theme::paint_tool_badge(ui.painter(), badge, tool, c::CONTROL_HOVER);
-            let fg = if line.startable { c::TEXT_STRONG } else { c::TEXT_2 };
+            theme::paint_tool_badge(ui.painter(), badge, tool, c::control_hover());
+            let fg = if line.startable { c::text_strong() } else { c::text_2() };
             ui.painter().text(
                 Pos2::new(badge.right() + 12.0, r.center().y - 9.0),
                 Align2::LEFT_CENTER,
@@ -236,8 +228,8 @@ pub(super) fn show_session_chooser(
                 fg,
             );
             let col = match line.tone {
-                Tone::Neutral => c::TEXT_2,
-                Tone::Waiting => c::TEXT_3,
+                Tone::Neutral => c::text_2(),
+                Tone::Waiting => c::text_3(),
                 t => t.fg(),
             };
             ui.painter().text(
@@ -256,10 +248,10 @@ pub(super) fn show_session_chooser(
             }
         }
         ui.add_space(4.0);
-        ui.label(RichText::new("제목 (선택)").font(medium(12.0)).color(c::TEXT_3));
+        ui.label(RichText::new("제목 (선택)").font(medium(12.0)).color(c::text_3()));
         let te = ui.add(
             egui::TextEdit::singleline(&mut title)
-                .hint_text(RichText::new("비워 두면 자동으로 정해요").color(c::TEXT_3))
+                .hint_text(RichText::new("비워 두면 자동으로 정해요").color(c::text_3()))
                 .desired_width(f32::INFINITY)
                 .margin(egui::Margin::symmetric(10, 7)),
         );
@@ -275,8 +267,8 @@ pub(super) fn show_session_chooser(
                 let label = if starting.is_some() { "시작하는 중…" } else { "시작" };
                 let b = ui.add_enabled(
                     starting.is_none(),
-                    egui::Button::new(RichText::new(label).font(medium(ty::BODY)).color(c::ON_EMBER))
-                        .fill(c::EMBER)
+                    egui::Button::new(RichText::new(label).font(medium(ty::BODY)).color(c::on_ember()))
+                        .fill(c::ember())
                         .corner_radius(CornerRadius::same(6))
                         .min_size(Vec2::new(72.0, 30.0)),
                 );
@@ -287,7 +279,7 @@ pub(super) fn show_session_chooser(
                     cancel = true;
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(RichText::new("탭을 닫아도 실행은 계속돼요").font(font(12.0)).color(c::TEXT_3));
+                    ui.label(RichText::new("탭을 닫아도 실행은 계속돼요").font(font(12.0)).color(c::text_3()));
                 });
             });
         });
@@ -365,8 +357,8 @@ pub fn show_rename_modal(app: &mut App, ctx: &egui::Context, target: &RenameTarg
             let ok = !text.trim().is_empty() && Some(text.trim()) != current.as_deref();
             let b = ui.add_enabled(
                 ok,
-                egui::Button::new(RichText::new("저장").font(medium(ty::BODY)).color(c::ON_EMBER))
-                    .fill(c::EMBER)
+                egui::Button::new(RichText::new("저장").font(medium(ty::BODY)).color(c::on_ember()))
+                    .fill(c::ember())
                     .corner_radius(CornerRadius::same(6))
                     .min_size(Vec2::new(64.0, 30.0)),
             );
@@ -503,20 +495,20 @@ fn stop_confirm(app: &mut App, ctx: &egui::Context) {
             ),
         );
         egui::Frame::new()
-            .fill(c::ROW)
+            .fill(c::row())
             .corner_radius(CornerRadius::same(8))
             .inner_margin(egui::Margin::symmetric(12, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    theme::tool_badge(ui, info.session.tool, 22.0, c::CONTROL);
+                    theme::tool_badge(ui, info.session.tool, 22.0, c::control());
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(RichText::new(&info.session.title).font(medium(ty::BODY)).color(c::TEXT_STRONG));
+                        ui.label(RichText::new(&info.session.title).font(medium(ty::BODY)).color(c::text_strong()));
                         ui.label(
                             RichText::new(format!("{} · {ws_label}", info.session.tool.label()))
                                 .font(font(12.0))
-                                .color(c::TEXT_3),
+                                .color(c::text_3()),
                         );
                     });
                 });
@@ -525,7 +517,7 @@ fn stop_confirm(app: &mut App, ctx: &egui::Context) {
             ui.label(
                 egui::RichText::new("종료가 확인되면 이 세션을 보관해요. 기록은 계속 검색할 수 있어요.")
                     .font(font(12.0))
-                    .color(c::TEXT_2),
+                    .color(c::text_2()),
             );
         }
         if !choices.is_empty() {
@@ -533,7 +525,7 @@ fn stop_confirm(app: &mut App, ctx: &egui::Context) {
             ui.label(
                 RichText::new(format!("이 세션이 맡긴 작업자 {}개가 실행 중이에요", choices.len()))
                     .font(medium(12.5))
-                    .color(c::TEXT),
+                    .color(c::text()),
             );
             for (id, _, on) in choices.iter_mut() {
                 let Some(wk) = workers.iter().find(|w| w.session.id == *id) else { continue };
@@ -543,10 +535,10 @@ fn stop_confirm(app: &mut App, ctx: &egui::Context) {
                     on,
                     RichText::new(format!("{name} · {} 함께 종료", wk.session.tool.label()))
                         .font(font(12.5))
-                        .color(c::TEXT_2),
+                        .color(c::text_2()),
                 );
             }
-            ui.label(RichText::new("선택하지 않은 작업자는 계속 실행돼요.").font(font(12.0)).color(c::TEXT_3));
+            ui.label(RichText::new("선택하지 않은 작업자는 계속 실행돼요.").font(font(12.0)).color(c::text_3()));
         }
         ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -598,7 +590,7 @@ fn close_shell_confirm(app: &mut App, ctx: &egui::Context) {
             ),
         );
         if let Some(t) = &title {
-            ui.label(RichText::new(t).font(medium(ty::BODY)).color(c::TEXT_STRONG));
+            ui.label(RichText::new(t).font(medium(ty::BODY)).color(c::text_strong()));
         }
         if expected.is_none() && ask.run.is_some() {
             ui.label("실행이 바뀌었어요. 종료하려면 취소하고 현재 실행을 다시 선택해 주세요.");

@@ -69,7 +69,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn not_connected(app: &mut App, ui: &mut egui::Ui) {
-    ui.label(RichText::new("아직 연결된 저장소가 없어요").font(medium(ty::BODY)).color(c::TEXT_STRONG));
+    ui.label(RichText::new("아직 연결된 저장소가 없어요").font(medium(ty::BODY)).color(c::text_strong()));
     let gh = app.hub.query::<SyncGhStatus>(HOST, &());
     match (gh.data.as_deref(), gh.error) {
         (Some(g), _) if g.logged_in => status_line(
@@ -94,18 +94,18 @@ fn not_connected(app: &mut App, ui: &mut egui::Ui) {
         ui.label(
             RichText::new("이미 다른 컴퓨터에서 쓰던 저장소를 고르면 그 기록을 가져와요")
                 .font(font(12.0))
-                .color(c::TEXT_3),
+                .color(c::text_3()),
         );
     });
 }
 
 fn connected(app: &mut App, ui: &mut egui::Ui, s: &SyncStatus, repo: &RepoRef) {
     ui.horizontal(|ui| {
-        ui.label(icon(icons::FOLDER_GIT_2, 16.0, c::TEXT_2));
-        ui.label(RichText::new(&repo.display).font(semibold(ty::BODY)).color(c::TEXT_STRONG));
+        ui.label(icon(icons::FOLDER_GIT_2, 16.0, c::text_2()));
+        ui.label(RichText::new(&repo.display).font(semibold(ty::BODY)).color(c::text_strong()));
         fmt::device_badge(ui, &repo.branch, false).on_hover_text("동기화 브랜치");
     });
-    theme::truncated(ui, &repo.url, mono(11.5), c::TEXT_3);
+    theme::truncated(ui, &repo.url, mono(11.5), c::text_3());
     let (tone, chip, text) = describe(s);
     status_line(ui, tone, chip, &text);
     if let (Some(a), Some(b)) = (s.ahead, s.behind)
@@ -114,7 +114,7 @@ fn connected(app: &mut App, ui: &mut egui::Ui, s: &SyncStatus, repo: &RepoRef) {
         ui.label(
             RichText::new(format!("올리지 못한 커밋 {a}개 · 아직 받지 않은 커밋 {b}개"))
                 .font(font(ty::SMALL))
-                .color(c::TEXT_3),
+                .color(c::text_3()),
         );
     }
     ui.horizontal(|ui| {
@@ -189,14 +189,14 @@ fn auto(app: &mut App, ui: &mut egui::Ui, a: AutoSync) {
     crate::views::settings::general::divider(ui);
     ui.horizontal(|ui| {
         let mut on = a.enabled;
-        ui.label(RichText::new("변경이 생기면 자동으로 동기화").font(font(ty::BODY)).color(c::TEXT));
+        ui.label(RichText::new("변경이 생기면 자동으로 동기화").font(font(ty::BODY)).color(c::text()));
         if crate::views::settings::general::toggle(ui, &mut on, "자동 동기화") {
             set_auto(app, AutoSync { enabled: on, ..a });
         }
     });
     if a.enabled {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("최대").font(font(12.5)).color(c::TEXT_2));
+            ui.label(RichText::new("최대").font(font(12.5)).color(c::text_2()));
             let labels: Vec<String> = AUTO_INTERVALS
                 .iter()
                 .map(|m| if *m >= 60 { format!("{}시간", m / 60) } else { format!("{m}분") })
@@ -206,14 +206,14 @@ fn auto(app: &mut App, ui: &mut egui::Ui, a: AutoSync) {
             if let Some(i) = theme::segmented(ui, &segs, cur, 26.0) {
                 set_auto(app, AutoSync { interval_min: AUTO_INTERVALS[i], ..a });
             }
-            ui.label(RichText::new("마다").font(font(12.5)).color(c::TEXT_2));
+            ui.label(RichText::new("마다").font(font(12.5)).color(c::text_2()));
         });
     }
     ui.add(
         egui::Label::new(
             RichText::new("켜 두면 변경을 정해진 간격보다 자주 올리지 않고, 가끔 다른 컴퓨터의 변경도 받아요. Runwick을 끌 때 남은 변경도 올려요.")
                 .font(font(ty::SMALL))
-                .color(c::TEXT_3),
+                .color(c::text_3()),
         )
         .wrap(),
     );
@@ -232,13 +232,13 @@ fn report(ui: &mut egui::Ui, r: &SyncReport) {
     ui.label(
         RichText::new(format!("마지막 동기화 결과 · {}", fmt::when_full(r.finished_at)))
             .font(medium(12.5))
-            .color(c::TEXT_2),
+            .color(c::text_2()),
     );
     let line = |ui: &mut egui::Ui, head: &str, list: &[KindCount]| {
         let text = if list.is_empty() { "없음".to_string() } else { counts_text(list) };
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(head).font(medium(12.0)).color(c::TEXT_3));
-            ui.label(RichText::new(text).font(font(12.5)).color(c::TEXT));
+            ui.label(RichText::new(head).font(medium(12.0)).color(c::text_3()));
+            ui.label(RichText::new(text).font(font(12.5)).color(c::text()));
         });
     };
     line(ui, "가져옴", &r.imported);
@@ -247,24 +247,26 @@ fn report(ui: &mut egui::Ui, r: &SyncReport) {
         ui.label(
             RichText::new(format!("다른 컴퓨터가 같은 때 올려서 {}번 만에 마쳤어요", r.attempts))
                 .font(font(ty::SMALL))
-                .color(c::TEXT_3),
+                .color(c::text_3()),
         );
     }
     for cf in &r.conflicts {
         ui.horizontal_wrapped(|ui| {
             theme::chip(ui, Tone::Check, cf.kind.label());
-            ui.label(RichText::new(&cf.title).font(medium(12.5)).color(c::TEXT_STRONG));
-            ui.label(RichText::new(&cf.resolution).font(font(12.5)).color(c::TEXT_2));
+            ui.label(RichText::new(&cf.title).font(medium(12.5)).color(c::text_strong()));
+            ui.label(RichText::new(&cf.resolution).font(font(12.5)).color(c::text_2()));
         });
     }
     if !r.skipped.is_empty() {
         egui::CollapsingHeader::new(
-            RichText::new(format!("읽지 못해 그대로 둔 파일 {}개", r.skipped.len())).font(font(12.5)).color(c::YELLOW),
+            RichText::new(format!("읽지 못해 그대로 둔 파일 {}개", r.skipped.len()))
+                .font(font(12.5))
+                .color(c::yellow()),
         )
         .id_salt("sync-skipped")
         .show(ui, |ui| {
             for s in &r.skipped {
-                theme::truncated(ui, s, mono(11.5), c::TEXT_2);
+                theme::truncated(ui, s, mono(11.5), c::text_2());
             }
         });
     }
@@ -282,27 +284,27 @@ fn unlinked(app: &mut App, ui: &mut egui::Ui) {
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(icon(icons::UNLINK, 14.0, c::YELLOW));
-            ui.label(RichText::new("이 컴퓨터에 연결된 폴더 없음").font(medium(ty::BODY)).color(c::TEXT_STRONG));
+            ui.label(icon(icons::UNLINK, 14.0, c::yellow()));
+            ui.label(RichText::new("이 컴퓨터에 연결된 폴더 없음").font(medium(ty::BODY)).color(c::text_strong()));
         });
         ui.label(
             RichText::new("기록은 그대로 읽을 수 있어요. 같은 저장소를 이 컴퓨터에서 열면 자동으로 연결돼요.")
                 .font(font(ty::SMALL))
-                .color(c::TEXT_3),
+                .color(c::text_3()),
         );
         for p in list.iter() {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - 110.0).max(120.0));
-                    theme::truncated(ui, &p.name, medium(ty::BODY), c::TEXT);
+                    theme::truncated(ui, &p.name, medium(ty::BODY), c::text());
                     let where_ = if p.elsewhere.is_empty() {
                         p.remote_url.clone().unwrap_or_default()
                     } else {
                         p.elsewhere.join(" · ")
                     };
                     if !where_.is_empty() {
-                        theme::truncated(ui, crate::shell::data::tilde(&where_), mono(11.5), c::TEXT_3);
+                        theme::truncated(ui, crate::shell::data::tilde(&where_), mono(11.5), c::text_3());
                     }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -331,20 +333,20 @@ fn history(app: &mut App, ui: &mut egui::Ui) {
     let q = app.hub.query::<SyncHistory>(HOST, &());
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("동기화 기록").font(medium(ty::BODY)).color(c::TEXT_STRONG));
+        ui.label(RichText::new("동기화 기록").font(medium(ty::BODY)).color(c::text_strong()));
         match (q.data.as_deref().map(Vec::as_slice), q.error) {
             (Some([]), _) => {
-                ui.label(RichText::new("아직 기록이 없어요").font(font(12.5)).color(c::TEXT_3));
+                ui.label(RichText::new("아직 기록이 없어요").font(font(12.5)).color(c::text_3()));
             }
             (Some(list), _) => {
                 for cm in list {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(fmt::when_full(cm.at)).font(font(12.0)).color(c::TEXT_3));
+                        ui.label(RichText::new(fmt::when_full(cm.at)).font(font(12.0)).color(c::text_3()));
                         fmt::device_badge(ui, &cm.device, false);
                         let rest = cm.summary.splitn(3, " · ").nth(2).unwrap_or(&cm.summary).to_string();
-                        theme::truncated(ui, rest, font(12.5), c::TEXT);
+                        theme::truncated(ui, rest, font(12.5), c::text());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(&cm.id).font(mono(11.0)).color(c::TEXT_OFF));
+                            ui.label(RichText::new(&cm.id).font(mono(11.0)).color(c::text_off()));
                         });
                     });
                 }
@@ -366,12 +368,12 @@ pub fn dialogs(app: &mut App, ctx: &egui::Context) {
             "동기화 연결을 끊을까요?",
             Some("이 컴퓨터의 기록과 GitHub 저장소는 그대로 남아요. 이 컴퓨터만 더 이상 올리고 받지 않아요."),
         );
-        egui::Frame::new().fill(c::ROW).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+        egui::Frame::new().fill(c::row()).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
                 RichText::new("올리지 않은 변경이 있으면 저장소에는 없지만, 이 컴퓨터 기록에는 그대로 있어요. 나중에 다시 연결하면 합쳐요.")
                     .font(font(12.5))
-                    .color(c::TEXT_2),
+                    .color(c::text_2()),
             );
         });
         ui.add_space(6.0);

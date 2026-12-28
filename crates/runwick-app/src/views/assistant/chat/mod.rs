@@ -392,7 +392,7 @@ pub fn show_waiting(app: &mut App, ui: &mut egui::Ui, rect: Rect, session: Sessi
         None => "대화를 불러오는 중…".into(),
     };
     ui.scope_builder(UiBuilder::new().max_rect(rect.shrink(20.0)), |ui| {
-        ui.add(egui::Label::new(RichText::new(text).font(font(ty::BODY)).color(c::TEXT_3)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).font(font(ty::BODY)).color(c::text_3())).wrap());
     });
 }
 
@@ -423,7 +423,7 @@ fn show_chat(app: &mut App, ui: &mut egui::Ui, rect: Rect, conv: &SessionInfo, a
     if chat.failed.is_some() {
         ui.ctx().request_repaint_after(RETRY);
     }
-    ui.painter().rect_filled(rect, 0.0, c::DOC);
+    ui.painter().rect_filled(rect, 0.0, c::doc());
     let ask = chat.asks().cloned();
     let permission = ask.as_ref().filter(|a| a.questions.is_empty());
     let asked = permission.map(|ask| Asked { session: id, tool: conv.session.tool, ask });
@@ -478,8 +478,8 @@ fn seen(app: &mut App, ui: &egui::Ui, conv: &SessionInfo) {
 
 /// A small button with a text, as used by the parts of the chat.
 fn chip(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let button = egui::Button::new(RichText::new(text).font(font(12.5)).color(c::TEXT_2))
-        .fill(c::ROW)
+    let button = egui::Button::new(RichText::new(text).font(font(12.5)).color(c::text_2()))
+        .fill(c::row())
         .corner_radius(theme::size::RADIUS + 5)
         .min_size(Vec2::new(0.0, 28.0));
     ui.add(button)

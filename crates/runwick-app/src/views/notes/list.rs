@@ -192,7 +192,7 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) {
         create(app);
     }
     widgets::menu_sep(ui);
-    ui.label(egui::RichText::new("노트 열기").font(font(12.0)).color(c::TEXT_3));
+    ui.label(egui::RichText::new("노트 열기").font(font(12.0)).color(c::text_3()));
     let q = project_list(app, project);
     let Some(notes) = q.data else {
         let text = q.error.map_or_else(|| "노트를 불러오고 있어요…".to_string(), |e| e.message);
@@ -310,23 +310,23 @@ fn note_row(app: &mut App, ui: &mut egui::Ui, project: ProjectId, note: &Note) -
     let resp = widgets::row(ui, ROW_HEIGHT, selected, &title).interact(egui::Sense::click_and_drag());
     let r = resp.rect;
     let icon = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.top() + 7.0), Vec2::splat(20.0));
-    let icon_color = if selected { c::TEXT_STRONG } else { c::TEXT_2 };
+    let icon_color = if selected { c::text_strong() } else { c::text_2() };
     ui.painter().text(icon.center(), Align2::CENTER_CENTER, crate::icons::FILE_TEXT, icon_font(14.0), icon_color);
     let text_x = icon.right() + 8.0;
     let title_rect = Rect::from_min_max(Pos2::new(text_x, r.top() + 5.0), Pos2::new(r.right() - 8.0, r.top() + 24.0));
-    let cut = widgets::paint_clipped(ui, title_rect, &title, font(13.0), c::TEXT_STRONG, true);
+    let cut = widgets::paint_clipped(ui, title_rect, &title, font(13.0), c::text_strong(), true);
     let meta_rect = Rect::from_min_max(Pos2::new(text_x, r.top() + 23.0), Pos2::new(r.right() - 8.0, r.top() + 40.0));
     // The edit time stays whole; only the body line gives way.
     let edited_w = widgets::text_width(ui, &edited, font(11.5));
     let line_rect = meta_rect.with_max_x((meta_rect.right() - edited_w).max(meta_rect.left()));
-    let mut job = egui::text::LayoutJob::simple_singleline(first_line, font(11.5), c::TEXT_3);
+    let mut job = egui::text::LayoutJob::simple_singleline(first_line, font(11.5), c::text_3());
     job.wrap = egui::text::TextWrapping::truncate_at_width(line_rect.width());
     let line = ui.painter().layout_job(job);
     let line_w = line.size().x;
     let y = line_rect.center().y - line.size().y / 2.0;
-    ui.painter().with_clip_rect(line_rect.expand2(Vec2::new(0.0, 4.0))).galley(Pos2::new(text_x, y), line, c::TEXT_3);
+    ui.painter().with_clip_rect(line_rect.expand2(Vec2::new(0.0, 4.0))).galley(Pos2::new(text_x, y), line, c::text_3());
     let edited_rect = meta_rect.with_min_x(meta_rect.left() + line_w);
-    widgets::paint_clipped(ui, edited_rect, &edited, font(11.5), c::TEXT_3, true);
+    widgets::paint_clipped(ui, edited_rect, &edited, font(11.5), c::text_3(), true);
 
     resp.dnd_set_drag_payload(Drag { project, id: note.id });
     let mut drop = None;
@@ -376,7 +376,9 @@ pub fn timeline_list(app: &mut App, ui: &mut egui::Ui, project: ProjectId) {
         let mut notes: Vec<_> = notes.iter().collect();
         notes.sort_by_key(|n| std::cmp::Reverse(n.updated_at));
         if notes.is_empty() {
-            ui.label(egui::RichText::new("다음에 이어갈 내용을 노트로 남겨 보세요.").font(font(12.5)).color(c::TEXT_3));
+            ui.label(
+                egui::RichText::new("다음에 이어갈 내용을 노트로 남겨 보세요.").font(font(12.5)).color(c::text_3()),
+            );
         }
         for note in notes.iter().take(5) {
             // One row per note: title, then when it was edited, with 열기 at the right edge.
@@ -386,10 +388,10 @@ pub fn timeline_list(app: &mut App, ui: &mut egui::Ui, project: ProjectId) {
                     if theme::link_button(ui, "열기").clicked() {
                         open(app, note.id);
                     }
-                    ui.label(egui::RichText::new(ago).font(font(11.5)).color(c::TEXT_3));
+                    ui.label(egui::RichText::new(ago).font(font(11.5)).color(c::text_3()));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let title = ui.add(
-                            egui::Label::new(egui::RichText::new(&note.title).font(font(12.5)).color(c::TEXT))
+                            egui::Label::new(egui::RichText::new(&note.title).font(font(12.5)).color(c::text()))
                                 .truncate()
                                 .sense(egui::Sense::click()),
                         );
@@ -417,7 +419,9 @@ pub(super) fn delete_dialog(app: &mut App, ctx: &egui::Context) {
     let ((), close) = dialog(ctx, "delete-note", 400.0, |ui| {
         dialog_title(ui, "노트를 삭제할까요?", Some(&format!("‘{title}’ 노트를 삭제해요. 열린 노트 탭도 닫혀요.")));
         if unsaved {
-            ui.label(egui::RichText::new("아직 저장하지 않은 내용도 함께 삭제해요.").font(font(12.0)).color(c::YELLOW));
+            ui.label(
+                egui::RichText::new("아직 저장하지 않은 내용도 함께 삭제해요.").font(font(12.0)).color(c::yellow()),
+            );
         }
         ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

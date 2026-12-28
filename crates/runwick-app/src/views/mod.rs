@@ -100,7 +100,7 @@ pub fn placeholder(ui: &mut egui::Ui, title: &str) {
     use crate::theme::{c, font, semibold, ty};
     ui.add_space(24.0);
     ui.vertical_centered(|ui| {
-        ui.label(egui::RichText::new(title).font(semibold(ty::PANEL_TITLE)).color(c::TEXT_STRONG));
-        ui.label(egui::RichText::new("준비 중인 화면이에요").font(font(ty::BODY)).color(c::TEXT_3));
+        ui.label(egui::RichText::new(title).font(semibold(ty::PANEL_TITLE)).color(c::text_strong()));
+        ui.label(egui::RichText::new("준비 중인 화면이에요").font(font(ty::BODY)).color(c::text_3()));
     });
 }

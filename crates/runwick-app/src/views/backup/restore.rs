@@ -54,20 +54,20 @@ fn row(ui: &mut egui::Ui, glyph: &str, title: &str, desc: &str) -> egui::Respons
     let t = title.to_string();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, &t));
     if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(10), c::ROW);
+        ui.painter().rect_filled(rect, CornerRadius::same(10), c::row());
     }
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect.shrink2(Vec2::new(14.0, 6.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    child.label(icon(glyph, 15.0, c::TEXT_2));
+    child.label(icon(glyph, 15.0, c::text_2()));
     child.vertical(|ui| {
-        ui.label(RichText::new(title).font(medium(ty::BODY)).color(c::TEXT_STRONG));
-        ui.label(RichText::new(desc).font(font(12.0)).color(c::TEXT_3));
+        ui.label(RichText::new(title).font(medium(ty::BODY)).color(c::text_strong()));
+        ui.label(RichText::new(desc).font(font(12.0)).color(c::text_3()));
     });
     child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.label(icon(icons::CHEVRON_RIGHT, 12.0, c::TEXT_3));
+        ui.label(icon(icons::CHEVRON_RIGHT, 12.0, c::text_3()));
     });
     theme::focus_ring(ui, &resp, CornerRadius::same(10));
     resp
@@ -76,7 +76,7 @@ fn row(ui: &mut egui::Ui, glyph: &str, title: &str, desc: &str) -> egui::Respons
 pub fn entry(app: &mut App, ui: &mut egui::Ui) {
     section_title(ui, "가져오기와 복구", None);
     let connected = app.hub.query::<SyncStatusGet>(HOST, &()).data.is_some_and(|s| s.repo.is_some());
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
+    egui::Frame::new().fill(c::panel()).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
         let desc = if connected {
@@ -142,7 +142,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         );
         let name =
             std::path::Path::new(&d.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        theme::truncated(ui, name, mono(12.0), c::TEXT_2);
+        theme::truncated(ui, name, mono(12.0), c::text_2());
         match &d.step {
             Step::Checking if d.error.is_none() => {
                 working(ui, "백업을 확인하고 있어요", "해시와 서명 확인 → 따로 풀기 → 개수 세기")
@@ -158,21 +158,23 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     "Runwick이 복구한 기록으로 다시 시작해요. 잠시 후 다시 연결돼요.",
                 );
                 ui.label(
-                    RichText::new("이전 데이터는 날짜가 붙은 백업으로 남겨 두었어요").font(font(12.5)).color(c::TEXT_2),
+                    RichText::new("이전 데이터는 날짜가 붙은 백업으로 남겨 두었어요")
+                        .font(font(12.5))
+                        .color(c::text_2()),
                 );
-                theme::truncated(ui, crate::shell::data::tilde(&r.kept), mono(11.5), c::TEXT_3);
+                theme::truncated(ui, crate::shell::data::tilde(&r.kept), mono(11.5), c::text_3());
             }
         }
         if let Some(e) = &d.error {
             egui::Frame::new()
-                .fill(c::ROSE_BG)
+                .fill(c::rose_bg())
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(icon(icons::CIRCLE_ALERT, 13.0, c::ROSE));
-                        ui.label(RichText::new(e).font(font(12.5)).color(c::TEXT));
+                        ui.label(icon(icons::CIRCLE_ALERT, 13.0, c::rose()));
+                        ui.label(RichText::new(e).font(font(12.5)).color(c::text()));
                     });
                 });
         }
@@ -228,10 +230,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 fn working(ui: &mut egui::Ui, title: &str, detail: &str) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.add(egui::Spinner::new().size(16.0).color(c::TEXT_2));
+        ui.add(egui::Spinner::new().size(16.0).color(c::text_2()));
         ui.vertical(|ui| {
-            ui.label(RichText::new(title).font(medium(ty::BODY)).color(c::TEXT_STRONG));
-            ui.label(RichText::new(detail).font(font(12.5)).color(c::TEXT_3));
+            ui.label(RichText::new(title).font(medium(ty::BODY)).color(c::text_strong()));
+            ui.label(RichText::new(detail).font(font(12.5)).color(c::text_3()));
         });
     });
     ui.add_space(6.0);
@@ -251,7 +253,7 @@ fn preview(
             theme::chip(ui, Tone::Running, "이 컴퓨터의 서명 확인함");
         }
         let when = p.item.created_at.map(fmt::when_full).unwrap_or_else(|| "만든 시각 확인 불가".into());
-        ui.label(RichText::new(when).font(semibold(ty::BODY)).color(c::TEXT_STRONG));
+        ui.label(RichText::new(when).font(semibold(ty::BODY)).color(c::text_strong()));
         if let Some(dev) = &p.item.device {
             fmt::device_badge(ui, dev, p.item.copy);
         }
@@ -259,31 +261,33 @@ fn preview(
     counts_table(ui, "restore-counts", &[("백업", &p.in_backup), ("지금", &p.now)]);
     for k in &p.kept {
         ui.horizontal_wrapped(|ui| {
-            ui.label(icon(icons::LOCK, 11.0, c::TEXT_3));
-            ui.label(RichText::new(k).font(font(12.5)).color(c::TEXT_2));
+            ui.label(icon(icons::LOCK, 11.0, c::text_3()));
+            ui.label(RichText::new(k).font(font(12.5)).color(c::text_2()));
         });
     }
     if !p.projects.is_empty() {
         ui.add(
             egui::Label::new(
-                RichText::new(format!("백업의 프로젝트: {}", p.projects.join(", "))).font(font(12.5)).color(c::TEXT_2),
+                RichText::new(format!("백업의 프로젝트: {}", p.projects.join(", ")))
+                    .font(font(12.5))
+                    .color(c::text_2()),
             )
             .wrap(),
         );
     }
     if let Some(why) = &p.unsigned {
         egui::Frame::new()
-            .fill(c::YELLOW_BG)
+            .fill(c::yellow_bg())
             .corner_radius(CornerRadius::same(8))
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(icon(icons::SHIELD, 13.0, c::YELLOW));
+                    ui.label(icon(icons::SHIELD, 13.0, c::yellow()));
                     ui.label(
                         RichText::new("서명을 확인할 수 없는 백업이에요")
                             .font(medium(12.5))
-                            .color(c::TEXT_STRONG),
+                            .color(c::text_strong()),
                     );
                 });
                 ui.add(
@@ -292,7 +296,7 @@ fn preview(
                             "{why}. 이 컴퓨터에서 직접 만든 백업이 맞을 때만 복구하세요. 누군가 바꿔 둔 파일이면 기록이 그 내용으로 바뀌어요."
                         ))
                         .font(font(12.5))
-                        .color(c::TEXT_2),
+                        .color(c::text_2()),
                     )
                     .wrap(),
                 );
@@ -304,13 +308,13 @@ fn preview(
         blockers.push(format!("저장하지 않은 문서가 {unsaved}개 있어요. 저장하거나 닫은 뒤에 바꿀 수 있어요"));
     }
     if blockers.is_empty() {
-        egui::Frame::new().fill(c::NAV).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+        egui::Frame::new().fill(c::nav()).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add(
                 egui::Label::new(
                     RichText::new("바꾸기 전에 지금 데이터를 날짜가 붙은 백업으로 먼저 보관해요. 복구한 세션은 기록으로만 보이고 자동으로 다시 실행하지 않아요. 바꾸다 실패하면 지금 데이터를 그대로 써요.")
                         .font(font(12.5))
-                        .color(c::TEXT_2),
+                        .color(c::text_2()),
                 )
                 .wrap(),
             );
@@ -320,14 +324,14 @@ fn preview(
                     egui::Label::new(
                         RichText::new("GitHub 동기화가 연결되어 있어요. 다음 동기화에서는 복구한 기록이 우선해요. 다른 컴퓨터에서 더 나중에 바뀐 같은 기록은 '겹친 변경'에 남기고, 복구 뒤에 다른 컴퓨터에서 새로 생긴 기록은 함께 받아요.")
                             .font(font(12.5))
-                            .color(c::TEXT_2),
+                            .color(c::text_2()),
                     )
                     .wrap(),
                 );
             }
         });
     } else {
-        ui.label(RichText::new("지금은 둘러보기만 할 수 있어요").font(medium(12.5)).color(c::YELLOW));
+        ui.label(RichText::new("지금은 둘러보기만 할 수 있어요").font(medium(12.5)).color(c::yellow()));
         for b in &blockers {
             status_line(ui, Tone::Check, "보류", b);
         }

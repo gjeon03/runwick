@@ -316,21 +316,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let area = egui::Modal::default_area(egui::Id::unique("palette"))
         .anchor(Align2::CENTER_TOP, Vec2::new(0.0, size::TITLEBAR + 12.0));
     let frame = egui::Frame::new()
-        .fill(c::PANEL_2)
-        .stroke(egui::Stroke::new(1.0, c::LINE_STRONG))
+        .fill(c::panel_2())
+        .stroke(egui::Stroke::new(1.0, c::line_strong()))
         .corner_radius(CornerRadius::same(size::RADIUS_LG))
         .inner_margin(egui::Margin::same(8))
-        .shadow(egui::epaint::Shadow {
-            offset: [0, 18],
-            blur: 56,
-            spread: 0,
-            color: egui::Color32::from_black_alpha(130),
-        });
-    let resp = egui::Modal::new(egui::Id::unique("palette"))
-        .area(area)
-        .backdrop_color(egui::Color32::from_black_alpha(90))
-        .frame(frame)
-        .show(ctx, |ui| {
+        .shadow(egui::epaint::Shadow { offset: [0, 18], blur: 56, spread: 0, color: c::shade(130) });
+    let resp = egui::Modal::new(egui::Id::unique("palette")).area(area).backdrop_color(c::shade(90)).frame(frame).show(
+        ctx,
+        |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
             let st = &mut app.shell.palette;
@@ -352,7 +345,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             ui.add_space(6.0);
             if n == 0 {
                 ui.add_space(8.0);
-                ui.label(RichText::new(format!("‘{q}’와 맞는 항목이 없어요")).font(font(12.5)).color(c::TEXT_3));
+                ui.label(RichText::new(format!("‘{q}’와 맞는 항목이 없어요")).font(font(12.5)).color(c::text_3()));
                 ui.add_space(8.0);
                 return;
             }
@@ -370,21 +363,21 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     }
                     let on = row == app.shell.palette.sel;
                     if on {
-                        ui.painter().rect_filled(r, CornerRadius::same(7), c::CONTROL);
+                        ui.painter().rect_filled(r, CornerRadius::same(7), c::control());
                         if scroll {
                             ui.scroll_to_rect(r, None);
                         }
                     }
                     let badge = Rect::from_center_size(Pos2::new(r.left() + 22.0, r.center().y), Vec2::splat(24.0));
                     match e.mark {
-                        Mark::Tool(tool) => theme::paint_tool_badge(ui.painter(), badge, tool, c::CONTROL_HOVER),
+                        Mark::Tool(tool) => theme::paint_tool_badge(ui.painter(), badge, tool, c::control_hover()),
                         Mark::Icon(g) => {
                             ui.painter().rect_filled(
                                 badge,
                                 CornerRadius::same(5),
-                                if on { c::CONTROL_HOVER } else { c::ROW },
+                                if on { c::control_hover() } else { c::row() },
                             );
-                            ui.painter().text(badge.center(), Align2::CENTER_CENTER, g, icon_font(13.0), c::TEXT);
+                            ui.painter().text(badge.center(), Align2::CENTER_CENTER, g, icon_font(13.0), c::text());
                         }
                     }
                     let hint_w =
@@ -393,12 +386,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         Pos2::new(badge.right() + 12.0, r.top() + 5.0),
                         Pos2::new(r.right() - hint_w - 8.0, r.top() + 23.0),
                     );
-                    widgets::paint_clipped(ui, tr, &e.title, medium(13.0), c::TEXT_STRONG, true);
+                    widgets::paint_clipped(ui, tr, &e.title, medium(13.0), c::text_strong(), true);
                     let sr = Rect::from_min_max(
                         Pos2::new(badge.right() + 12.0, r.top() + 23.0),
                         Pos2::new(r.right() - hint_w - 8.0, r.top() + 39.0),
                     );
-                    widgets::paint_clipped(ui, sr, &e.sub, font(12.0), c::TEXT_3, true);
+                    widgets::paint_clipped(ui, sr, &e.sub, font(12.0), c::text_3(), true);
                     if !e.hint.is_empty() {
                         let f = font(11.5);
                         ui.painter().text(
@@ -406,7 +399,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             Align2::RIGHT_CENTER,
                             e.hint,
                             f,
-                            c::TEXT_3,
+                            c::text_3(),
                         );
                     }
                     if resp.clicked() {
@@ -419,10 +412,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 ui.add_space(6.0);
                 for t in ["↑↓ 이동", "Enter 열기", "Esc 닫기"] {
-                    ui.label(RichText::new(t).font(font(11.5)).color(c::TEXT_OFF));
+                    ui.label(RichText::new(t).font(font(11.5)).color(c::text_off()));
                 }
             });
-        });
+        },
+    );
     if let Some((_, idx)) = run.and_then(|row| ranked.get(row)) {
         let action = all[*idx].action.clone();
         close(app, ctx);
@@ -441,8 +435,8 @@ fn perform(app: &mut App, a: Action) {
         Action::Assistant => crate::views::assistant::toggle(app),
         Action::Note(id) => crate::views::notes::open(app, id),
         Action::NewSession => actions::new_session(app),
-        Action::OpenFolder => actions::open_folder_dialog(app),
-        Action::NewProject => super::new_project::open(app),
+        Action::OpenFolder => actions::open_folder_dialog(app, None),
+        Action::NewProject => super::new_project::open(app, None),
         Action::Import => super::import::open(app),
         Action::Settings => actions::open_settings(app, None),
         Action::History => {

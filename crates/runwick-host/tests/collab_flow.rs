@@ -1151,6 +1151,17 @@ async fn an_agents_split_waits_until_the_person_allows_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agents_split_is_not_asked_about_when_everything_is_allowed() {
+    let t = T::new();
+    t.ask_first(false);
+    let (ws, dir) = t.repo();
+    let parent = t.parent(ws).await;
+    let made = t.call_as::<CollabDelegate>(Some(parent), split_work(parent, "feat/apart")).await.unwrap();
+    assert_ne!(made.worker.session.workspace_id, ws);
+    assert_eq!(worktrees(&dir), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refused_split_makes_nothing_and_tells_the_agent_to_stay() {
     let t = T::new();
     let (ws, dir) = t.repo();

@@ -162,11 +162,12 @@ impl HostTerm {
         if let Some(c) = self.term.colors()[index.min(COLOR_COUNT - 1)] {
             return c;
         }
+        let scheme = if crate::prefs::light() { &palette::LIGHT } else { &palette::DARK };
         let hex = match index {
-            0..=255 => palette::indexed(index as u8),
-            i if i == NamedColor::Background as usize => palette::BACKGROUND,
-            i if i == NamedColor::Cursor as usize => palette::CURSOR,
-            _ => palette::FOREGROUND,
+            0..=255 => palette::indexed(index as u8, scheme),
+            i if i == NamedColor::Background as usize => scheme.background,
+            i if i == NamedColor::Cursor as usize => scheme.cursor,
+            _ => scheme.foreground,
         };
         let (r, g, b) = palette::rgb(hex);
         Rgb { r, g, b }

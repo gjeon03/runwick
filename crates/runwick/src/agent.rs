@@ -252,7 +252,7 @@ fn delegate(me: SessionId, a: DelegateArgs) -> Result<i32, Fail> {
     let prompt = read_arg(a.task)?;
     if a.split.is_some() {
         eprintln!(
-            "Runwick 창에서 폴더 분리를 허용할 때까지 기다려요 / waiting for the person to allow a separate folder"
+            "폴더를 나누고 있어요. 확인을 켜 두었으면 창에서 허용할 때까지 기다려요 / making a separate folder (after the person allowed it, if Runwick asks)"
         );
     }
     let d = c.call::<CollabDelegate>(Delegate {

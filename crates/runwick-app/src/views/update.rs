@@ -108,7 +108,7 @@ fn builds(ui: &mut egui::Ui, info: &HostInfo) {
     let host = if info.build.is_empty() { "기록 없음 (이전 버전)" } else { build_id::short(&info.build) };
     let started = info.started_at.with_timezone(&chrono::Local).format("%-m월 %-d일 %H:%M");
     egui::Frame::new()
-        .fill(c::CONTROL)
+        .fill(c::control())
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
@@ -116,8 +116,8 @@ fn builds(ui: &mut egui::Ui, info: &HostInfo) {
             ui.spacing_mut().item_spacing.y = 2.0;
             let line = |ui: &mut egui::Ui, who: &str, what: String| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(who).font(medium(12.0)).color(c::TEXT_2));
-                    ui.label(RichText::new(what).font(mono(12.0)).color(c::TEXT));
+                    ui.label(RichText::new(who).font(medium(12.0)).color(c::text_2()));
+                    ui.label(RichText::new(what).font(mono(12.0)).color(c::text()));
                 });
             };
             line(ui, "이 창", format!("Runwick {} · 빌드 {ours}", runwick_core::VERSION));
@@ -154,11 +154,11 @@ fn ask_restart(app: &mut App, ctx: &egui::Context, info: &HostInfo) -> bool {
         builds(ui, info);
         ui.add_space(4.0);
         if !known {
-            ui.label(RichText::new("실행 상태를 아직 확인하지 못했어요.").font(font(12.5)).color(c::TEXT_2));
+            ui.label(RichText::new("실행 상태를 아직 확인하지 못했어요.").font(font(12.5)).color(c::text_2()));
         }
         if !rows.is_empty() {
             egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                egui::Frame::new().fill(c::CONTROL).corner_radius(CornerRadius::same(8)).show(ui, |ui| {
+                egui::Frame::new().fill(c::control()).corner_radius(CornerRadius::same(8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for (title, meta, after) in &rows {
@@ -170,11 +170,11 @@ fn ask_restart(app: &mut App, ctx: &egui::Context, info: &HostInfo) -> bool {
                                 ui.vertical(|ui| {
                                     ui.set_width(w);
                                     ui.spacing_mut().item_spacing.y = 0.0;
-                                    theme::truncated(ui, title, medium(13.0), c::TEXT_STRONG);
-                                    theme::truncated(ui, meta, font(12.0), c::TEXT_2);
+                                    theme::truncated(ui, title, medium(13.0), c::text_strong());
+                                    theme::truncated(ui, meta, font(12.0), c::text_2());
                                 });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(RichText::new(*after).font(font(12.0)).color(c::TEXT_2));
+                                    ui.label(RichText::new(*after).font(font(12.0)).color(c::text_2()));
                                 });
                             });
                         });
@@ -187,7 +187,7 @@ fn ask_restart(app: &mut App, ctx: &egui::Context, info: &HostInfo) -> bool {
                         "실제로 멈췄는지 확인한 뒤에 다시 시작해요. 다시 연결되면 멈춘 세션 중 이어갈 것을 고를 수 있고, 대화와 기록은 지워지지 않아요.",
                     )
                     .font(font(12.5))
-                    .color(c::TEXT),
+                    .color(c::text()),
                 )
                 .wrap(),
             );
@@ -298,7 +298,7 @@ fn show_restarting(app: &mut App, ctx: &egui::Context) -> bool {
                 "실행 중인 CLI를 멈추고 있어요. 실제로 멈췄는지 확인한 뒤에 다시 시작해요."
             };
             dialog_title(ui, "실행 관리자를 다시 시작하는 중…", Some(desc));
-            ui.add(egui::Spinner::new().size(16.0).color(c::TEXT_2));
+            ui.add(egui::Spinner::new().size(16.0).color(c::text_2()));
         }
     });
     if failed.is_some() && (done || close) {

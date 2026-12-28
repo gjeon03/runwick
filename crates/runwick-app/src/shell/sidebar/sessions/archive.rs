@@ -96,11 +96,13 @@ fn list(app: &mut App, ctx: &egui::Context, ws: WsKey) {
                     }
                     for s in archived {
                         ui.push_id(s.session.id, |ui| {
-                            egui::Frame::new().fill(c::ROW).corner_radius(6).inner_margin(10).show(ui, |ui| {
+                            egui::Frame::new().fill(c::row()).corner_radius(6).inner_margin(10).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 let title = ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new(&s.session.title).font(medium(13.0)).color(c::TEXT_STRONG),
+                                        egui::RichText::new(&s.session.title)
+                                            .font(medium(13.0))
+                                            .color(c::text_strong()),
                                     )
                                     .truncate(),
                                 );
@@ -113,7 +115,7 @@ fn list(app: &mut App, ctx: &egui::Context, ws: WsKey) {
                                 ui.label(
                                     egui::RichText::new(format!("{} · 종료 {ended}", s.session.tool.label()))
                                         .font(font(12.0))
-                                        .color(c::TEXT_3),
+                                        .color(c::text_3()),
                                 );
                                 ui.horizontal(|ui| {
                                     if theme::secondary_button(ui, "기록 보기").clicked() {

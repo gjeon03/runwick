@@ -386,8 +386,7 @@ fn keys(app: &App, ctx: &egui::Context, rect: egui::Rect, e: &mut Entry, acts: &
     let active = focus_inside.unwrap_or(e.ui.focused);
     if !active
         || app.shell.keys.composing
-        || app.ui.modal.is_some()
-        || app.ui.palette_open
+        || app.ui.covered()
         || app.shell.center.picker_open()
         || app.shell.modal.confirmation_open()
     {

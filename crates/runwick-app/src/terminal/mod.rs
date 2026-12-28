@@ -5,7 +5,7 @@
 //! - `view`: attach and re-attach, size, input and drawing of one session
 //! - `render` / `boxdraw`: painting; `input`: key, paste and mouse encoding
 //! - `find`: "화면에서 찾기" (Cmd+F in a focused terminal)
-//! - `ask`: confirmations for a program's clipboard write and for multi-line pastes
+//! - `ask`: confirmation for multi-line pastes
 //! - `banner`: session states (starting, ended, record only, start error, reconnecting,
 //!   input held elsewhere)
 //!
@@ -59,9 +59,6 @@ pub struct Terminals {
     views: HashMap<(HostKey, SessionId), View>,
     /// Newest `session.live` per session (from events and attach answers).
     live: HashMap<(HostKey, SessionId), SessionLive>,
-    /// Per session: whether its program may write the clipboard (asked once, kept while the
-    /// app runs).
-    clipboard: HashMap<(HostKey, SessionId), bool>,
     ctx: Option<egui::Context>,
 }
 

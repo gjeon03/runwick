@@ -69,8 +69,8 @@ impl State {
     pub fn show(&mut self, app: &mut App, ui: &mut egui::Ui, rect: Rect, session: SessionId, tool: Tool, ask: &Ask) {
         self.begin(ask);
         let mut reply = None;
-        ui.painter().rect_filled(rect, 0.0, c::PANEL);
-        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c::LINE));
+        ui.painter().rect_filled(rect, 0.0, c::panel());
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c::line()));
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(("choose", ask.id)));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         let drawn = egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
@@ -79,9 +79,9 @@ impl State {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 3.5, c::EMBER);
+                    ui.painter().circle_filled(dot.center(), 3.5, c::ember());
                     let who = format!("{}가 물어요", tool.label());
-                    ui.label(RichText::new(who).font(medium(ty::SMALL)).color(c::EMBER));
+                    ui.label(RichText::new(who).font(medium(ty::SMALL)).color(c::ember()));
                 });
                 for (i, q) in ask.questions.iter().enumerate() {
                     ui.push_id(i, |ui| self.question(ui, i, q));
@@ -115,7 +115,7 @@ impl State {
     }
 
     fn question(&mut self, ui: &mut egui::Ui, i: usize, q: &Question) {
-        ui.add(egui::Label::new(RichText::new(&q.text).font(medium(13.5)).color(c::TEXT_STRONG)).wrap());
+        ui.add(egui::Label::new(RichText::new(&q.text).font(medium(13.5)).color(c::text_strong())).wrap());
         for (n, choice) in q.choices.iter().enumerate() {
             let on = self.picked[i].contains(&n);
             let label = choice_row(ui, on, q.multiple, &choice.label, &choice.description);
@@ -130,7 +130,7 @@ impl State {
             .password(q.secret)
             .margin(Margin::symmetric(10, 6))
             .desired_width(f32::INFINITY)
-            .hint_text(RichText::new(hint).font(font(13.0)).color(c::TEXT_3));
+            .hint_text(RichText::new(hint).font(font(13.0)).color(c::text_3()));
         if ui.add_enabled(!self.sent, write).changed() && !q.multiple && !self.written[i].trim().is_empty() {
             self.picked[i].clear();
         }
@@ -140,16 +140,16 @@ impl State {
 fn choice_row(ui: &mut egui::Ui, on: bool, multiple: bool, label: &str, description: &str) -> egui::Response {
     let width = ui.available_width();
     let room = (width - 44.0).max(1.0);
-    let name = ui.painter().layout(label.to_string(), medium(13.0), c::TEXT_STRONG, room);
+    let name = ui.painter().layout(label.to_string(), medium(13.0), c::text_strong(), room);
     let about = (!description.trim().is_empty())
-        .then(|| ui.painter().layout(description.to_string(), font(ty::SMALL), c::TEXT_2, room));
+        .then(|| ui.painter().layout(description.to_string(), font(ty::SMALL), c::text_2(), room));
     let high = name.size().y + about.as_ref().map_or(0.0, |g| 2.0 + g.size().y);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, high + 14.0), Sense::click());
     let role = if multiple { egui::Role::CheckBox } else { egui::Role::RadioButton };
     response.widget_info(|| egui::WidgetInfo::selected(role, true, on, label));
     let hot = response.hovered() || response.has_focus();
-    let fill = if hot { c::CONTROL } else { c::ROW };
-    let line = if on { c::EMBER } else { c::LINE_STRONG };
+    let fill = if hot { c::control() } else { c::row() };
+    let line = if on { c::ember() } else { c::line_strong() };
     ui.painter().rect(rect, CornerRadius::same(8), fill, Stroke::new(1.0, line), StrokeKind::Inside);
     let mark = match (multiple, on) {
         (true, true) => icons::SQUARE_CHECK,
@@ -157,13 +157,13 @@ fn choice_row(ui: &mut egui::Ui, on: bool, multiple: bool, label: &str, descript
         (false, true) => icons::CIRCLE_DOT,
         (false, false) => icons::CIRCLE,
     };
-    let color = if on { c::EMBER } else { c::TEXT_3 };
+    let color = if on { c::ember() } else { c::text_3() };
     ui.painter().text(pos2(rect.left() + 18.0, rect.center().y), Align2::CENTER_CENTER, mark, icon_font(14.0), color);
     let at = pos2(rect.left() + 34.0, rect.top() + 7.0);
     let below = at + egui::vec2(0.0, name.size().y + 2.0);
-    ui.painter().galley(at, name, c::TEXT_STRONG);
+    ui.painter().galley(at, name, c::text_strong());
     if let Some(about) = about {
-        ui.painter().galley(below, about, c::TEXT_2);
+        ui.painter().galley(below, about, c::text_2());
     }
     theme::focus_ring(ui, &response, CornerRadius::same(8));
     response

@@ -34,6 +34,10 @@ All sessions on this computer share one saved login per CLI. If a CLI says it is
 logout command (`codex login`, `codex logout`): that first ends the saved login for every session, even one that still \
 works. Say what you saw and let the person sign in.";
 
+/// What `--split` waits for, and the text in its place when nothing is asked.
+const SPLIT_ASKS: &str = "A worktree takes a lot of disk space, so the person has to allow it: the command waits up to 90 seconds for the answer. If it says nobody answered yet, do other work and run the same command again later.";
+const SPLIT_AT_ONCE: &str = "A worktree takes a lot of disk space: make no more of them than the task needs.";
+
 const REPORT_LINE: &str = "If another session gave you this work, end it with: runwick report --summary \"<what you did>\" [--file <path>]... [--check \"<command>=pass|fail\"]... [--not-done \"<item>\"]...";
 const CODEX_REPORT_LINE: &str = "If another session gave you this work, end with a final answer that says what you did, \
 the files you changed, the checks you ran and what is not done. Runwick reads it from your conversation record; \
@@ -67,7 +71,7 @@ fn standing_prefixes(path: &Path) -> String {
     STANDING_SUBCOMMANDS.iter().map(|sub| approval_prefix(path, sub)).collect::<Vec<_>>().join(", ")
 }
 
-pub(crate) fn launch_guidance(tool: Tool, settings: &CollabSettings) -> Option<String> {
+pub(crate) fn launch_guidance(tool: Tool, settings: &CollabSettings, ask_first: bool) -> Option<String> {
     if !settings.guidance {
         return None;
     }
@@ -75,8 +79,13 @@ pub(crate) fn launch_guidance(tool: Tool, settings: &CollabSettings) -> Option<S
         "You are running inside Runwick, a workroom that can run other AI coding CLIs next to you. {}\n{GUIDANCE}",
         if settings.split_work { SPLIT_WORK } else { WHEN_NEEDED }
     );
+    let guidance = if ask_first { guidance } else { guidance.replace(SPLIT_ASKS, SPLIT_AT_ONCE) };
     match tool {
         Tool::Claude => Some(guidance),
+        // Nothing is asked and there is no sandbox to leave.
+        Tool::Codex if !ask_first => {
+            Some(guidance.replace(REPORT_LINE, CODEX_REPORT_LINE).replace("runwick ", &format!("{} ", codex_command())))
+        }
         // A Codex worker answers in its final message instead of `runwick report`: reporting
         // would need an escalation, and every delegated task would then stop at an approval screen.
         Tool::Codex => Some(format!(
@@ -126,13 +135,14 @@ fn normalize(mut s: CollabSettings) -> CollabSettings {
 /// text whatever the setting says; every other session follows the setting.
 pub fn install(host: &Arc<Host>) {
     host.sessions.set_guidance_hook(Arc::new(|host: &Host, s: &Session| {
+        let ask_first = crate::prefs::ask_first(&host.store);
         if crate::assistant::is_assistant(&host.store, s) {
-            return crate::assistant::guidance::text(s.tool);
+            return crate::assistant::guidance::text(s.tool, ask_first);
         }
         let mut settings = load(&host.store);
         // A worker does its part itself; it does not split it on.
         settings.split_work &= s.parent_id.is_none();
-        launch_guidance(s.tool, &settings)
+        launch_guidance(s.tool, &settings, ask_first)
     }));
 }
 
@@ -140,20 +150,34 @@ pub fn install(host: &Arc<Host>) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn codex_is_not_told_to_ask_when_everything_is_allowed() {
+        for text in [
+            launch_guidance(Tool::Codex, &on(true), false).unwrap(),
+            crate::assistant::guidance::text(Tool::Codex, false).unwrap(),
+        ] {
+            assert!(!text.contains("escalat") || text.contains("do not request an escalation"));
+            assert!(!text.contains("require_escalated") && !text.contains("prefix_rule"), "{text}");
+            assert!(text.contains(CODEX_REPORT_LINE) && text.contains(&codex_command()));
+        }
+    }
+
     fn on(split_work: bool) -> CollabSettings {
         CollabSettings { split_work, ..Default::default() }
     }
 
     #[test]
-    fn how_much_to_split_follows_the_setting_and_a_separate_folder_is_always_asked_for() {
+    fn how_much_to_split_follows_the_setting_and_a_separate_folder_is_asked_for() {
         for tool in [Tool::Claude, Tool::Codex] {
-            let eager = launch_guidance(tool, &on(true)).unwrap();
+            let eager = launch_guidance(tool, &on(true), true).unwrap();
             assert!(eager.contains(SPLIT_WORK) && !eager.contains(WHEN_NEEDED), "{tool:?}");
-            let needed = launch_guidance(tool, &on(false)).unwrap();
+            let needed = launch_guidance(tool, &on(false), true).unwrap();
             assert!(needed.contains(WHEN_NEEDED) && !needed.contains(SPLIT_WORK), "{tool:?}");
             for text in [eager, needed] {
                 assert!(text.contains("the person has to allow it"), "{tool:?}");
             }
+            let free = launch_guidance(tool, &on(true), false).unwrap();
+            assert!(free.contains(SPLIT_AT_ONCE) && !free.contains("allow it"), "{tool:?}");
         }
         let old = serde_json::json!({"guidance": true, "auto_limit": 2, "allowed_tools": ["claude"]});
         assert!(serde_json::from_value::<CollabSettings>(old).unwrap().split_work, "settings saved before");
@@ -163,7 +187,9 @@ mod tests {
     #[test]
     fn every_agent_is_told_to_leave_the_shared_login_alone() {
         for tool in [Tool::Claude, Tool::Codex] {
-            for text in [launch_guidance(tool, &on(true)).unwrap(), crate::assistant::guidance::text(tool).unwrap()] {
+            for text in
+                [launch_guidance(tool, &on(true), true).unwrap(), crate::assistant::guidance::text(tool, true).unwrap()]
+            {
                 assert!(text.contains("`codex login`") && text.contains("`codex logout`"), "{tool:?}: {text}");
             }
         }
@@ -172,10 +198,10 @@ mod tests {
     #[test]
     fn launch_guidance_respects_the_setting_and_provider() {
         for tool in Tool::ALL {
-            assert!(launch_guidance(tool, &CollabSettings { guidance: false, ..on(true) }).is_none());
+            assert!(launch_guidance(tool, &CollabSettings { guidance: false, ..on(true) }, true).is_none());
         }
-        assert!(launch_guidance(Tool::Shell, &on(true)).is_none());
-        let text = launch_guidance(Tool::Codex, &on(true)).unwrap();
+        assert!(launch_guidance(Tool::Shell, &on(true), true).is_none());
+        let text = launch_guidance(Tool::Codex, &on(true), true).unwrap();
         assert!(GUIDANCE.contains(REPORT_LINE), "the Codex text replaces the report line");
         for command in ["delegate", "wait", "send", "workers", "result", "status"] {
             assert!(text.contains(&format!("{} {command}", codex_command())), "{command}");

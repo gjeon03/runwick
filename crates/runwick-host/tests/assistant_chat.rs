@@ -558,3 +558,18 @@ async fn images_reach_the_cli_whole() {
     assert!(t.call::<ChatSend>(more).await.unwrap_err().message.contains("11MB"));
     assert_eq!(say(&t, id, " ").await.unwrap_err().message, "보낼 글이 없어요");
 }
+
+/// What the person gets without changing a setting: no question for permission, in any folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_waits_for_permission_when_everything_is_allowed() {
+    let t = T::new();
+    t.ask_first(false);
+    let (ws, dir) = t.new_repo();
+    let id = project(&t, ws, Tool::Claude, None, true).await;
+    assert_eq!(view(&t, id).await.mode, Mode::Chat, "nor for the folder");
+    say(&t, id, "ask").await.unwrap();
+    let v = until(&t, id, "the answer", |v| idle(v) && !answers(v).is_empty()).await;
+    assert_eq!(answers(&v), ["echo: allowed"]);
+    let started = std::fs::read_to_string(dir.join("started.txt")).unwrap();
+    assert!(started.contains("--permission-mode bypassPermissions"), "{started}");
+}

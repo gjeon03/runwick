@@ -6,52 +6,109 @@ use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Pos2, Response, RichText, Sense,
     Stroke, Ui, Vec2,
 };
+use runwick_core::api::prefs::Theme;
 use runwick_core::api::sessions::Tool;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Color tokens.
+/// Color tokens. Each has its dark and its light value; the window shows one set at a time.
 pub mod c {
     use egui::Color32;
+
     const fn rgb(hex: u32) -> Color32 {
         Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
     }
-    pub const CLAUDE: Color32 = rgb(0xEF9A70);
-    pub const CODEX: Color32 = rgb(0x87B7FF);
-    // Grounds
-    pub const TERMINAL: Color32 = rgb(0x0B0C0E);
-    pub const WINDOW: Color32 = rgb(0x0F1012);
-    pub const DOC: Color32 = rgb(0x101114);
-    pub const NAV: Color32 = rgb(0x15161A);
-    pub const PANEL: Color32 = rgb(0x17181C);
-    pub const PANEL_2: Color32 = rgb(0x1B1C20);
-    pub const ROW: Color32 = rgb(0x1F2025);
-    pub const CONTROL: Color32 = rgb(0x26272D);
-    pub const CONTROL_HOVER: Color32 = rgb(0x33343B);
-    pub const LINE: Color32 = rgb(0x25262B);
-    pub const LINE_STRONG: Color32 = rgb(0x33343B);
-    // Text
-    pub const TEXT_STRONG: Color32 = rgb(0xEDEDF0);
-    pub const TEXT: Color32 = rgb(0xD6D7DC);
-    pub const TEXT_2: Color32 = rgb(0xB0B1B8);
-    pub const TEXT_3: Color32 = rgb(0x8E8F98);
-    pub const TEXT_OFF: Color32 = rgb(0x6F7078);
-    // States
-    pub const EMBER: Color32 = rgb(0xFF8B3E);
-    pub const EMBER_BG: Color32 = rgb(0x2B1C12);
-    pub const ON_EMBER: Color32 = rgb(0x1B0F06);
-    pub const ROSE: Color32 = rgb(0xFF7B86);
-    pub const ROSE_BG: Color32 = rgb(0x2A1719);
-    pub const SKY: Color32 = rgb(0x74B7FF);
-    pub const SKY_BG: Color32 = rgb(0x132232);
-    pub const MINT: Color32 = rgb(0x5AD6A4);
-    pub const MINT_BG: Color32 = rgb(0x10281C);
-    pub const VIOLET: Color32 = rgb(0xBBA2FF);
-    pub const VIOLET_BG: Color32 = rgb(0x211B33);
-    pub const YELLOW: Color32 = rgb(0xF2C66D);
-    pub const YELLOW_BG: Color32 = rgb(0x2A2412);
-    pub const GREY: Color32 = rgb(0x9B9CA5);
-    pub const GREY_BG: Color32 = rgb(0x1F2025);
+
+    macro_rules! tokens {
+        ($($name:ident: $dark:literal, $light:literal;)*) => {
+            $(pub fn $name() -> Color32 {
+                if super::light() { const { rgb($light) } } else { const { rgb($dark) } }
+            })*
+        };
+    }
+
+    tokens! {
+        claude: 0xEF9A70, 0xB4552F;
+        codex: 0x87B7FF, 0x2F66C8;
+        // Grounds
+        terminal: 0x0B0C0E, 0xFFFFFF;
+        window: 0x0F1012, 0xF4F4F6;
+        doc: 0x101114, 0xFFFFFF;
+        nav: 0x15161A, 0xF1F1F4;
+        panel: 0x17181C, 0xFAFAFB;
+        panel_2: 0x1B1C20, 0xF5F5F7;
+        row: 0x1F2025, 0xEAEAEE;
+        control: 0x26272D, 0xE1E2E7;
+        control_hover: 0x33343B, 0xD3D4DB;
+        line: 0x25262B, 0xE0E1E6;
+        line_strong: 0x33343B, 0xC9CAD2;
+        // Text
+        text_strong: 0xEDEDF0, 0x17181C;
+        text: 0xD6D7DC, 0x2C2D33;
+        text_2: 0xB0B1B8, 0x4C4D56;
+        text_3: 0x8E8F98, 0x5E5F69;
+        text_off: 0x6F7078, 0x8E8F99;
+        // States
+        ember: 0xFF8B3E, 0xB54A08;
+        ember_bg: 0x2B1C12, 0xFDEDE1;
+        ember_text: 0xFFD9BF, 0x8A3A08;
+        on_ember: 0x1B0F06, 0xFFFFFF;
+        on_ember_soft: 0x4A2810, 0xFBE3D2;
+        rose: 0xFF7B86, 0xBE2D3C;
+        rose_bg: 0x2A1719, 0xFCEBED;
+        rose_line: 0x5A2E33, 0xEDB9BE;
+        rose_text: 0xFFB4BA, 0x9C2430;
+        on_rose: 0x2B0A0E, 0xFFFFFF;
+        sky: 0x74B7FF, 0x1A65B5;
+        sky_bg: 0x132232, 0xE6F1FC;
+        sky_text: 0xC5E0FF, 0x14508F;
+        mint: 0x5AD6A4, 0x0C7049;
+        mint_bg: 0x10281C, 0xE2F6EC;
+        mint_line: 0x173A2C, 0xC4EBD8;
+        mint_text: 0xBDF2D2, 0x0B5A3A;
+        violet: 0xBBA2FF, 0x6A48C4;
+        violet_bg: 0x211B33, 0xF0EBFC;
+        violet_text: 0xD9CCFF, 0x4F32A0;
+        yellow: 0xF2C66D, 0x7F5900;
+        yellow_bg: 0x2A2412, 0xFBF2DA;
+        grey: 0x9B9CA5, 0x5E5F69;
+        grey_bg: 0x1F2025, 0xEAEAEE;
+        // Lines of a diff
+        added: 0x7EE0A8, 0x0C7049;
+        removed: 0xFF9C9C, 0xB32C38;
+    }
+
+    /// A shadow, or the ground that dims what lies behind a dialog. A light window needs less.
+    pub fn shade(alpha: u8) -> Color32 {
+        Color32::from_black_alpha(if super::light() { alpha / 3 } else { alpha })
+    }
+
+    /// Ground of selected text.
+    pub fn selection() -> Color32 {
+        Color32::from_rgba_unmultiplied(116, 183, 255, if super::light() { 110 } else { 70 })
+    }
+}
+
+static LIGHT: AtomicBool = AtomicBool::new(false);
+
+/// The window shows the light colors.
+pub fn light() -> bool {
+    LIGHT.load(Ordering::Relaxed)
+}
+
+/// Show the dark or the light colors, or those macOS uses now.
+pub fn set_theme(ctx: &egui::Context, theme: Theme) {
+    let light = match theme {
+        Theme::Dark => false,
+        Theme::Light => true,
+        Theme::System => ctx.system_theme() == Some(egui::Theme::Light),
+    };
+    if LIGHT.swap(light, Ordering::Relaxed) != light {
+        apply_style(ctx);
+        // Text laid out before keeps its colors.
+        ctx.memory_mut(|m| m.caches = Default::default());
+        ctx.request_repaint();
+    }
 }
 
 /// Layout sizes (logical points).
@@ -118,25 +175,25 @@ pub enum Tone {
 impl Tone {
     pub fn fg(self) -> Color32 {
         match self {
-            Tone::Attention => c::EMBER,
-            Tone::Recover => c::ROSE,
-            Tone::Info => c::SKY,
-            Tone::Running => c::MINT,
-            Tone::Direct => c::VIOLET,
-            Tone::Check => c::YELLOW,
-            Tone::Waiting => c::GREY,
-            Tone::Neutral => c::TEXT_2,
+            Tone::Attention => c::ember(),
+            Tone::Recover => c::rose(),
+            Tone::Info => c::sky(),
+            Tone::Running => c::mint(),
+            Tone::Direct => c::violet(),
+            Tone::Check => c::yellow(),
+            Tone::Waiting => c::grey(),
+            Tone::Neutral => c::text_2(),
         }
     }
     pub fn bg(self) -> Color32 {
         match self {
-            Tone::Attention => c::EMBER_BG,
-            Tone::Recover => c::ROSE_BG,
-            Tone::Info => c::SKY_BG,
-            Tone::Running => c::MINT_BG,
-            Tone::Direct => c::VIOLET_BG,
-            Tone::Check => c::YELLOW_BG,
-            Tone::Waiting | Tone::Neutral => c::GREY_BG,
+            Tone::Attention => c::ember_bg(),
+            Tone::Recover => c::rose_bg(),
+            Tone::Info => c::sky_bg(),
+            Tone::Running => c::mint_bg(),
+            Tone::Direct => c::violet_bg(),
+            Tone::Check => c::yellow_bg(),
+            Tone::Waiting | Tone::Neutral => c::grey_bg(),
         }
     }
     pub fn icon(self) -> &'static str {
@@ -370,7 +427,7 @@ pub fn install_fonts(ctx: &egui::Context) {
 }
 
 pub fn apply_style(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
+    ctx.set_theme(if light() { egui::Theme::Light } else { egui::Theme::Dark });
     ctx.global_style_mut(|style| {
         use egui::TextStyle;
         style.text_styles = [
@@ -390,44 +447,44 @@ pub fn apply_style(ctx: &egui::Context) {
         // A list stops at its edge instead of stretching past it and springing back.
         s.scroll.kinetic.rubber_band = false;
         let v = &mut style.visuals;
-        v.dark_mode = true;
-        v.panel_fill = c::WINDOW;
-        v.window_fill = c::PANEL;
-        v.window_stroke = Stroke::new(1.0, c::LINE_STRONG);
+        v.dark_mode = !light();
+        v.panel_fill = c::window();
+        v.window_fill = c::panel();
+        v.window_stroke = Stroke::new(1.0, c::line_strong());
         v.window_corner_radius = CornerRadius::same(size::RADIUS_LG);
         v.menu_corner_radius = CornerRadius::same(size::RADIUS);
-        v.extreme_bg_color = c::TERMINAL;
-        v.faint_bg_color = c::PANEL;
-        v.code_bg_color = c::ROW;
-        v.text_edit_bg_color = Some(c::ROW);
-        v.hyperlink_color = c::SKY;
-        v.warn_fg_color = c::YELLOW;
-        v.error_fg_color = c::ROSE;
-        v.selection.bg_fill = Color32::from_rgba_unmultiplied(116, 183, 255, 70);
-        v.selection.stroke = Stroke::new(1.0, c::TEXT_STRONG);
+        v.extreme_bg_color = c::terminal();
+        v.faint_bg_color = c::panel();
+        v.code_bg_color = c::row();
+        v.text_edit_bg_color = Some(c::row());
+        v.hyperlink_color = c::sky();
+        v.warn_fg_color = c::yellow();
+        v.error_fg_color = c::rose();
+        v.selection.bg_fill = c::selection();
+        v.selection.stroke = Stroke::new(1.0, c::text_strong());
         v.override_text_color = None;
         let w = &mut v.widgets;
         let base = CornerRadius::same(size::RADIUS_SM + 1);
-        w.noninteractive.bg_fill = c::PANEL;
-        w.noninteractive.weak_bg_fill = c::PANEL;
-        w.noninteractive.bg_stroke = Stroke::new(1.0, c::LINE);
-        w.noninteractive.fg_stroke = Stroke::new(1.0, c::TEXT);
+        w.noninteractive.bg_fill = c::panel();
+        w.noninteractive.weak_bg_fill = c::panel();
+        w.noninteractive.bg_stroke = Stroke::new(1.0, c::line());
+        w.noninteractive.fg_stroke = Stroke::new(1.0, c::text());
         w.noninteractive.corner_radius = base;
-        w.inactive.bg_fill = c::CONTROL;
-        w.inactive.weak_bg_fill = c::CONTROL;
+        w.inactive.bg_fill = c::control();
+        w.inactive.weak_bg_fill = c::control();
         w.inactive.bg_stroke = Stroke::NONE;
-        w.inactive.fg_stroke = Stroke::new(1.0, c::TEXT);
+        w.inactive.fg_stroke = Stroke::new(1.0, c::text());
         w.inactive.corner_radius = base;
-        w.hovered.bg_fill = c::CONTROL_HOVER;
-        w.hovered.weak_bg_fill = c::CONTROL_HOVER;
+        w.hovered.bg_fill = c::control_hover();
+        w.hovered.weak_bg_fill = c::control_hover();
         w.hovered.bg_stroke = Stroke::NONE;
-        w.hovered.fg_stroke = Stroke::new(1.0, c::TEXT_STRONG);
+        w.hovered.fg_stroke = Stroke::new(1.0, c::text_strong());
         w.hovered.corner_radius = base;
         w.hovered.expansion = 0.0;
-        w.active.bg_fill = c::LINE_STRONG;
-        w.active.weak_bg_fill = c::LINE_STRONG;
+        w.active.bg_fill = c::line_strong();
+        w.active.weak_bg_fill = c::line_strong();
         w.active.bg_stroke = Stroke::NONE;
-        w.active.fg_stroke = Stroke::new(1.0, c::TEXT_STRONG);
+        w.active.fg_stroke = Stroke::new(1.0, c::text_strong());
         w.active.corner_radius = base;
         w.active.expansion = 0.0;
         w.open = w.hovered;
@@ -443,8 +500,8 @@ pub fn icon(glyph: &str, size: f32, color: Color32) -> RichText {
 
 /// Primary action: the only filled ember button in an area.
 pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
-    let b = egui::Button::new(RichText::new(text).font(medium(ty::BODY)).color(c::ON_EMBER))
-        .fill(c::EMBER)
+    let b = egui::Button::new(RichText::new(text).font(medium(ty::BODY)).color(c::on_ember()))
+        .fill(c::ember())
         .corner_radius(CornerRadius::same(size::RADIUS_SM + 1))
         .min_size(Vec2::new(0.0, 28.0));
     ui.add(b)
@@ -452,8 +509,8 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
 
 /// Secondary action: grey ground.
 pub fn secondary_button(ui: &mut Ui, text: &str) -> Response {
-    let b = egui::Button::new(RichText::new(text).font(medium(ty::BODY)).color(c::TEXT))
-        .fill(c::CONTROL)
+    let b = egui::Button::new(RichText::new(text).font(medium(ty::BODY)).color(c::text()))
+        .fill(c::control())
         .corner_radius(CornerRadius::same(size::RADIUS_SM + 1))
         .min_size(Vec2::new(0.0, 28.0));
     ui.add(b)
@@ -461,8 +518,8 @@ pub fn secondary_button(ui: &mut Ui, text: &str) -> Response {
 
 /// Destructive confirmation (stop, remove).
 pub fn danger_button(ui: &mut Ui, text: &str) -> Response {
-    let b = egui::Button::new(RichText::new(text).font(medium(ty::BODY)).color(c::ROSE))
-        .fill(c::ROSE_BG)
+    let b = egui::Button::new(RichText::new(text).font(medium(ty::BODY)).color(c::rose()))
+        .fill(c::rose_bg())
         .corner_radius(CornerRadius::same(size::RADIUS_SM + 1))
         .min_size(Vec2::new(0.0, 28.0));
     ui.add(b)
@@ -470,7 +527,7 @@ pub fn danger_button(ui: &mut Ui, text: &str) -> Response {
 
 /// Text-only button for low-emphasis actions.
 pub fn link_button(ui: &mut Ui, text: &str) -> Response {
-    ui.add(egui::Button::new(RichText::new(text).font(font(ty::SMALL)).color(c::TEXT_2)).frame(false))
+    ui.add(egui::Button::new(RichText::new(text).font(font(ty::SMALL)).color(c::text_2())).frame(false))
 }
 
 /// Icon-only button. Always give a tooltip: it is also the accessible name.
@@ -482,9 +539,9 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, tooltip: &str) -> Response {
     if ui.is_rect_visible(rect) {
         let hovered = resp.hovered() || resp.has_focus();
         if hovered {
-            ui.painter().rect_filled(rect, CornerRadius::same(size::RADIUS_SM), c::CONTROL);
+            ui.painter().rect_filled(rect, CornerRadius::same(size::RADIUS_SM), c::control());
         }
-        let color = if hovered { c::TEXT_STRONG } else { c::TEXT_3 };
+        let color = if hovered { c::text_strong() } else { c::text_3() };
         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, icon_font(14.0), color);
     }
     resp
@@ -530,21 +587,24 @@ pub fn status_dot(ui: &mut Ui, tone: Tone, pulse: bool) -> Response {
 /// Keyboard shortcut hint like ⌘K.
 pub fn kbd(ui: &mut Ui, text: &str) -> Response {
     egui::Frame::new()
-        .fill(c::CONTROL)
+        .fill(c::control())
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(5, 1))
-        .show(ui, |ui| ui.label(RichText::new(text).font(mono(11.0)).color(c::TEXT_3)))
+        .show(ui, |ui| ui.label(RichText::new(text).font(mono(11.0)).color(c::text_3())))
         .response
 }
 
 /// Muted section label used in sidebars and panels.
 pub fn section_label(ui: &mut Ui, text: &str) -> Response {
-    ui.label(RichText::new(text).font(medium(11.5)).color(c::TEXT_3))
+    ui.label(RichText::new(text).font(medium(11.5)).color(c::text_3()))
 }
 
 /// Card-like grouped area on a panel.
 pub fn card_frame() -> egui::Frame {
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(size::RADIUS + 1)).inner_margin(Margin::same(12))
+    egui::Frame::new()
+        .fill(c::panel())
+        .corner_radius(CornerRadius::same(size::RADIUS + 1))
+        .inner_margin(Margin::same(12))
 }
 
 /// One-line text with ellipsis and the full text on hover (long Korean names, paths).
@@ -574,14 +634,16 @@ impl<'a> Seg<'a> {
 /// Segmented switch such as `전체 / ☆` or `세션 / 파일`. Returns the option clicked this frame.
 pub fn segmented(ui: &mut Ui, items: &[Seg<'_>], selected: usize, height: f32) -> Option<usize> {
     let mut clicked = None;
-    egui::Frame::new().fill(c::ROW).corner_radius(CornerRadius::same(size::RADIUS)).inner_margin(Margin::same(2)).show(
-        ui,
-        |ui| {
+    egui::Frame::new()
+        .fill(c::row())
+        .corner_radius(CornerRadius::same(size::RADIUS))
+        .inner_margin(Margin::same(2))
+        .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.horizontal(|ui| {
                 for (i, it) in items.iter().enumerate() {
                     let on = i == selected;
-                    let fg = if on { c::TEXT_STRONG } else { c::TEXT_3 };
+                    let fg = if on { c::text_strong() } else { c::text_3() };
                     let galley = it.text.map(|t| ui.painter().layout_no_wrap(t.to_owned(), font(ty::SMALL), fg));
                     let w = match &galley {
                         Some(g) => g.size().x + 16.0,
@@ -592,11 +654,11 @@ pub fn segmented(ui: &mut Ui, items: &[Seg<'_>], selected: usize, height: f32) -
                     crate::terminal::verify::target(it.name, rect);
                     let hovered = resp.hovered() && !on;
                     if on {
-                        ui.painter().rect_filled(rect, CornerRadius::same(size::RADIUS_SM), c::CONTROL_HOVER);
+                        ui.painter().rect_filled(rect, CornerRadius::same(size::RADIUS_SM), c::control_hover());
                     } else if hovered {
-                        ui.painter().rect_filled(rect, CornerRadius::same(size::RADIUS_SM), c::CONTROL);
+                        ui.painter().rect_filled(rect, CornerRadius::same(size::RADIUS_SM), c::control());
                     }
-                    let fg = if hovered { c::TEXT } else { fg };
+                    let fg = if hovered { c::text() } else { fg };
                     match galley {
                         Some(g) => {
                             let pos = rect.center() - g.size() / 2.0;
@@ -618,8 +680,7 @@ pub fn segmented(ui: &mut Ui, items: &[Seg<'_>], selected: usize, height: f32) -
                     }
                 }
             });
-        },
-    );
+        });
     clicked
 }
 
@@ -641,22 +702,22 @@ pub fn paint_star(painter: &egui::Painter, center: Pos2, r: f32, fill: Color32) 
 /// Search box with a leading magnifier, like the sidebar and palette fields.
 pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, id: egui::Id, height: f32) -> Response {
     egui::Frame::new()
-        .fill(c::ROW)
+        .fill(c::row())
         .corner_radius(CornerRadius::same(size::RADIUS))
         .inner_margin(Margin::symmetric(9, 0))
         .show(ui, |ui| {
             ui.set_height(height);
             ui.spacing_mut().item_spacing.x = 7.0;
             ui.horizontal_centered(|ui| {
-                ui.label(icon(icons::SEARCH, 13.0, c::TEXT_3));
+                ui.label(icon(icons::SEARCH, 13.0, c::text_3()));
                 ui.add(
                     egui::TextEdit::singleline(text)
                         .id(id)
                         .frame(egui::Frame::NONE)
                         .margin(Margin::ZERO)
                         .font(font(12.5))
-                        .text_color(c::TEXT_STRONG)
-                        .hint_text(RichText::new(hint).font(font(12.5)).color(c::TEXT_3))
+                        .text_color(c::text_strong())
+                        .hint_text(RichText::new(hint).font(font(12.5)).color(c::text_3()))
                         .align(egui::Align2::LEFT_CENTER)
                         .min_size(Vec2::new(0.0, height))
                         .desired_width(f32::INFINITY),
@@ -681,9 +742,9 @@ pub fn paint_tool_badge(painter: &egui::Painter, rect: egui::Rect, tool: Tool, b
 
 pub fn paint_tool_mark(painter: &egui::Painter, center: Pos2, tool: Tool, size: f32) {
     let (mark, font, color) = match tool {
-        Tool::Claude => (icons::CLAUDE, icon_font(size), c::CLAUDE),
-        Tool::Codex => (icons::CODEX, icon_font(size), c::CODEX),
-        Tool::Shell => ("$", FontId::new(size * 0.75, mono_bold_family()), c::TEXT_STRONG),
+        Tool::Claude => (icons::CLAUDE, icon_font(size), c::claude()),
+        Tool::Codex => (icons::CODEX, icon_font(size), c::codex()),
+        Tool::Shell => ("$", FontId::new(size * 0.75, mono_bold_family()), c::text_strong()),
     };
     painter.text(center, egui::Align2::CENTER_CENTER, mark, font, color);
 }
@@ -694,7 +755,7 @@ pub fn focus_ring(ui: &Ui, resp: &Response, radius: CornerRadius) {
         ui.painter().rect_stroke(
             resp.rect.expand(1.0),
             radius,
-            Stroke::new(1.5, c::TEXT_STRONG),
+            Stroke::new(1.5, c::text_strong()),
             egui::StrokeKind::Outside,
         );
     }

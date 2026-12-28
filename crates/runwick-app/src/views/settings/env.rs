@@ -82,7 +82,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Some(e) => format!("공통 환경변수를 불러오지 못했어요: {}", e.message),
             None => "공통 환경변수를 불러오는 중…".into(),
         };
-        ui.label(RichText::new(text).font(font(ty::BODY)).color(c::TEXT_3));
+        ui.label(RichText::new(text).font(font(ty::BODY)).color(c::text_3()));
         return;
     };
     open_requested(app, &state);
@@ -120,8 +120,8 @@ fn meta_line(ui: &mut egui::Ui, s: &EnvState) {
             (v, Some(at)) => format!("v{v} 저장 · {}", data::ago(at)),
             (v, None) => format!("v{v} 저장"),
         };
-        ui.label(RichText::new(saved).font(font(12.0)).color(c::TEXT_3));
-        ui.label(RichText::new("·").font(font(12.0)).color(c::TEXT_OFF));
+        ui.label(RichText::new(saved).font(font(12.0)).color(c::text_3()));
+        ui.label(RichText::new("·").font(font(12.0)).color(c::text_off()));
         let (glyph, text) = match s.secrets.kind {
             SecretStoreKind::Keychain => (icons::KEY_ROUND, "비밀값은 macOS 키체인에 보관해요".to_string()),
             SecretStoreKind::File => (
@@ -129,15 +129,15 @@ fn meta_line(ui: &mut egui::Ui, s: &EnvState) {
                 format!("이 컴퓨터에는 키체인이 없어 비밀값을 {} 파일(본인만 읽기)에 보관해요", s.secrets.location),
             ),
         };
-        ui.label(theme::icon(glyph, 11.0, c::TEXT_3));
-        ui.label(RichText::new(text).font(font(12.0)).color(c::TEXT_3));
+        ui.label(theme::icon(glyph, 11.0, c::text_3()));
+        ui.label(RichText::new(text).font(font(12.0)).color(c::text_3()));
     });
     ui.label(
         RichText::new(
             "이 컴퓨터의 설정이에요. 다른 기기는 그 기기의 창에서 따로 관리하고, 백업·동기화에 비밀값은 포함하지 않아요.",
         )
         .font(font(12.0))
-        .color(c::TEXT_3),
+        .color(c::text_3()),
     );
     ui.add(
         egui::Label::new(
@@ -145,7 +145,7 @@ fn meta_line(ui: &mut egui::Ui, s: &EnvState) {
                 "Runwick 화면에서는 값을 가려 두지만, 이 컴퓨터에서 같은 사용자로 실행되는 다른 프로그램은 키체인과 Runwick 데이터를 직접 읽을 수 있어요.",
             )
             .font(font(12.0))
-            .color(c::TEXT_3),
+            .color(c::text_3()),
         )
         .wrap(),
     );
@@ -216,7 +216,7 @@ fn staged_note(app: &mut App, ui: &mut egui::Ui) {
         let text = format!(
             "다른 컴퓨터에서 온 값 {waiting}개가 검토를 기다려요. 적용하기 전에는 이 목록과 실행에 쓰이지 않아요."
         );
-        ui.label(RichText::new(text).font(font(12.0)).color(c::TEXT_2));
+        ui.label(RichText::new(text).font(font(12.0)).color(c::text_2()));
         open = theme::link_button(ui, "백업·동기화에서 검토").clicked();
     });
     if open {
@@ -237,7 +237,7 @@ fn vars_card(app: &mut App, ui: &mut egui::Ui, s: &EnvState) {
     let mut edit = None;
     let mut reveal = None;
     let mut copy = None;
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
+    egui::Frame::new().fill(c::panel()).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
         if s.vars.is_empty() {
@@ -248,7 +248,7 @@ fn vars_card(app: &mut App, ui: &mut egui::Ui, s: &EnvState) {
                             "아직 공통 환경변수가 없어요. 프록시나 API 토큰처럼 모든 CLI에 함께 넘길 값을 추가하세요.",
                         )
                         .font(font(12.5))
-                        .color(c::TEXT_3),
+                        .color(c::text_3()),
                     )
                     .wrap(),
                 );
@@ -268,7 +268,7 @@ fn vars_card(app: &mut App, ui: &mut egui::Ui, s: &EnvState) {
                 None => {}
             }
             let r = ui.available_rect_before_wrap();
-            ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, c::LINE));
+            ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, c::line()));
         }
         let add = crate::shell::widgets::row(ui, 40.0, false, "변수 추가");
         let p = ui.painter();
@@ -277,14 +277,14 @@ fn vars_card(app: &mut App, ui: &mut egui::Ui, s: &EnvState) {
             egui::Align2::CENTER_CENTER,
             icons::PLUS,
             theme::icon_font(12.0),
-            c::TEXT_2,
+            c::text_2(),
         );
         p.text(
             add.rect.left_center() + Vec2::new(32.0, 0.0),
             egui::Align2::LEFT_CENTER,
             "변수 추가",
             font(12.5),
-            c::TEXT_2,
+            c::text_2(),
         );
         if add.clicked() {
             app.feat.settings.env.editor = Some(Editor::new());
@@ -322,13 +322,13 @@ fn var_row(ui: &mut egui::Ui, v: &EnvVar, waiting: usize, shown: Option<&str>, e
             ui.vertical(|ui| {
                 ui.set_width(rest * 0.45);
                 ui.spacing_mut().item_spacing.y = 1.0;
-                theme::truncated(ui, &v.key, mono(12.5), c::TEXT_STRONG);
+                theme::truncated(ui, &v.key, mono(12.5), c::text_strong());
                 let desc = if v.description.is_empty() {
                     if v.secret { "보안 저장소에 보관" } else { "설명 없음" }
                 } else {
                     &v.description
                 };
-                theme::truncated(ui, desc, font(12.0), c::TEXT_3);
+                theme::truncated(ui, desc, font(12.0), c::text_3());
             });
             ui.vertical(|ui| {
                 ui.set_width(rest * 0.55);
@@ -338,7 +338,7 @@ fn var_row(ui: &mut egui::Ui, v: &EnvVar, waiting: usize, shown: Option<&str>, e
                     (true, None) => "••••••••".to_string(),
                     (false, _) => v.value.clone().unwrap_or_default(),
                 };
-                let color = if v.secret && shown.is_none() { c::TEXT_3 } else { c::TEXT_2 };
+                let color = if v.secret && shown.is_none() { c::text_3() } else { c::text_2() };
                 let value = if value.is_empty() { "(빈 값)".to_string() } else { value };
                 theme::truncated(ui, value, mono(12.5), color);
             });
@@ -346,9 +346,9 @@ fn var_row(ui: &mut egui::Ui, v: &EnvVar, waiting: usize, shown: Option<&str>, e
                 ui.set_width(state_w);
                 ui.add_space(8.0);
                 let (text, color) = if waiting > 0 {
-                    (format!("저장됨 · 적용 대기 {waiting}"), c::EMBER)
+                    (format!("저장됨 · 적용 대기 {waiting}"), c::ember())
                 } else {
-                    ("저장됨".to_string(), c::TEXT_3)
+                    ("저장됨".to_string(), c::text_3())
                 };
                 ui.label(RichText::new(text).font(font(12.0)).color(color)).on_hover_text(if waiting > 0 {
                     "실행 중인 세션 중 이 값을 아직 받지 못한 세션이 있어요. 아래 목록에서 새로고침하세요."
@@ -430,7 +430,7 @@ fn editor_dialog(app: &mut App, ctx: &egui::Context) {
                 .margin(egui::Margin::symmetric(10, 7)),
         );
         if let Some(p) = key_problem.as_ref().filter(|_| !ed.key.is_empty()) {
-            ui.label(RichText::new(p).font(font(12.0)).color(c::ROSE));
+            ui.label(RichText::new(p).font(font(12.0)).color(c::rose()));
         }
         field_label(ui, "값");
         let keep_hint = editing && ed.existing.as_ref().is_some_and(|v| v.secret);
@@ -467,13 +467,13 @@ fn editor_dialog(app: &mut App, ctx: &egui::Context) {
             toggle(ui, &mut ed.secret, "비밀값");
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new("비밀값").font(medium(ty::BODY)).color(c::TEXT_STRONG));
+                ui.label(RichText::new("비밀값").font(medium(ty::BODY)).color(c::text_strong()));
                 ui.label(
                     RichText::new(
                         "값을 가리고 보안 저장소에 보관해요. 비밀값으로 저장한 뒤로는 기록·로그·동기화에 남지 않아요.",
                     )
                     .font(font(12.0))
-                    .color(c::TEXT_3),
+                    .color(c::text_3()),
                 );
             });
         });
@@ -486,16 +486,16 @@ fn editor_dialog(app: &mut App, ctx: &egui::Context) {
             }
         }
         if let Some(e) = &ed.error {
-            ui.label(RichText::new(e).font(font(12.0)).color(c::ROSE));
+            ui.label(RichText::new(e).font(font(12.0)).color(c::rose()));
         }
         ui.add_space(6.0);
         let r = ui.available_rect_before_wrap();
-        ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, c::LINE_STRONG));
+        ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, c::line_strong()));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if editing {
                 if ed.confirm_delete {
-                    ui.label(RichText::new("정말 삭제할까요?").font(font(12.5)).color(c::ROSE));
+                    ui.label(RichText::new("정말 삭제할까요?").font(font(12.5)).color(c::rose()));
                     delete = theme::danger_button(ui, "삭제").clicked();
                     if theme::link_button(ui, "아니요").clicked() {
                         ed.confirm_delete = false;
@@ -509,8 +509,8 @@ fn editor_dialog(app: &mut App, ctx: &egui::Context) {
                 let label = if ed.saving { "저장하는 중…" } else { "저장" };
                 let b = ui.add_enabled(
                     ok,
-                    egui::Button::new(RichText::new(label).font(medium(ty::BODY)).color(c::ON_EMBER))
-                        .fill(c::EMBER)
+                    egui::Button::new(RichText::new(label).font(medium(ty::BODY)).color(c::on_ember()))
+                        .fill(c::ember())
                         .corner_radius(CornerRadius::same(7))
                         .min_size(Vec2::new(64.0, 30.0)),
                 );
@@ -564,7 +564,7 @@ fn editor_dialog(app: &mut App, ctx: &egui::Context) {
 }
 
 fn field_label(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).font(medium(12.0)).color(c::TEXT_3));
+    ui.label(RichText::new(text).font(medium(12.0)).color(c::text_3()));
 }
 
 #[cfg(test)]

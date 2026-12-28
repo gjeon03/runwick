@@ -538,10 +538,32 @@ pub mod palette {
     pub const BACKGROUND: u32 = 0x0B0C0E;
     pub const CURSOR: u32 = 0xEDEDF0;
 
+    /// The colors of a terminal that a program did not choose itself.
+    #[derive(Debug, PartialEq)]
+    pub struct Scheme {
+        pub ansi: [u32; 16],
+        pub foreground: u32,
+        pub background: u32,
+        pub cursor: u32,
+    }
+
+    pub static DARK: Scheme = Scheme { ansi: ANSI, foreground: FOREGROUND, background: BACKGROUND, cursor: CURSOR };
+
+    /// On a white ground; each color can be read there.
+    pub static LIGHT: Scheme = Scheme {
+        ansi: [
+            0x2C2D33, 0xBE2D3C, 0x0C7049, 0x7F5900, 0x1A65B5, 0x6A48C4, 0x0B6B80, 0x5E5F69, 0x6B6C76, 0xA32633,
+            0x0A5F3E, 0x6B4B00, 0x14508F, 0x5636A8, 0x095A6C, 0x17181C,
+        ],
+        foreground: 0x2C2D33,
+        background: 0xFFFFFF,
+        cursor: 0x17181C,
+    };
+
     /// xterm 256-color palette entry as 0xRRGGBB.
-    pub fn indexed(i: u8) -> u32 {
+    pub fn indexed(i: u8, scheme: &Scheme) -> u32 {
         match i {
-            0..=15 => ANSI[i as usize],
+            0..=15 => scheme.ansi[i as usize],
             16..=231 => {
                 let i = i - 16;
                 let level = |v: u8| if v == 0 { 0u32 } else { 55 + 40 * v as u32 };
@@ -562,11 +584,11 @@ pub mod palette {
     mod tests {
         #[test]
         fn cube_and_grey_ramp_match_xterm() {
-            assert_eq!(super::indexed(16), 0x000000);
-            assert_eq!(super::indexed(196), 0xFF0000);
-            assert_eq!(super::indexed(231), 0xFFFFFF);
-            assert_eq!(super::indexed(232), 0x080808);
-            assert_eq!(super::indexed(255), 0xEEEEEE);
+            assert_eq!(super::indexed(16, &super::DARK), 0x000000);
+            assert_eq!(super::indexed(196, &super::DARK), 0xFF0000);
+            assert_eq!(super::indexed(231, &super::DARK), 0xFFFFFF);
+            assert_eq!(super::indexed(232, &super::DARK), 0x080808);
+            assert_eq!(super::indexed(255, &super::DARK), 0xEEEEEE);
         }
     }
 }

@@ -285,7 +285,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, conv: &SessionInfo, al
     }
     if rest > 60.0 {
         let at = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 26.0), Vec2::splat(30.0));
-        ui.painter().circle_filled(at.center(), 16.0, c::LINE_STRONG);
+        ui.painter().circle_filled(at.center(), 16.0, c::line_strong());
         *to_end |= composer::round_button(ui, at, "assistant:chat:latest", icons::ARROW_DOWN, "맨 아래로", true, false);
     }
 }
@@ -302,7 +302,7 @@ fn thinks(view: &ChatView) -> bool {
 
 fn note(ui: &mut egui::Ui, rect: Rect, text: &str) {
     ui.scope_builder(UiBuilder::new().max_rect(rect.shrink(SIDE)), |ui| {
-        ui.add(Label::new(RichText::new(text).font(font(ty::BODY)).color(c::TEXT_3)).wrap());
+        ui.add(Label::new(RichText::new(text).font(font(ty::BODY)).color(c::text_3())).wrap());
     });
 }
 
@@ -312,8 +312,8 @@ fn greet(ui: &mut egui::Ui, rect: Rect, place: Place, draft: &mut String) -> boo
     let at = Rect::from_center_size(rect.center(), vec2(rect.width() - 2.0 * SIDE, 190.0_f32.min(rect.height())));
     ui.scope_builder(UiBuilder::new().max_rect(at).layout(egui::Layout::top_down(Align::Center)), |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
-        ui.label(icon(icons::BOT, 26.0, c::TEXT_3));
-        ui.label(RichText::new("무엇을 도와드릴까요?").font(semibold(18.0)).color(c::TEXT_STRONG));
+        ui.label(icon(icons::BOT, 26.0, c::text_3()));
+        ui.label(RichText::new("무엇을 도와드릴까요?").font(semibold(18.0)).color(c::text_strong()));
         ui.add_space(6.0);
         // They are about operating Runwick.
         let ideas = if place == Place::Assistant { &IDEAS[..] } else { &[] };
@@ -337,7 +337,7 @@ fn older(ui: &mut egui::Ui, past: &Past) -> bool {
                 let button = chip(ui, "이전 대화를 불러오지 못했어요 · 다시 시도");
                 again = button.clicked();
             }
-            _ => _ = ui.label(RichText::new("이전 대화를 불러오는 중…").font(font(ty::SMALL)).color(c::TEXT_3)),
+            _ => _ = ui.label(RichText::new("이전 대화를 불러오는 중…").font(font(ty::SMALL)).color(c::text_3())),
         }
     });
     again
@@ -351,15 +351,15 @@ fn row(app: &mut App, ui: &mut egui::Ui, conv: &SessionInfo, placed: &Placed, op
         Row::Relayed(text) => {
             toggled = fold(ui, open, None, "Runwick이 전한 메시지", "");
             if open {
-                boxed(ui, "relayed", text, font(13.0), c::TEXT_2);
+                boxed(ui, "relayed", text, font(13.0), c::text_2());
             }
         }
         Row::Answer { text, last } => answer(app, ui, conv, text, *last),
         Row::Steps(steps) => toggled = self::steps(ui, steps, open),
         Row::Asked(ask) => asked(ui, conv.session.tool, ask),
         Row::Note { text, error } => {
-            let (glyph, color) = if *error { (icons::TRIANGLE_ALERT, c::YELLOW) } else { (icons::INFO, c::TEXT_3) };
-            line(ui, glyph, color, text, if *error { c::TEXT } else { c::TEXT_3 });
+            let (glyph, color) = if *error { (icons::TRIANGLE_ALERT, c::yellow()) } else { (icons::INFO, c::text_3()) };
+            line(ui, glyph, color, text, if *error { c::text() } else { c::text_3() });
         }
     }
     if let Some(message) = placed.cut {
@@ -377,7 +377,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, conv: &SessionInfo, placed: &Placed, op
 fn mine(ui: &mut egui::Ui, text: &str, images: u32, faint: bool) {
     let pad = vec2(14.0, 9.0);
     let width = ui.available_width();
-    let color = if faint { c::TEXT_3 } else { c::TEXT_STRONG };
+    let color = if faint { c::text_3() } else { c::text_strong() };
     let room = (width * 0.82 - 2.0 * pad.x).max(1.0);
     let galley = ui.painter().layout(text.trim_end().to_string(), font(14.0), color, room);
     let size = galley.size() + 2.0 * pad;
@@ -385,7 +385,7 @@ fn mine(ui: &mut egui::Ui, text: &str, images: u32, faint: bool) {
     if images > 0 {
         let (line, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
         let words = format!("이미지 {images}장");
-        ui.painter().text(line.right_top() - vec2(4.0, 0.0), Align2::RIGHT_TOP, words, font(ty::SMALL), c::TEXT_3);
+        ui.painter().text(line.right_top() - vec2(4.0, 0.0), Align2::RIGHT_TOP, words, font(ty::SMALL), c::text_3());
         if text.trim().is_empty() {
             ui.add_space(8.0);
             return;
@@ -393,7 +393,7 @@ fn mine(ui: &mut egui::Ui, text: &str, images: u32, faint: bool) {
     }
     let (row, _) = ui.allocate_exact_size(vec2(width, size.y), Sense::hover());
     let bubble = Align2::RIGHT_TOP.anchor_size(row.right_top(), size);
-    ui.painter().rect_filled(bubble, CornerRadius::same(13), c::CONTROL);
+    ui.painter().rect_filled(bubble, CornerRadius::same(13), c::control());
     let inner = UiBuilder::new().max_rect(bubble.shrink2(pad)).id_salt("mine");
     ui.new_child(inner).add(Label::new(galley).selectable(true));
     ui.add_space(14.0);
@@ -451,10 +451,10 @@ fn steps(ui: &mut egui::Ui, steps: &[Step], open: bool) -> bool {
                     let (glyph, color) = mark(step.state);
                     let asked = answered(step);
                     let title = if asked.is_empty() { step.title.into() } else { format!("{} · {asked}", step.title) };
-                    line(ui, glyph, color, &title, c::TEXT_2);
+                    line(ui, glyph, color, &title, c::text_2());
                 }
-                boxed(ui, "detail", step.detail, mono(12.0), c::TEXT);
-                boxed(ui, "output", step.output, mono(12.0), c::TEXT_3);
+                boxed(ui, "detail", step.detail, mono(12.0), c::text());
+                boxed(ui, "output", step.output, mono(12.0), c::text_3());
             });
         }
     }
@@ -473,9 +473,9 @@ fn answered(step: &Step) -> &'static str {
 
 fn mark(state: StepState) -> (&'static str, egui::Color32) {
     match state {
-        StepState::Running => (icons::LOADER_CIRCLE, c::SKY),
-        StepState::Done => (icons::CHECK, c::TEXT_3),
-        StepState::Failed => (icons::X, c::ROSE),
+        StepState::Running => (icons::LOADER_CIRCLE, c::sky()),
+        StepState::Done => (icons::CHECK, c::text_3()),
+        StepState::Failed => (icons::X, c::rose()),
     }
 }
 
@@ -485,16 +485,16 @@ fn fold(ui: &mut egui::Ui, open: bool, state: Option<StepState>, title: &str, mo
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, title));
     let hot = response.hovered() || response.has_focus();
     if hot {
-        ui.painter().rect_filled(rect.expand2(vec2(6.0, 0.0)), CornerRadius::same(6), c::ROW);
+        ui.painter().rect_filled(rect.expand2(vec2(6.0, 0.0)), CornerRadius::same(6), c::row());
     }
-    let ink = if hot { c::TEXT } else { c::TEXT_2 };
+    let ink = if hot { c::text() } else { c::text_2() };
     let cy = rect.center().y;
     let chevron = if open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
-    ui.painter().text(pos2(rect.left() + 6.0, cy), Align2::CENTER_CENTER, chevron, icon_font(13.0), c::TEXT_3);
+    ui.painter().text(pos2(rect.left() + 6.0, cy), Align2::CENTER_CENTER, chevron, icon_font(13.0), c::text_3());
     let mut x = rect.left() + 20.0;
     if let Some(state) = state {
         if state == StepState::Running {
-            widgets::dot(ui, pos2(x + 5.0, cy), c::SKY, true, 3.5);
+            widgets::dot(ui, pos2(x + 5.0, cy), c::sky(), true, 3.5);
         } else {
             let (glyph, color) = mark(state);
             ui.painter().text(pos2(x + 5.0, cy), Align2::CENTER_CENTER, glyph, icon_font(12.0), color);
@@ -503,7 +503,7 @@ fn fold(ui: &mut egui::Ui, open: bool, state: Option<StepState>, title: &str, mo
     }
     let mut right = rect.right();
     if !more.is_empty() {
-        let drawn = ui.painter().text(pos2(right, cy), Align2::RIGHT_CENTER, more, font(ty::SMALL), c::TEXT_3);
+        let drawn = ui.painter().text(pos2(right, cy), Align2::RIGHT_CENTER, more, font(ty::SMALL), c::text_3());
         right = drawn.left() - 8.0;
     }
     let text = Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom()));
@@ -521,8 +521,8 @@ fn boxed(ui: &mut egui::Ui, name: &str, text: &str, font: egui::FontId, color: e
     Frame::new()
         .outer_margin(Margin { left: 20, right: 0, top: 2, bottom: 6 })
         .inner_margin(Margin::symmetric(10, 8))
-        .fill(c::PANEL)
-        .stroke(Stroke::new(1.0, c::LINE))
+        .fill(c::panel())
+        .stroke(Stroke::new(1.0, c::line()))
         .corner_radius(theme::size::RADIUS)
         .show(ui, |ui| {
             let area = egui::ScrollArea::vertical().id_salt(name).max_height(DETAIL).auto_shrink([false, true]);
@@ -549,15 +549,15 @@ fn line(ui: &mut egui::Ui, glyph: &str, color: egui::Color32, text: &str, ink: e
 /// What became of a question, in one line.
 fn asked(ui: &mut egui::Ui, tool: Tool, ask: &Ask) {
     let (glyph, color, what) = match ask.end {
-        Some(AskEnd::Allowed) => (icons::CHECK, c::MINT, "허용했어요"),
-        Some(AskEnd::Denied) if ask.questions.is_empty() => (icons::BAN, c::TEXT_3, "거절했어요"),
-        Some(AskEnd::Denied) => (icons::BAN, c::TEXT_3, "답하지 않았어요"),
-        Some(AskEnd::Answered) => (icons::CHECK, c::MINT, "답했어요"),
-        Some(AskEnd::Gone) | None => (icons::TIMER_OFF, c::TEXT_3, "답하기 전에 끝났어요"),
+        Some(AskEnd::Allowed) => (icons::CHECK, c::mint(), "허용했어요"),
+        Some(AskEnd::Denied) if ask.questions.is_empty() => (icons::BAN, c::text_3(), "거절했어요"),
+        Some(AskEnd::Denied) => (icons::BAN, c::text_3(), "답하지 않았어요"),
+        Some(AskEnd::Answered) => (icons::CHECK, c::mint(), "답했어요"),
+        Some(AskEnd::Gone) | None => (icons::TIMER_OFF, c::text_3(), "답하기 전에 끝났어요"),
     };
     let name = ask.questions.first().map_or(ask.title.as_str(), |q| q.text.as_str());
     let name = if name.is_empty() { tool.label() } else { name };
-    line(ui, glyph, color, &format!("{what} · {name}"), c::TEXT_3);
+    line(ui, glyph, color, &format!("{what} · {name}"), c::text_3());
     for (question, chosen) in ask.questions.iter().zip(&ask.chosen) {
         let text = match ask.questions.len() {
             1 => chosen.join(", "),
@@ -569,8 +569,8 @@ fn asked(ui: &mut egui::Ui, tool: Tool, ask: &Ask) {
 
 fn working(ui: &mut egui::Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-    widgets::dot(ui, pos2(rect.left() + 6.0, rect.center().y), c::EMBER, true, 4.0);
+    widgets::dot(ui, pos2(rect.left() + 6.0, rect.center().y), c::ember(), true, 4.0);
     let at = pos2(rect.left() + 20.0, rect.center().y);
-    ui.painter().text(at, Align2::LEFT_CENTER, text, medium(13.0), c::TEXT_2);
+    ui.painter().text(at, Align2::LEFT_CENTER, text, medium(13.0), c::text_2());
     verify::target("assistant:chat:working", rect);
 }

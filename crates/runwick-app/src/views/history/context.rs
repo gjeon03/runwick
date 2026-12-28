@@ -126,7 +126,7 @@ fn empty(ui: &mut egui::Ui, text: &str) {
     ui.add_space(32.0);
     ui.vertical_centered(|ui| {
         ui.set_max_width(420.0);
-        ui.add(egui::Label::new(RichText::new(text).font(font(ty::BODY)).color(c::TEXT_3)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).font(font(ty::BODY)).color(c::text_3())).wrap());
     });
 }
 
@@ -177,8 +177,8 @@ fn header(app: &mut App, ui: &mut egui::Ui, open: &Opened, cx: &Context, info: O
             200.0,
             260.0,
             |ui| {
-                theme::truncated(ui, cx.session_title.clone(), semibold(15.0), c::TEXT_STRONG);
-                theme::truncated(ui, meta.join(" · "), font(ty::SMALL), c::TEXT_3);
+                theme::truncated(ui, cx.session_title.clone(), semibold(15.0), c::text_strong());
+                theme::truncated(ui, meta.join(" · "), font(ty::SMALL), c::text_3());
             },
             |ui| {
                 let resume = ui
@@ -210,7 +210,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, open: &Opened, cx: &Context, info: O
         );
         handoff_links(app, ui, host, cx);
     });
-    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() - 0.5, egui::Stroke::new(1.0, c::LINE));
+    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() - 0.5, egui::Stroke::new(1.0, c::line()));
     let Some(resume) = act else { return };
     let Some((project, ws)) = session_place(app, host, cx) else {
         app.toast_error("이 세션의 작업 공간을 찾을 수 없어요");
@@ -418,11 +418,11 @@ fn toolbar(ui: &mut egui::Ui, pinned: bool, h: f32, floating: bool, focus_first:
     let mut out = None;
     let mut focused = false;
     let frame = egui::Frame::new()
-        .fill(c::CONTROL)
+        .fill(c::control())
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(if floating { 3 } else { 1 }));
     let frame = if floating {
-        frame.shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(100) })
+        frame.shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: c::shade(100) })
     } else {
         frame
     };
@@ -441,12 +441,12 @@ fn toolbar(ui: &mut egui::Ui, pinned: bool, h: f32, floating: bool, focus_first:
             if pin.clicked() {
                 out = Some(Tool::Pin);
             }
-            let part = widgets::pill_button(ui, None, "일부만 핀", h, c::CONTROL);
+            let part = widgets::pill_button(ui, None, "일부만 핀", h, c::control());
             focused |= part.has_focus();
             if part.on_hover_text("고정할 부분을 드래그해 골라요").clicked() {
                 out = Some(Tool::Excerpt);
             }
-            let copy = widgets::pill_button(ui, None, "복사", h, c::CONTROL);
+            let copy = widgets::pill_button(ui, None, "복사", h, c::control());
             focused |= copy.has_focus();
             if copy.clicked() {
                 out = Some(Tool::Copy);
@@ -509,7 +509,7 @@ fn message(app: &mut App, ui: &mut egui::Ui, cx: &Context, m: &Message, look: Lo
     let inner = ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         if m.role == Role::Tool {
-            ui.label(RichText::new(format!("{} · {}", m.text, fmt::hm(m.at))).font(font(12.0)).color(c::TEXT_3));
+            ui.label(RichText::new(format!("{} · {}", m.text, fmt::hm(m.at))).font(font(12.0)).color(c::text_3()));
             return;
         }
         let mut meta = format!("{who} · {}", fmt::when_full(m.at));
@@ -520,7 +520,7 @@ fn message(app: &mut App, ui: &mut egui::Ui, cx: &Context, m: &Message, look: Lo
         ui.horizontal(|ui| {
             // Same height with or without the buttons, so hovering never moves the text.
             ui.set_min_height(INLINE_H);
-            ui.label(RichText::new(meta).font(font(ty::SMALL)).color(c::TEXT_3));
+            ui.label(RichText::new(meta).font(font(ty::SMALL)).color(c::text_3()));
             if place == Actions::Inline && !excerpting {
                 ui.add_space(6.0);
                 let (t, focused) = toolbar(ui, pinned, INLINE_H - 2.0, false, false);
@@ -537,12 +537,12 @@ fn message(app: &mut App, ui: &mut egui::Ui, cx: &Context, m: &Message, look: Lo
             return;
         }
         let ranges = if look.is_anchor { fmt::find_terms(&m.text, terms) } else { Vec::new() };
-        let color = if m.role == Role::User { c::TEXT_STRONG } else { c::TEXT };
+        let color = if m.role == Role::User { c::text_strong() } else { c::text() };
         let job = fmt::highlighted(&m.text, &ranges, font(14.0), color);
         let label = egui::Label::new(job).wrap().selectable(true);
         if m.role == Role::User {
             egui::Frame::new()
-                .fill(c::ROW)
+                .fill(c::row())
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::symmetric(12, 10))
                 .show(ui, |ui| {
@@ -569,7 +569,7 @@ fn message(app: &mut App, ui: &mut egui::Ui, cx: &Context, m: &Message, look: Lo
             egui::pos2(rect.left() - 10.0, rect.top()),
             egui::pos2(rect.left() - 7.0, rect.bottom()),
         );
-        ui.painter().rect_filled(bar, CornerRadius::same(2), c::EMBER);
+        ui.painter().rect_filled(bar, CornerRadius::same(2), c::ember());
     }
     if let Some(row) = &row {
         ui.ctx().data_mut(|d| d.insert_temp(row.id, rect));
@@ -581,7 +581,7 @@ fn message(app: &mut App, ui: &mut egui::Ui, cx: &Context, m: &Message, look: Lo
             ui.painter().rect_stroke(
                 ring,
                 CornerRadius::same(8),
-                egui::Stroke::new(1.5, c::TEXT_STRONG),
+                egui::Stroke::new(1.5, c::text_strong()),
                 egui::StrokeKind::Outside,
             );
         }
@@ -593,14 +593,14 @@ fn message(app: &mut App, ui: &mut egui::Ui, cx: &Context, m: &Message, look: Lo
 fn excerpt_editor(ui: &mut egui::Ui, m: &Message) -> Option<String> {
     let id = ui.make_persistent_id(("excerpt", m.id));
     let mut text: &str = &m.text;
-    egui::Frame::new().fill(c::ROW).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(
+    egui::Frame::new().fill(c::row()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(
         ui,
         |ui| {
             ui.add(
                 egui::TextEdit::multiline(&mut text)
                     .id(id)
                     .font(font(14.0))
-                    .text_color(c::TEXT)
+                    .text_color(c::text())
                     .frame(egui::Frame::NONE)
                     .desired_width(f32::INFINITY),
             );
@@ -629,8 +629,8 @@ fn excerpt_editor(ui: &mut egui::Ui, m: &Message) -> Option<String> {
 }
 
 fn footer(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect, host: HostKey, cx: &Context) {
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, c::NAV);
-    ui.painter().hline(rect.x_range(), rect.top() + 0.5, egui::Stroke::new(1.0, c::LINE));
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, c::nav());
+    ui.painter().hline(rect.x_range(), rect.top() + 0.5, egui::Stroke::new(1.0, c::line()));
     let status =
         app.hub.query::<RecordsStatus>(host, &StatusQuery { session_id: Some(cx.session_id), project_id: None }).data;
     let mut line = "기록 보기 · CLI 입력과 스크롤은 바뀌지 않아요".to_string();
@@ -644,7 +644,7 @@ fn footer(app: &mut App, ui: &mut egui::Ui, rect: egui::Rect, host: HostKey, cx:
         }
     }
     let r = rect.shrink2(egui::vec2(12.0, 0.0));
-    crate::shell::widgets::paint_clipped(ui, r, &line, font(12.0), c::TEXT_3, true);
+    crate::shell::widgets::paint_clipped(ui, r, &line, font(12.0), c::text_3(), true);
 }
 
 #[cfg(test)]

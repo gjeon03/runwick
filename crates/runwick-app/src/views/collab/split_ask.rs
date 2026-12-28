@@ -21,7 +21,7 @@ pub fn of(app: &mut App, host: HostKey, parent: SessionId) -> Option<SplitAsk> {
 pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, parent: SessionId) {
     let Some(ask) = of(app, host, parent) else { return };
     let mut answer = None;
-    egui::Frame::new().fill(c::EMBER_BG).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+    egui::Frame::new().fill(c::ember_bg()).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let line = egui::vec2(ui.available_width(), HEIGHT - 16.0);
         ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -39,12 +39,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, parent: SessionId) 
                     egui::Label::new(
                         RichText::new("AI가 이 일을 별도 폴더에서 하려고 해요 · 디스크를 더 써요")
                             .font(medium(12.5))
-                            .color(c::TEXT_STRONG),
+                            .color(c::text_strong()),
                     )
                     .truncate(),
                 );
                 let what = format!("{} · branch {}", ask.title, ask.branch);
-                theme::truncated(ui, &what, font(12.0), c::TEXT_2).on_hover_text(&what);
+                theme::truncated(ui, &what, font(12.0), c::text_2()).on_hover_text(&what);
             });
         });
     });

@@ -103,11 +103,11 @@ pub fn show_modal(app: &mut App, ctx: &egui::Context, ws: WsKey) -> bool {
     }
     let mut act = None;
     let ((), close) = dialog(ctx, "split-work", 820.0, |ui| {
-        ui.label(RichText::new("분리해서 작업").font(semibold(17.0)).color(c::TEXT_STRONG));
+        ui.label(RichText::new("분리해서 작업").font(semibold(17.0)).color(c::text_strong()));
         ui.label(
             RichText::new("별도 폴더와 branch에서 일합니다. 기본 공간의 파일은 건드리지 않아요.")
                 .font(font(12.5))
-                .color(c::TEXT_2),
+                .color(c::text_2()),
         );
         ui.add_space(8.0);
         let Some(p) = &plan else {
@@ -174,7 +174,7 @@ pub fn show_modal(app: &mut App, ctx: &egui::Context, ws: WsKey) -> bool {
 }
 
 fn not_git(ui: &mut egui::Ui, p: &Plan, act: &mut Option<Act>) {
-    egui::Frame::new().fill(c::ROW).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(12)).show(
+    egui::Frame::new().fill(c::row()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(12)).show(
         ui,
         |ui| {
             ui.set_width(ui.available_width());
@@ -184,7 +184,7 @@ fn not_git(ui: &mut egui::Ui, p: &Plan, act: &mut Option<Act>) {
                     egui::Label::new(
                         RichText::new(p.reason.clone().unwrap_or_else(|| "분리할 수 없는 폴더예요".into()))
                             .font(font(12.5))
-                            .color(c::TEXT),
+                            .color(c::text()),
                     )
                     .wrap(),
                 );
@@ -295,11 +295,11 @@ fn fixed_branch(branch: &str) -> String {
 /// A problem under a field, with a suggested fix to take.
 fn problem_line(ui: &mut egui::Ui, why: &str, fix: Option<&str>, take: &mut bool) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(icon(icons::CIRCLE_ALERT, 12.5, c::ROSE));
-        ui.label(RichText::new(why).font(font(12.0)).color(c::ROSE));
+        ui.label(icon(icons::CIRCLE_ALERT, 12.5, c::rose()));
+        ui.label(RichText::new(why).font(font(12.0)).color(c::rose()));
         if let Some(f) = fix {
             let link = egui::Label::new(
-                RichText::new(format!("{} 바꾸기", josa::euro_ro(f))).font(font(12.0)).color(c::TEXT_2).underline(),
+                RichText::new(format!("{} 바꾸기", josa::euro_ro(f))).font(font(12.0)).color(c::text_2()).underline(),
             )
             .sense(egui::Sense::click());
             if ui.add(link).clicked() {
@@ -310,7 +310,7 @@ fn problem_line(ui: &mut egui::Ui, why: &str, fix: Option<&str>, take: &mut bool
 }
 
 fn field_label(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).font(font(12.0)).color(c::TEXT_3));
+    ui.label(RichText::new(text).font(font(12.0)).color(c::text_3()));
 }
 
 fn input(ui: &mut egui::Ui, value: &mut String, mono_font: bool, enabled: bool) -> egui::Response {
@@ -365,7 +365,7 @@ fn fields(
         }
     }
     if let Some(rev) = &p.base_rev {
-        ui.label(RichText::new(format!("지금 HEAD {rev}")).font(mono(11.0)).color(c::TEXT_3));
+        ui.label(RichText::new(format!("지금 HEAD {rev}")).font(mono(11.0)).color(c::text_3()));
     }
     ui.add_space(8.0);
     field_label(ui, "만들어질 폴더");
@@ -374,7 +374,7 @@ fn fields(
             form.path_edited = true;
         }
     } else {
-        ui.add(egui::Label::new(RichText::new(data::tilde(&form.path)).font(mono(11.5)).color(c::TEXT)).wrap());
+        ui.add(egui::Label::new(RichText::new(data::tilde(&form.path)).font(mono(11.5)).color(c::text())).wrap());
     }
     ui.add_space(8.0);
     let tracked = p.dirty.len();
@@ -388,14 +388,14 @@ fn fields(
         ui.label(
             RichText::new(format!("추적하지 않는 파일 {}개는 옮기지 않아요", p.untracked))
                 .font(font(12.0))
-                .color(c::TEXT_3),
+                .color(c::text_3()),
         );
     }
     if tracked > 0 {
         for (on, text) in [(false, "포함하지 않음"), (true, "확인한 patch만 포함")] {
             let selected = form.carry == on;
             egui::Frame::new()
-                .fill(if selected { c::CONTROL } else { c::ROW })
+                .fill(if selected { c::control() } else { c::row() })
                 .corner_radius(CornerRadius::same(7))
                 .inner_margin(Margin::symmetric(10, 4))
                 .show(ui, |ui| {
@@ -416,7 +416,7 @@ fn fields(
                                 if ui
                                     .add(
                                         egui::Label::new(
-                                            RichText::new(t).font(font(12.0)).color(c::TEXT_2).underline(),
+                                            RichText::new(t).font(font(12.0)).color(c::text_2()).underline(),
                                         )
                                         .sense(egui::Sense::click()),
                                     )
@@ -431,13 +431,13 @@ fn fields(
         }
         if form.show_changes {
             egui::Frame::new()
-                .fill(c::TERMINAL)
+                .fill(c::terminal())
                 .corner_radius(CornerRadius::same(7))
                 .inner_margin(Margin::same(8))
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                         let text = changes.unwrap_or("변경을 불러오는 중…");
-                        ui.add(egui::Label::new(RichText::new(text).font(mono(11.5)).color(c::TEXT_2)).extend());
+                        ui.add(egui::Label::new(RichText::new(text).font(mono(11.5)).color(c::text_2())).extend());
                     });
                 });
         }
@@ -449,7 +449,7 @@ fn fields(
             glyph,
             "고급: 기존 branch 쓰기, 폴더 위치, 시작할 CLI",
             font(12.5),
-            c::TEXT_2,
+            c::text_2(),
             false,
         ))
         .sense(egui::Sense::click()),
@@ -488,10 +488,10 @@ fn fields(
 
 fn step_look(state: Option<StepState>) -> (&'static str, egui::Color32, &'static str) {
     match state {
-        Some(StepState::Done) => (icons::CHECK, c::MINT, "완료"),
-        Some(StepState::Failed) => (icons::TRIANGLE_ALERT, c::ROSE, "실패"),
-        Some(StepState::Skipped) => (icons::MINUS, c::TEXT_OFF, "진행하지 않음"),
-        None => (icons::CIRCLE, c::TEXT_OFF, "대기"),
+        Some(StepState::Done) => (icons::CHECK, c::mint(), "완료"),
+        Some(StepState::Failed) => (icons::TRIANGLE_ALERT, c::rose(), "실패"),
+        Some(StepState::Skipped) => (icons::MINUS, c::text_off(), "진행하지 않음"),
+        None => (icons::CIRCLE, c::text_off(), "대기"),
     }
 }
 
@@ -507,7 +507,7 @@ fn steps(ui: &mut egui::Ui, form: &Form) {
     let result = form.result.as_ref();
     let cli_failed =
         result.is_some_and(|r| r.workspace.is_some() && r.steps.iter().any(|s| s.state == StepState::Failed));
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(14)).show(
+    egui::Frame::new().fill(c::panel()).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(14)).show(
         ui,
         |ui| {
             ui.set_width(ui.available_width());
@@ -521,7 +521,7 @@ fn steps(ui: &mut egui::Ui, form: &Form) {
             } else {
                 "만들기를 누르면 이 순서로 진행해요"
             };
-            ui.label(RichText::new(title).font(semibold(13.0)).color(c::TEXT_STRONG));
+            ui.label(RichText::new(title).font(semibold(13.0)).color(c::text_strong()));
             for k in kinds {
                 let s = result.and_then(|r| r.steps.iter().find(|s| s.kind == k));
                 let (glyph, color, word) = step_look(s.map(|s| s.state));
@@ -535,15 +535,15 @@ fn steps(ui: &mut egui::Ui, form: &Form) {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         let fg = if s.is_some_and(|s| s.state == StepState::Failed) {
-                            c::TEXT_STRONG
+                            c::text_strong()
                         } else if s.is_some() {
-                            c::TEXT
+                            c::text()
                         } else {
-                            c::TEXT_2
+                            c::text_2()
                         };
                         ui.label(RichText::new(label).font(font(13.0)).color(fg));
                         if let Some(m) = s.and_then(|s| s.message.clone()) {
-                            ui.add(egui::Label::new(RichText::new(m).font(font(12.0)).color(c::TEXT_2)).wrap());
+                            ui.add(egui::Label::new(RichText::new(m).font(font(12.0)).color(c::text_2())).wrap());
                         }
                     });
                 });
@@ -552,10 +552,10 @@ fn steps(ui: &mut egui::Ui, form: &Form) {
                 ui.label(
                     RichText::new("만들어진 공간은 그대로 있고, 기본 공간으로 돌아가 실행하지 않았습니다.")
                         .font(font(12.0))
-                        .color(c::TEXT_2),
+                        .color(c::text_2()),
                 );
             }
-            ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() + 2.0, egui::Stroke::new(1.0, c::LINE));
+            ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top() + 2.0, egui::Stroke::new(1.0, c::line()));
             ui.add_space(6.0);
             ui.add(
                 egui::Label::new(
@@ -563,7 +563,7 @@ fn steps(ui: &mut egui::Ui, form: &Form) {
                         "의존성 설치와 .env 복사는 하지 않아요. 필요한 준비는 새 공간의 CLI에서 직접 해 주세요.",
                     )
                     .font(font(12.5))
-                    .color(c::TEXT_2),
+                    .color(c::text_2()),
                 )
                 .wrap(),
             );
@@ -591,9 +591,9 @@ fn footer(ui: &mut egui::Ui, form: &Form, act: &mut Option<Act>) {
         let b = egui::Button::new(
             RichText::new(if form.running { "만드는 중…" } else { "공간 만들기" })
                 .font(medium(13.0))
-                .color(c::ON_EMBER),
+                .color(c::on_ember()),
         )
-        .fill(c::EMBER)
+        .fill(c::ember())
         .min_size(egui::vec2(0.0, 32.0))
         .corner_radius(CornerRadius::same(7));
         if ui.add_enabled(ok, b).clicked() {

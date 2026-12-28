@@ -131,15 +131,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
     let mut retry_notes = false;
     let mut close = false;
     let mut send = None;
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(16)).show(ui, |ui| {
+    egui::Frame::new().fill(c::panel()).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(16)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 10.0;
-        ui.label(RichText::new("새 대화에 인계").font(semibold(15.0)).color(c::TEXT_STRONG));
+        ui.label(RichText::new("새 대화에 인계").font(semibold(15.0)).color(c::text_strong()));
         ui.add(
             egui::Label::new(
                 RichText::new("원래 대화를 재개하지 않고, 고른 자료를 첫 메시지로 담아 새 세션을 시작해요. 보내기 전에 내용을 고칠 수 있어요.")
                     .font(font(ty::SMALL))
-                    .color(c::TEXT_2),
+                    .color(c::text_2()),
             )
             .wrap(),
         );
@@ -152,7 +152,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
         });
         fmt::label(ui, "담을 핀");
         if r.pins.is_empty() {
-            ui.label(RichText::new("고를 핀이 없어요. 기록에서 핀을 고정하면 여기에서 고를 수 있어요.").font(font(12.0)).color(c::TEXT_3));
+            ui.label(RichText::new("고를 핀이 없어요. 기록에서 핀을 고정하면 여기에서 고를 수 있어요.").font(font(12.0)).color(c::text_3()));
         }
         egui::ScrollArea::vertical().id_salt("handover-pins").max_height(180.0).show(ui, |ui| {
             for p in &r.pins {
@@ -168,8 +168,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
                     }
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        theme::truncated(ui, p.title.clone(), medium(12.5), c::TEXT_STRONG);
-                        theme::truncated(ui, src, font(11.0), if warn { c::YELLOW } else { c::TEXT_3 });
+                        theme::truncated(ui, p.title.clone(), medium(12.5), c::text_strong());
+                        theme::truncated(ui, src, font(11.0), if warn { c::yellow() } else { c::text_3() });
                     });
                 });
             }
@@ -216,7 +216,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
         });
         match &dest {
             Some((_, name)) => {
-                ui.label(RichText::new(format!("{name} 공간에서 {}로 새 세션을 시작해요.", d.tool.label())).font(font(12.0)).color(c::TEXT_2));
+                ui.label(RichText::new(format!("{name} 공간에서 {}로 새 세션을 시작해요.", d.tool.label())).font(font(12.0)).color(c::text_2()));
             }
             None => {
                 ui.horizontal_wrapped(|ui| {
@@ -227,8 +227,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, r: &Resume) {
         ui.horizontal(|ui| {
             let ok = dest.is_some() && !notes.loading && notes.data.is_some() && notes.error.is_none() && !d.text.trim().is_empty() && !d.sending;
             let label = if d.sending { "시작하는 중…" } else { "새 대화 시작" };
-            let b = egui::Button::new(RichText::new(label).font(medium(13.0)).color(if ok { c::ON_EMBER } else { c::TEXT_3 }))
-                .fill(if ok { c::EMBER } else { c::CONTROL })
+            let b = egui::Button::new(RichText::new(label).font(medium(13.0)).color(if ok { c::on_ember() } else { c::text_3() }))
+                .fill(if ok { c::ember() } else { c::control() })
                 .min_size(egui::vec2(0.0, 30.0));
             if ui.add_enabled(ok, b).clicked()
                 && let Some((ws, _)) = &dest

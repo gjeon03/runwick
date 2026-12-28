@@ -57,6 +57,8 @@ pub struct View {
     pub want_focus: bool,
     pub has_focus: bool,
     preedit: String,
+    /// The program is Claude Code or Codex.
+    agent: bool,
     suppress_text: bool,
     wheel: f32,
     drag: Option<Button>,
@@ -71,7 +73,7 @@ pub struct View {
     starting_since: Option<Instant>,
     /// Since when the session is shown without a break (requests from before are dropped).
     visible_since: Instant,
-    /// A question waiting for the person (clipboard write, multi-line paste).
+    /// A question waiting for the person (multi-line paste).
     ask: Option<Ask>,
 }
 
@@ -95,6 +97,7 @@ impl View {
             want_focus: false,
             has_focus: false,
             preedit: String::new(),
+            agent: false,
             suppress_text: false,
             wheel: 0.0,
             drag: None,
@@ -160,7 +163,7 @@ pub fn show(
     area: Rect,
 ) {
     let ctx = ui.ctx().clone();
-    ui.painter().rect_filled(area, 0.0, crate::theme::c::TERMINAL);
+    ui.painter().rect_filled(area, 0.0, crate::theme::c::terminal());
     let m = Metrics::new(&ctx);
     let key = (host, session);
     app.terms.ctx = Some(ctx.clone());
@@ -316,10 +319,7 @@ pub fn show(
         app.feat.docs.preview_return_focus = None;
         resp.request_focus();
     }
-    let overlay_open = app.ui.modal.is_some()
-        || app.ui.palette_open
-        || app.shell.center.picker_open()
-        || app.shell.modal.confirmation_open();
+    let overlay_open = app.ui.covered() || app.shell.center.picker_open() || app.shell.modal.confirmation_open();
     if mode == Mode::Interactive {
         let nothing_focused = ctx.memory(|mem| mem.focused().is_none());
         if resp.clicked() || resp.drag_started() || (view.want_focus && !overlay_open && nothing_focused) {
@@ -347,6 +347,7 @@ pub fn show(
             sent.extend_from_slice(report);
         }
     }
+    view.agent = record.as_ref().is_some_and(|r| r.session.tool.is_agent());
     if mode == Mode::Interactive {
         handle_keys(&ctx, view, focused && may_control && running, &mut sent);
     }
@@ -420,29 +421,16 @@ pub fn show(
         ctx.request_repaint_after(t.saturating_duration_since(Instant::now()));
     }
 
-    // A program's clipboard write (OSC 52): only from a session being shown, never silently.
-    let mut clip_write = None;
-    if let Some(req) = copy_request.filter(|r| mode == Mode::Interactive && r.at >= view.visible_since) {
-        match app.terms.clipboard.get(&key) {
-            Some(true) => clip_write = Some(req.text),
-            Some(false) => {}
-            None => view.ask = Some(Ask::Copy(req.text)),
-        }
-    }
+    // A program's clipboard write (OSC 52): only from a session being shown. It is not asked about.
+    let clip_write = copy_request.filter(|r| mode == Mode::Interactive && r.at >= view.visible_since).map(|r| r.text);
     let mut paste_now = None;
     let answer = view.ask.as_ref().and_then(|a| ask::show(ui, term_area, a));
     if let Some(yes) = answer
         && let Some(asked) = view.ask.take()
     {
         view.want_focus = true;
-        match asked {
-            // Remembered for the session while the app runs.
-            Ask::Copy(text) => {
-                app.terms.clipboard.insert(key, yes);
-                clip_write = yes.then_some(text);
-            }
-            Ask::Paste(text) => paste_now = yes.then_some(text),
-        }
+        let Ask::Paste(text) = asked;
+        paste_now = yes.then_some(text);
     }
 
     // Find bar (Cmd+F while focused).
@@ -638,7 +626,7 @@ fn copy_selection(ctx: &egui::Context, view: &View) {
     }
 }
 
-/// Put a program's text on the clipboard (the person allowed it) and say so.
+/// Put a program's text on the clipboard and say so.
 fn write_clipboard(app: &mut App, ctx: &egui::Context, text: String) {
     let n = text.chars().count();
     // Verification runs record the copy instead of replacing the person's clipboard.
@@ -656,6 +644,9 @@ fn select_all(view: &View) {
     sel.update(bottom, Side::Right);
     ct.term.selection = Some(sel);
 }
+
+/// Claude Code and Codex take a picture from the clipboard on this key.
+const CTRL_V: u8 = 0x16;
 
 /// Keyboard, IME and clipboard events for a focused terminal.
 fn handle_keys(ctx: &egui::Context, view: &mut View, can_type: bool, sent: &mut Vec<u8>) {
@@ -677,12 +668,19 @@ fn handle_keys(ctx: &egui::Context, view: &mut View, can_type: bool, sent: &mut 
     let mode = *view.shared.lock().term.mode();
     let alt_screen = mode.contains(TermMode::ALT_SCREEN);
     let option_as_meta = crate::views::settings::general::option_as_meta();
+    let ask_first = crate::views::settings::general::ask_first();
     for ev in events {
         match ev {
             Event::Copy => copy_selection(ctx, view),
             // Line breaks without bracketed paste would run each line: ask first.
-            Event::Paste(text) if can_type && input::paste_needs_confirm(&text, mode) => {
+            Event::Paste(text) if can_type && ask_first && input::paste_needs_confirm(&text, mode) => {
                 view.ask = Some(Ask::Paste(text));
+            }
+            // Only text can be sent to a program. It is told to look at the clipboard itself: an
+            // agent by its own key for that, another program by an empty paste.
+            Event::PasteImage(_) if can_type && view.agent => sent.push(CTRL_V),
+            Event::PasteImage(_) if can_type && mode.contains(TermMode::BRACKETED_PASTE) => {
+                sent.extend(input::paste_bytes("", mode));
             }
             Event::Paste(text) if can_type => sent.extend(input::paste_bytes(&text, mode)),
             Event::Text(text) if can_type => {
@@ -926,6 +924,20 @@ mod tests {
         let mut bytes = "작업".as_bytes().to_vec();
         ctx.run_ui(input, |_| handle_keys(&ctx, &mut view, true, &mut bytes)).textures_delta.clear();
         assert_eq!(bytes, "작업끝\r".as_bytes());
+    }
+
+    #[test]
+    fn a_pasted_picture_is_taken_by_the_agent_itself() {
+        let picture = Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED)));
+        for (agent, can_type, expected) in [(true, true, &[CTRL_V][..]), (true, false, &[]), (false, true, &[])] {
+            let ctx = egui::Context::default();
+            let mut view = View::new(GridSize { cols: 80, rows: 24 });
+            (view.has_focus, view.agent) = (true, agent);
+            let mut sent = Vec::new();
+            let input = egui::RawInput { events: vec![picture.clone()], ..Default::default() };
+            ctx.run_ui(input, |_| handle_keys(&ctx, &mut view, can_type, &mut sent)).textures_delta.clear();
+            assert_eq!(sent, expected);
+        }
     }
 
     #[test]

@@ -370,8 +370,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, cards: &[Card], asked:
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(("assistant-cards", conversation)));
     // Nothing of the strip is drawn outside it, over the terminal.
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
-    child.painter().rect_filled(rect, CornerRadius::ZERO, c::PANEL);
-    child.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c::LINE));
+    child.painter().rect_filled(rect, CornerRadius::ZERO, c::panel());
+    child.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c::line()));
     egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(rect.height()).show(&mut child, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(PAD);
@@ -510,11 +510,11 @@ impl Question<'_> {
         let inner = width - 24.0 - 20.0;
         let st = &mut app.feat.assistant.strip;
         let wrap = TextWrapping::wrap_at_width(inner);
-        let summary = text_job(st, &ctx, self.summary, medium(12.5), c::TEXT_STRONG, wrap.clone());
+        let summary = text_job(st, &ctx, self.summary, medium(12.5), c::text_strong(), wrap.clone());
         let spoken = summary.text.clone();
         let summary = ui.painter().layout_job(summary);
         let detail =
-            self.detail.map(|d| ui.painter().layout_job(text_job(st, &ctx, d, mono(12.0), c::TEXT_2, wrap.clone())));
+            self.detail.map(|d| ui.painter().layout_job(text_job(st, &ctx, d, mono(12.0), c::text_2(), wrap.clone())));
         let full = summary.size().y + detail.as_ref().map_or(0.0, |d| 4.0 + d.size().y);
         if let Some((id, height)) = &mut st.asked
             && *id == self.id
@@ -524,7 +524,7 @@ impl Question<'_> {
         let text_h = if self.whole { full } else { WAITING_TEXT };
         let (outer, _) = ui.allocate_exact_size(Vec2::new(width, text_h + AROUND), Sense::hover());
         let frame = outer.shrink2(Vec2::new(12.0, 4.0));
-        ui.painter().rect_filled(frame, CornerRadius::same(6), c::EMBER_BG);
+        ui.painter().rect_filled(frame, CornerRadius::same(6), c::ember_bg());
         let head = Rect::from_min_size(frame.min + Vec2::new(10.0, 8.0), Vec2::new(frame.width() - 20.0, BUTTON_H));
         let text = Rect::from_min_size(Pos2::new(head.left(), head.bottom() + 6.0), Vec2::new(inner, text_h));
         let who = ui.interact(frame, ui.scope_id().with(("assistant-card", self.id)), Sense::hover());
@@ -535,14 +535,14 @@ impl Question<'_> {
         let shown = text.intersect(ui.clip_rect());
         if shown.is_positive() {
             let painter = ui.painter().with_clip_rect(shown);
-            painter.galley(text.min, summary.clone(), c::TEXT_STRONG);
+            painter.galley(text.min, summary.clone(), c::text_strong());
             if let Some(d) = &detail {
-                painter.galley(Pos2::new(text.left(), text.top() + summary.size().y + 4.0), d.clone(), c::TEXT_2);
+                painter.galley(Pos2::new(text.left(), text.top() + summary.size().y + 4.0), d.clone(), c::text_2());
             }
         }
         let fits = full <= text_h + 0.5;
         if !fits {
-            fade(ui, Rect::from_min_max(Pos2::new(text.left(), text.bottom() - 12.0), text.max), c::EMBER_BG);
+            fade(ui, Rect::from_min_max(Pos2::new(text.left(), text.bottom() - 12.0), text.max), c::ember_bg());
         }
         // What was on screen counts once its frame is over: then the layers drawn over the strip in
         // that frame (toasts come last) are known.
@@ -590,11 +590,11 @@ impl Question<'_> {
         let busy = st.busy.get(&self.id) == Some(&Pending::Answer);
 
         let dot = Pos2::new(head.left() + 4.0, head.center().y);
-        ui.painter().circle_filled(dot, 3.5, c::EMBER);
+        ui.painter().circle_filled(dot, 3.5, c::ember());
         let x = head.left() + 14.0;
-        ui.painter().text(Pos2::new(x, head.center().y), Align2::LEFT_CENTER, "확인 대기", medium(12.0), c::EMBER);
+        ui.painter().text(Pos2::new(x, head.center().y), Align2::LEFT_CENTER, "확인 대기", medium(12.0), c::ember());
         let x = x + crate::shell::widgets::text_width(ui, "확인 대기", medium(12.0)) + 8.0;
-        ui.painter().text(Pos2::new(x, head.center().y), Align2::LEFT_CENTER, self.kind, font(12.0), c::TEXT_2);
+        ui.painter().text(Pos2::new(x, head.center().y), Align2::LEFT_CENTER, self.kind, font(12.0), c::text_2());
 
         let mut right = head.right();
         let allow = read && settled && !busy;
@@ -734,7 +734,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, name: &str, card: &Card, acts: &mut Vec
     let st = &mut app.feat.assistant.strip;
     let dim = matches!(card.status, CardStatus::Denied | CardStatus::Expired | CardStatus::Undone);
     let text = Rect::from_min_max(Pos2::new(line.left() + 36.0, line.top()), Pos2::new(right - 8.0, line.bottom()));
-    let spoken = one_line(st, ui, &ctx, text, &card.summary, font(12.5), if dim { c::TEXT_3 } else { c::TEXT });
+    let spoken = one_line(st, ui, &ctx, text, &card.summary, font(12.5), if dim { c::text_3() } else { c::text() });
     let label = format!("{}: {spoken}", status_label(card.status));
     ui.interact(text, ui.scope_id().with(("assistant-card-row", card.id)), Sense::hover())
         .widget_info(move || egui::WidgetInfo::labeled(egui::Role::ListItem, true, &label));
@@ -743,7 +743,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, name: &str, card: &Card, acts: &mut Vec
             Pos2::new(text.left(), line.bottom() - 6.0),
             Pos2::new(rect.right() - 12.0, rect.bottom() - 2.0),
         );
-        one_line(st, ui, &ctx, under, &why, font(11.5), c::TEXT_3);
+        one_line(st, ui, &ctx, under, &why, font(11.5), c::text_3());
     }
 }
 
@@ -758,11 +758,11 @@ fn list(app: &mut App, ui: &mut egui::Ui, name: &str, card: &Card, places: usize
         Align2::CENTER_CENTER,
         icons::LIST,
         icon_font(13.0),
-        c::TEXT_2,
+        c::text_2(),
     );
     let text =
         Rect::from_min_max(Pos2::new(head.left() + 36.0, head.top()), Pos2::new(head.right() - 12.0, head.bottom()));
-    one_line(&mut app.feat.assistant.strip, ui, &ctx, text, &card.summary, font(12.5), c::TEXT);
+    one_line(&mut app.feat.assistant.strip, ui, &ctx, text, &card.summary, font(12.5), c::text());
     for (i, item) in card.items.iter().take(places).enumerate() {
         let session = item.target.session_id.and_then(|id| known(app, id));
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ITEM), Sense::hover());
@@ -808,18 +808,18 @@ fn list(app: &mut App, ui: &mut egui::Ui, name: &str, card: &Card, places: usize
         }
         if let Some((_, info, status)) = &session {
             let badge = Rect::from_center_size(Pos2::new(rect.left() + 22.0, cy), Vec2::splat(18.0));
-            crate::theme::paint_tool_badge(ui.painter(), badge, info.session.tool, c::CONTROL);
+            crate::theme::paint_tool_badge(ui.painter(), badge, info.session.tool, c::control());
             let state = if status.alive {
                 status.label.clone()
             } else {
                 data::ago(data::last_activity(&info.session, info.live.as_ref()))
             };
-            let galley = ui.painter().layout_no_wrap(state, font(11.5), c::TEXT_3);
+            let galley = ui.painter().layout_no_wrap(state, font(11.5), c::text_3());
             right -= galley.size().x + 4.0;
-            ui.painter().galley(Pos2::new(right, cy - galley.size().y / 2.0), galley, c::TEXT_3);
+            ui.painter().galley(Pos2::new(right, cy - galley.size().y / 2.0), galley, c::text_3());
         }
         let text = Rect::from_min_max(Pos2::new(rect.left() + 36.0, rect.top()), Pos2::new(right - 8.0, rect.bottom()));
-        one_line(&mut app.feat.assistant.strip, ui, &ctx, text, &item.label, font(12.0), c::TEXT_2);
+        one_line(&mut app.feat.assistant.strip, ui, &ctx, text, &item.label, font(12.0), c::text_2());
     }
 }
 
@@ -875,9 +875,9 @@ fn button(
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, &text));
     let hot = enabled && (resp.hovered() || resp.has_focus());
     let (fill, fg) = match (primary, enabled) {
-        (_, false) => (c::CONTROL, c::TEXT_OFF),
-        (true, true) => (if hot { c::EMBER.gamma_multiply(0.85) } else { c::EMBER }, c::ON_EMBER),
-        (false, true) => (if hot { c::CONTROL_HOVER } else { c::CONTROL }, c::TEXT),
+        (_, false) => (c::control(), c::text_off()),
+        (true, true) => (if hot { c::ember().gamma_multiply(0.85) } else { c::ember() }, c::on_ember()),
+        (false, true) => (if hot { c::control_hover() } else { c::control() }, c::text()),
     };
     ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, fg);
@@ -893,7 +893,7 @@ fn button(
 /// Where [`button`] draws a button with `label` at the right end of `area`, left of `right`, and
 /// its label laid out.
 fn place(ui: &egui::Ui, right: f32, area: Rect, label: &str) -> (Rect, Arc<egui::Galley>) {
-    let galley = ui.painter().layout_no_wrap(label.to_string(), medium(11.5), c::TEXT);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), medium(11.5), c::text());
     let w = galley.size().x + 18.0;
     let rect = Rect::from_min_size(Pos2::new(right - w, area.center().y - BUTTON_H / 2.0), Vec2::new(w, BUTTON_H));
     (rect, galley)
@@ -1024,13 +1024,13 @@ fn status_label(status: CardStatus) -> &'static str {
 
 fn status_mark(status: CardStatus) -> (&'static str, Color32) {
     match status {
-        CardStatus::Waiting => (icons::CIRCLE_ALERT, c::EMBER),
-        CardStatus::Running => (icons::LOADER_CIRCLE, c::SKY),
-        CardStatus::Done => (icons::CHECK, c::MINT),
-        CardStatus::Failed => (icons::CIRCLE_X, c::ROSE),
-        CardStatus::Denied => (icons::BAN, c::TEXT_3),
-        CardStatus::Expired => (icons::TIMER_OFF, c::TEXT_3),
-        CardStatus::Undone => (icons::UNDO_2, c::TEXT_3),
+        CardStatus::Waiting => (icons::CIRCLE_ALERT, c::ember()),
+        CardStatus::Running => (icons::LOADER_CIRCLE, c::sky()),
+        CardStatus::Done => (icons::CHECK, c::mint()),
+        CardStatus::Failed => (icons::CIRCLE_X, c::rose()),
+        CardStatus::Denied => (icons::BAN, c::text_3()),
+        CardStatus::Expired => (icons::TIMER_OFF, c::text_3()),
+        CardStatus::Undone => (icons::UNDO_2, c::text_3()),
     }
 }
 

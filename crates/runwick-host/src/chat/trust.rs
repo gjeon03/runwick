@@ -17,9 +17,10 @@ pub const ASK_FIRST: &str =
     "Claude Code에 이 폴더를 믿어도 된다고 아직 답하지 않았어요. 터미널에서 먼저 답한 뒤 채팅으로 바꿔 주세요";
 
 /// Whether the terminal has to ask about the folder of a session before a chat runs in it. The
-/// folder of the assistant is Runwick's own. Reads files and may wait for the login environment.
+/// folder of the assistant is Runwick's own, and nothing is asked when everything is allowed. Reads files and may wait for the login environment.
 pub fn asks_first(store: &Store, s: &Session) -> bool {
     s.tool == Tool::Claude
+        && crate::prefs::ask_first(store)
         && !crate::assistant::is_assistant(store, s)
         && !trusted(&Files::from_login_env().claude_json, Path::new(&s.cwd))
 }

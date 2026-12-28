@@ -52,17 +52,21 @@ fn data_project(app: &mut App, ws: WsKey) -> Option<ProjectId> {
 }
 
 /// Ask for a folder with the system dialog and open it as a project.
-pub fn open_folder_dialog(app: &mut App) {
+pub fn open_folder_dialog(app: &mut App, group: Option<uuid::Uuid>) {
     let picker = rfd::FileDialog::new().set_title("폴더 열기").set_can_create_directories(true);
     if let Some(dir) = picker.pick_folder() {
-        open_folder(app, dir.to_string_lossy().to_string());
+        open_folder(app, dir.to_string_lossy().to_string(), group);
     }
 }
 
 /// Open a folder as a project (or move to it when already known) and select its workspace.
-pub fn open_folder(app: &mut App, path: String) {
-    app.hub.call::<ProjectsOpen>(HostKey::Local, OpenFolder { path }, |app, res| match res {
-        Ok(o) => opened(app, &o),
+/// With a `group` the project goes there, also one that was already open.
+pub fn open_folder(app: &mut App, path: String, group: Option<uuid::Uuid>) {
+    app.hub.call::<ProjectsOpen>(HostKey::Local, OpenFolder { path }, move |app, res| match res {
+        Ok(o) => {
+            opened(app, &o);
+            super::sidebar::join_group(app, &o.project, group);
+        }
         Err(e) => app.toast_error(&e.message),
     });
 }

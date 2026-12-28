@@ -101,8 +101,15 @@ fn alive(app: &App, row: &SessionInfo) -> bool {
 /// AppKit can deliver Quit while the window is hidden and eframe runs logic without drawing.
 pub(crate) fn advance_quit(app: &mut App, ctx: &egui::Context) {
     #[cfg(target_os = "macos")]
-    if quit_menu::take(ctx) {
-        request_quit(app);
+    let picked = quit_menu::take(ctx);
+    #[cfg(target_os = "macos")]
+    if picked.quit || picked.settings {
+        if picked.quit {
+            request_quit(app);
+        } else if app.ui.modal.is_none() {
+            app.ui.palette_open = false;
+            crate::shell::actions::open_settings(app, None);
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
@@ -343,12 +350,12 @@ pub fn show_quit_modal(app: &mut App, ctx: &egui::Context) -> bool {
             );
         }
         if known && running.is_empty() {
-            ui.label(RichText::new("실행 중인 작업이 없어요.").font(font(12.5)).color(c::TEXT_2));
+            ui.label(RichText::new("실행 중인 작업이 없어요.").font(font(12.5)).color(c::text_2()));
         }
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
             for (title, group) in &rows {
-                ui.label(RichText::new(title).font(medium(12.0)).color(c::TEXT_3));
-                egui::Frame::new().fill(c::CONTROL).corner_radius(CornerRadius::same(8)).show(ui, |ui| {
+                ui.label(RichText::new(title).font(medium(12.0)).color(c::text_3()));
+                egui::Frame::new().fill(c::control()).corner_radius(CornerRadius::same(8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for (s, meta, tone, pulse) in group {
@@ -361,11 +368,11 @@ pub fn show_quit_modal(app: &mut App, ctx: &egui::Context) -> bool {
                                 ui.vertical(|ui| {
                                     ui.set_width(w);
                                     ui.spacing_mut().item_spacing.y = 0.0;
-                                    theme::truncated(ui, &s.session.title, medium(13.0), c::TEXT_STRONG);
-                                    theme::truncated(ui, meta, font(12.0), c::TEXT_2);
+                                    theme::truncated(ui, &s.session.title, medium(13.0), c::text_strong());
+                                    theme::truncated(ui, meta, font(12.0), c::text_2());
                                 });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(RichText::new(after).font(font(12.0)).color(c::TEXT_2));
+                                    ui.label(RichText::new(after).font(font(12.0)).color(c::text_2()));
                                 });
                             });
                         });
@@ -378,37 +385,35 @@ pub fn show_quit_modal(app: &mut App, ctx: &egui::Context) -> bool {
             ui.label(
                 RichText::new(format!("저장하지 않은 문서 {}는 복원용으로 보관합니다.", unsaved.join(", ")))
                     .font(font(12.5))
-                    .color(c::TEXT),
+                    .color(c::text()),
             );
         }
         if unsaved_notes {
             ui.label("노트를 저장한 뒤 실행 관리자를 종료할 수 있어요.");
         }
         if !running.is_empty() {
-            ui.label(RichText::new("실제로 멈췄는지 확인한 뒤에 종료로 표시해요.").font(font(12.5)).color(c::TEXT));
+            ui.label(RichText::new("실제로 멈췄는지 확인한 뒤에 종료로 표시해요.").font(font(12.5)).color(c::text()));
             ui.add(
                 egui::Label::new(
                     RichText::new(
                         "CLI가 따로 띄운 공유 서버(예: Codex 백그라운드 서버)는 다른 창과 함께 쓰므로 멈추지 않아요.",
                     )
                     .font(font(12.0))
-                    .color(c::TEXT_3),
+                    .color(c::text_3()),
                 )
                 .wrap(),
             );
         }
         if let Some(s) = &stopped {
-            ui.label(RichText::new(s).font(font(12.5)).color(c::MINT));
+            ui.label(RichText::new(s).font(font(12.5)).color(c::mint()));
         }
         ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let label = if running.is_empty() { "종료" } else { "작업까지 종료" };
-            let b = egui::Button::new(
-                RichText::new(label).font(medium(12.5)).color(egui::Color32::from_rgb(0x2B, 0x0A, 0x0E)),
-            )
-            .fill(c::ROSE)
-            .min_size(egui::vec2(0.0, 32.0))
-            .corner_radius(CornerRadius::same(7));
+            let b = egui::Button::new(RichText::new(label).font(medium(12.5)).color(c::on_rose()))
+                .fill(c::rose())
+                .min_size(egui::vec2(0.0, 32.0))
+                .corner_radius(CornerRadius::same(7));
             if known {
                 let stop = ui.add_enabled(!unsaved_notes, b);
                 crate::terminal::verify::target("quit:종료", stop.rect);
@@ -417,8 +422,8 @@ pub fn show_quit_modal(app: &mut App, ctx: &egui::Context) -> bool {
                 }
             }
             if !running.is_empty() || !known || unsaved_notes {
-                let w = egui::Button::new(RichText::new("창만 닫기").font(medium(12.5)).color(c::TEXT_STRONG))
-                    .fill(c::LINE_STRONG)
+                let w = egui::Button::new(RichText::new("창만 닫기").font(medium(12.5)).color(c::text_strong()))
+                    .fill(c::line_strong())
                     .min_size(egui::vec2(0.0, 32.0))
                     .corner_radius(CornerRadius::same(7));
                 let only = ui.add(w).on_hover_text("실행은 계속돼요. 다시 열면 같은 실행에 연결돼요");
@@ -481,18 +486,18 @@ fn show_leftovers(app: &mut App, ctx: &egui::Context, left: &[(String, Vec<Strin
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
             for (title, processes) in left {
                 egui::Frame::new()
-                    .fill(c::CONTROL)
+                    .fill(c::control())
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::symmetric(12, 8))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             theme::status_dot(ui, Tone::Recover, false);
-                            theme::truncated(ui, title, medium(13.0), c::TEXT_STRONG);
+                            theme::truncated(ui, title, medium(13.0), c::text_strong());
                             ui.label(RichText::new("멈추지 못함").font(font(12.0)).color(Tone::Recover.fg()));
                         });
                         for p in processes {
-                            ui.label(RichText::new(p).font(crate::theme::mono(12.0)).color(c::TEXT_2));
+                            ui.label(RichText::new(p).font(crate::theme::mono(12.0)).color(c::text_2()));
                         }
                     });
                 ui.add_space(6.0);
@@ -576,13 +581,13 @@ fn shutdown(app: &mut App, ctx: egui::Context, stop_runs: bool) {
 /// How an interrupted session comes back: words, color, and whether it can be picked.
 fn how(s: &SessionInfo, statuses: Option<&[CaptureStatus]>) -> (&'static str, egui::Color32, bool) {
     if s.surviving_run.is_some() {
-        return ("프로세스 실행 중", c::TEXT, false);
+        return ("프로세스 실행 중", c::text(), false);
     }
     match (s.session.tool, comeback(s, statuses)) {
-        (Tool::Shell, _) => ("새 셸로 시작", c::TEXT_2, true),
-        (_, Comeback::SameConversation) => ("같은 대화 재개", c::MINT, true),
-        (_, Comeback::Fresh) => ("저장된 대화가 없어 새로 시작해요", c::TEXT_2, true),
-        (_, Comeback::Checking) => ("대화 확인 중…", c::TEXT_3, false),
+        (Tool::Shell, _) => ("새 셸로 시작", c::text_2(), true),
+        (_, Comeback::SameConversation) => ("같은 대화 재개", c::mint(), true),
+        (_, Comeback::Fresh) => ("저장된 대화가 없어 새로 시작해요", c::text_2(), true),
+        (_, Comeback::Checking) => ("대화 확인 중…", c::text_3(), false),
     }
 }
 
@@ -674,7 +679,7 @@ pub fn show_resume_modal(app: &mut App, ctx: &egui::Context, target: Option<crat
             ended_line(why_ended(boot_time(), last_alive))
         };
         dialog_title(ui, "이어갈 세션을 골라 주세요", Some(line));
-        egui::Frame::new().fill(c::PANEL_2).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
+        egui::Frame::new().fill(c::panel_2()).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -692,14 +697,14 @@ pub fn show_resume_modal(app: &mut App, ctx: &egui::Context, target: Option<crat
                                     pick.remove(&s.session.id);
                                 }
                             }
-                            theme::tool_badge(ui, s.session.tool, 22.0, c::CONTROL);
-                            let fg = if can { c::TEXT_STRONG } else { c::TEXT_3 };
+                            theme::tool_badge(ui, s.session.tool, 22.0, c::control());
+                            let fg = if can { c::text_strong() } else { c::text_3() };
                             let width = (ui.available_width() - 130.0).max(80.0);
                             ui.vertical(|ui| {
                                 ui.set_width(width);
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 theme::truncated(ui, &s.session.title, medium(13.0), fg);
-                                theme::truncated(ui, w, font(12.0), c::TEXT_3).on_hover_text(w);
+                                theme::truncated(ui, w, font(12.0), c::text_3()).on_hover_text(w);
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.label(RichText::new(h).font(font(12.0)).color(color));
@@ -720,16 +725,16 @@ pub fn show_resume_modal(app: &mut App, ctx: &egui::Context, target: Option<crat
                             "재개할 때 대화 ID가 같은지 확인해요. 다르면 새 대화로 바꾸지 않고 알려 드립니다.",
                         )
                         .font(font(12.5))
-                        .color(c::TEXT_3),
+                        .color(c::text_3()),
                     )
                     .wrap(),
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let b = egui::Button::new(
-                    RichText::new(format!("선택한 {n}개 재개")).font(medium(13.0)).color(c::ON_EMBER),
+                    RichText::new(format!("선택한 {n}개 재개")).font(medium(13.0)).color(c::on_ember()),
                 )
-                .fill(c::EMBER)
+                .fill(c::ember())
                 .min_size(egui::vec2(0.0, 34.0))
                 .corner_radius(CornerRadius::same(7));
                 if ui.add_enabled(n > 0, b).clicked() {
@@ -744,7 +749,7 @@ pub fn show_resume_modal(app: &mut App, ctx: &egui::Context, target: Option<crat
         ui.label(
             RichText::new(format!("{}개 세션이 재시작 전에 실행 중이었어요", lines.len()))
                 .font(font(11.5))
-                .color(c::TEXT_3),
+                .color(c::text_3()),
         );
     });
     if statuses.is_some() {

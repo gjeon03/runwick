@@ -43,7 +43,7 @@ enum Act {
 }
 
 pub fn show_tab(app: &mut App, ui: &mut egui::Ui, ws: WsKey, _tab: crate::state::TabId) {
-    ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, c::DOC);
+    ui.painter().rect_filled(ui.max_rect(), CornerRadius::ZERO, c::doc());
     if ws.host != HostKey::Local {
         pad(ui, |ui| widgets::empty_note(ui, "다른 기기의 공간은 그 기기에서 통합해요"));
         return;
@@ -111,7 +111,7 @@ pub fn show_tab(app: &mut App, ui: &mut egui::Ui, ws: WsKey, _tab: crate::state:
                             previous.target_branch.as_deref(),
                             Some(&previous.target_rev),
                         );
-                        ui.label(RichText::new(format!("검토 당시 {before}")).font(mono(12.0)).color(c::YELLOW));
+                        ui.label(RichText::new(format!("검토 당시 {before}")).font(mono(12.0)).color(c::yellow()));
                         if pq.loading {
                             widgets::empty_note(ui, "현재 변경을 다시 확인하는 중…");
                             return;
@@ -130,12 +130,12 @@ pub fn show_tab(app: &mut App, ui: &mut egui::Ui, ws: WsKey, _tab: crate::state:
                     ui.columns(if ui.available_width() >= 600.0 { 2 } else { 1 }, |cols| {
                         let last = cols.len() - 1;
                         card(&mut cols[0], |ui| {
-                            ui.label(RichText::new("검증").font(semibold(13.0)).color(c::TEXT_STRONG));
+                            ui.label(RichText::new("검증").font(semibold(13.0)).color(c::text_strong()));
                             if checks.is_empty() {
                                 ui.label(
                                     RichText::new("보고된 검증이 없어요. 통합한 뒤에 검증을 실행하세요.")
                                         .font(font(12.5))
-                                        .color(c::TEXT_2),
+                                        .color(c::text_2()),
                                 );
                             } else {
                                 for (cmd, rev) in &checks {
@@ -143,7 +143,7 @@ pub fn show_tab(app: &mut App, ui: &mut egui::Ui, ws: WsKey, _tab: crate::state:
                                         egui::Label::new(
                                             RichText::new(format!("{cmd} 통과는 이전 버전({rev}) 기준이에요."))
                                                 .font(font(12.5))
-                                                .color(c::YELLOW),
+                                                .color(c::yellow()),
                                         )
                                         .wrap(),
                                     );
@@ -151,19 +151,19 @@ pub fn show_tab(app: &mut App, ui: &mut egui::Ui, ws: WsKey, _tab: crate::state:
                                 ui.label(
                                     RichText::new("통합한 뒤 다시 실행해야 통과로 표시합니다.")
                                         .font(font(12.5))
-                                        .color(c::TEXT_2),
+                                        .color(c::text_2()),
                                 );
                             }
                         });
                         card(&mut cols[last], |ui| {
-                            ui.label(RichText::new("이 단계의 범위").font(semibold(13.0)).color(c::TEXT_STRONG));
+                            ui.label(RichText::new("이 단계의 범위").font(semibold(13.0)).color(c::text_strong()));
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(
                                         "로컬 통합까지만 진행해요. 커밋, push, PR, 배포는 따로 지시해야 실행됩니다.",
                                     )
                                     .font(font(12.5))
-                                    .color(c::TEXT_2),
+                                    .color(c::text_2()),
                                 )
                                 .wrap(),
                             );
@@ -185,7 +185,7 @@ fn pad(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(14)).show(
+    egui::Frame::new().fill(c::panel()).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(14)).show(
         ui,
         |ui| {
             ui.set_width(ui.available_width());
@@ -217,13 +217,13 @@ fn earlier_checks(app: &mut App, ws: WsKey) -> Vec<(String, String)> {
 fn head(ui: &mut egui::Ui, me: &Workspace, pv: &MergePreview) {
     let target = pv.target_branch.clone().unwrap_or_else(|| "기본 공간".into());
     let (glyph, color, line) = if !pv.conflicts.is_empty() {
-        (icons::CIRCLE_ALERT, c::EMBER, format!("충돌 {}개 · 내 결정이 필요해요", pv.conflicts.len()))
+        (icons::CIRCLE_ALERT, c::ember(), format!("충돌 {}개 · 내 결정이 필요해요", pv.conflicts.len()))
     } else if pv.in_progress {
-        (icons::CIRCLE_CHECK, c::MINT, "합쳤어요 · 아직 커밋하지 않았어요".to_string())
+        (icons::CIRCLE_CHECK, c::mint(), "합쳤어요 · 아직 커밋하지 않았어요".to_string())
     } else if let Some(r) = &pv.reason {
-        (icons::TRIANGLE_ALERT, c::YELLOW, r.clone())
+        (icons::TRIANGLE_ALERT, c::yellow(), r.clone())
     } else {
-        (icons::GIT_MERGE, c::TEXT_2, format!("가져올 커밋 {}개", pv.commits.len()))
+        (icons::GIT_MERGE, c::text_2(), format!("가져올 커밋 {}개", pv.commits.len()))
     };
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -235,7 +235,7 @@ fn head(ui: &mut egui::Ui, me: &Workspace, pv: &MergePreview) {
             egui::Label::new(
                 RichText::new(format!("{}를 {target}에 통합 준비", me.name))
                     .font(semibold(ty::TITLE))
-                    .color(c::TEXT_STRONG),
+                    .color(c::text_strong()),
             )
             .wrap(),
         );
@@ -251,7 +251,7 @@ fn head(ui: &mut egui::Ui, me: &Workspace, pv: &MergePreview) {
         if let Some(b) = &pv.merge_base {
             meta.push_str(&format!(" · 출발 {}", crate::views::collab::short(b)));
         }
-        ui.label(RichText::new(meta).font(mono(12.0)).color(c::TEXT_2));
+        ui.label(RichText::new(meta).font(mono(12.0)).color(c::text_2()));
     });
 }
 
@@ -269,36 +269,34 @@ fn revisions(
 
 fn preview_card(ui: &mut egui::Ui, pv: &MergePreview, busy: bool, acts: &mut Vec<Act>) {
     card(ui, |ui| {
-        ui.label(RichText::new(format!("가져올 커밋 {}", pv.commits.len())).font(semibold(13.0)).color(c::TEXT_STRONG));
+        ui.label(
+            RichText::new(format!("가져올 커밋 {}", pv.commits.len())).font(semibold(13.0)).color(c::text_strong()),
+        );
         if pv.commits.is_empty() {
             ui.label(
                 RichText::new("기본 공간에 없는 커밋이 없어요. 커밋한 뒤에 통합할 수 있어요.")
                     .font(font(12.5))
-                    .color(c::TEXT_2),
+                    .color(c::text_2()),
             );
         }
         for cm in pv.commits.iter().take(30) {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(&cm.rev).font(mono(12.0)).color(c::TEXT_3));
-                theme::truncated(ui, &cm.subject, font(12.5), c::TEXT);
+                ui.label(RichText::new(&cm.rev).font(mono(12.0)).color(c::text_3()));
+                theme::truncated(ui, &cm.subject, font(12.5), c::text());
             });
         }
         if !pv.files.is_empty() {
             ui.add_space(4.0);
-            ui.label(RichText::new(format!("바뀐 파일 {}", pv.files.len())).font(medium(12.0)).color(c::TEXT_3));
+            ui.label(RichText::new(format!("바뀐 파일 {}", pv.files.len())).font(medium(12.0)).color(c::text_3()));
             for f in pv.files.iter().take(60) {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&f.status).font(mono(11.5)).color(c::TEXT_3));
-                    ui.label(RichText::new(&f.path).font(mono(11.5)).color(c::TEXT));
+                    ui.label(RichText::new(&f.status).font(mono(11.5)).color(c::text_3()));
+                    ui.label(RichText::new(&f.path).font(mono(11.5)).color(c::text()));
                     if let Some(a) = f.added {
-                        ui.label(
-                            RichText::new(format!("+{a}")).font(mono(11.0)).color(Color32::from_rgb(0x7E, 0xE0, 0xA8)),
-                        );
+                        ui.label(RichText::new(format!("+{a}")).font(mono(11.0)).color(c::added()));
                     }
                     if let Some(d) = f.removed.filter(|d| *d > 0) {
-                        ui.label(
-                            RichText::new(format!("−{d}")).font(mono(11.0)).color(Color32::from_rgb(0xFF, 0x9C, 0x9C)),
-                        );
+                        ui.label(RichText::new(format!("−{d}")).font(mono(11.0)).color(c::removed()));
                     }
                 });
             }
@@ -307,7 +305,7 @@ fn preview_card(ui: &mut egui::Ui, pv: &MergePreview, busy: bool, acts: &mut Vec
             ui.label(
                 RichText::new(format!("이 공간의 커밋하지 않은 변경 {}개는 통합에 들어가지 않아요", pv.source_dirty))
                     .font(font(12.5))
-                    .color(c::YELLOW),
+                    .color(c::yellow()),
             );
         }
         if !pv.target_dirty.is_empty() {
@@ -317,20 +315,20 @@ fn preview_card(ui: &mut egui::Ui, pv: &MergePreview, busy: bool, acts: &mut Vec
                     pv.target_dirty.len()
                 ))
                 .font(font(12.5))
-                .color(c::YELLOW),
+                .color(c::yellow()),
             );
         }
         ui.add_space(4.0);
         if pv.target_workspace_id.is_none() {
-            ui.label(RichText::new(UPDATE_HOST).font(font(12.5)).color(c::YELLOW));
+            ui.label(RichText::new(UPDATE_HOST).font(font(12.5)).color(c::yellow()));
         }
         let reviewed = pv.reviewed();
         let ok =
             !busy && reviewed.is_some() && pv.reason.is_none() && !pv.commits.is_empty() && pv.target_dirty.is_empty();
         let b = egui::Button::new(
-            RichText::new(if busy { "통합하는 중…" } else { "통합하기" }).font(medium(12.5)).color(c::ON_EMBER),
+            RichText::new(if busy { "통합하는 중…" } else { "통합하기" }).font(medium(12.5)).color(c::on_ember()),
         )
-        .fill(c::EMBER)
+        .fill(c::ember())
         .min_size(egui::vec2(0.0, 30.0))
         .corner_radius(CornerRadius::same(7));
         // A pointer press on one preview cannot finish on the button for a refreshed preview.
@@ -351,7 +349,7 @@ fn merged_card(ui: &mut egui::Ui, busy: bool, acts: &mut Vec<Act>) {
                     "변경을 기본 공간에 합쳤어요. 아직 커밋하지 않았어요. 커밋은 CLI에 지시하거나 직접 하세요.",
                 )
                 .font(font(12.5))
-                .color(c::TEXT),
+                .color(c::text()),
             )
             .wrap(),
         );
@@ -362,8 +360,8 @@ fn merged_card(ui: &mut egui::Ui, busy: bool, acts: &mut Vec<Act>) {
             if ui
                 .add_enabled(
                     !busy,
-                    egui::Button::new(RichText::new("통합 취소").font(medium(13.0)).color(c::ROSE))
-                        .fill(c::ROSE_BG)
+                    egui::Button::new(RichText::new("통합 취소").font(medium(13.0)).color(c::rose()))
+                        .fill(c::rose_bg())
                         .min_size(egui::vec2(0.0, 28.0)),
                 )
                 .on_hover_text("git merge --abort: 통합 전 상태로 돌려요")
@@ -384,7 +382,7 @@ fn conflict_card(
     busy: bool,
     acts: &mut Vec<Act>,
 ) {
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
+    egui::Frame::new().fill(c::panel()).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         egui::Frame::new().inner_margin(Margin { left: 14, right: 10, top: 10, bottom: 10 }).show(ui, |ui| {
             crate::views::layout::title_and_actions(
@@ -392,7 +390,7 @@ fn conflict_card(
                 180.0,
                 250.0,
                 |ui| {
-                    ui.add(egui::Label::new(RichText::new(path).font(mono(12.5)).color(c::TEXT_STRONG)).wrap());
+                    ui.add(egui::Label::new(RichText::new(path).font(mono(12.5)).color(c::text_strong())).wrap());
                 },
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -407,8 +405,8 @@ fn conflict_card(
                         acts.push(Act::OpenFile(path.to_string()));
                     }
                     let b = if first {
-                        egui::Button::new(RichText::new("해결 맡기기").font(medium(12.5)).color(c::ON_EMBER))
-                            .fill(c::EMBER)
+                        egui::Button::new(RichText::new("해결 맡기기").font(medium(12.5)).color(c::on_ember()))
+                            .fill(c::ember())
                     } else {
                         egui::Button::new("해결 맡기기")
                     };
@@ -422,10 +420,10 @@ fn conflict_card(
                 },
             );
         });
-        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, c::LINE));
+        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, c::line()));
         egui::Frame::new().inner_margin(Margin::symmetric(0, 10)).show(ui, |ui| {
             let Some(text) = text else {
-                ui.label(RichText::new("  파일을 읽는 중…").font(font(12.0)).color(c::TEXT_3));
+                ui.label(RichText::new("  파일을 읽는 중…").font(font(12.0)).color(c::text_3()));
                 return;
             };
             let lines = conflict_window(text);
@@ -444,25 +442,25 @@ fn conflict_card(
                     for line in lines {
                         let (fg, bg) = if line.starts_with("<<<<<<<") {
                             side = 1;
-                            (c::TEXT_3, c::ROW)
+                            (c::text_3(), c::row())
                         } else if line.starts_with("|||||||") && side == 1 {
                             // diff3 style: the common base follows until "=======".
                             side = 3;
-                            (c::TEXT_3, c::ROW)
+                            (c::text_3(), c::row())
                         } else if line.starts_with("=======") && matches!(side, 1 | 3) {
                             side = 2;
-                            (c::TEXT_3, c::ROW)
+                            (c::text_3(), c::row())
                         } else if line.starts_with(">>>>>>>") {
                             side = 0;
-                            (c::TEXT_3, c::ROW)
+                            (c::text_3(), c::row())
                         } else if side == 1 {
-                            (Color32::from_rgb(0xBD, 0xF2, 0xD2), c::MINT_BG)
+                            (c::mint_text(), c::mint_bg())
                         } else if side == 2 {
-                            (Color32::from_rgb(0xC5, 0xE0, 0xFF), c::SKY_BG)
+                            (c::sky_text(), c::sky_bg())
                         } else if side == 3 {
-                            (c::TEXT_3, Color32::TRANSPARENT)
+                            (c::text_3(), Color32::TRANSPARENT)
                         } else {
-                            (c::TEXT_2, Color32::TRANSPARENT)
+                            (c::text_2(), Color32::TRANSPARENT)
                         };
                         egui::Frame::new().fill(bg).inner_margin(Margin::symmetric(14, 1)).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
@@ -555,8 +553,8 @@ fn cleanup(
     acts: &mut Vec<Act>,
 ) {
     card(ui, |ui| {
-        ui.label(RichText::new("통합이 끝나면 공간 정리").font(semibold(13.0)).color(c::TEXT_STRONG));
-        ui.add(egui::Label::new(RichText::new("보관은 목록에서 접기만 해요. 폴더 제거는 실행 중 세션과 커밋하지 않은 변경, 올리지 않은 커밋을 먼저 확인해요. 대화 기록과 결과는 어느 쪽이든 남습니다.").font(font(12.5)).color(c::TEXT_2)).wrap());
+        ui.label(RichText::new("통합이 끝나면 공간 정리").font(semibold(13.0)).color(c::text_strong()));
+        ui.add(egui::Label::new(RichText::new("보관은 목록에서 접기만 해요. 폴더 제거는 실행 중 세션과 커밋하지 않은 변경, 올리지 않은 커밋을 먼저 확인해요. 대화 기록과 결과는 어느 쪽이든 남습니다.").font(font(12.5)).color(c::text_2())).wrap());
         if !removing {
             ui.horizontal_wrapped(|ui| {
                 if theme::secondary_button(ui, "공간 보관").clicked() {
@@ -573,10 +571,10 @@ fn cleanup(
             return;
         };
         ui.add_space(4.0);
-        ui.label(RichText::new(data::tilde(&me.path)).font(mono(11.5)).color(c::TEXT));
+        ui.label(RichText::new(data::tilde(&me.path)).font(mono(11.5)).color(c::text()));
         let mut blocked = false;
         if let Some(r) = &rc.reason {
-            ui.label(RichText::new(r).font(font(12.5)).color(c::YELLOW));
+            ui.label(RichText::new(r).font(font(12.5)).color(c::yellow()));
             blocked = true;
         }
         if !rc.running.is_empty() {
@@ -590,7 +588,7 @@ fn cleanup(
                         names.join(", ")
                     ))
                     .font(font(12.5))
-                    .color(c::ROSE),
+                    .color(c::rose()),
                 )
                 .wrap(),
             );
@@ -606,7 +604,7 @@ fn cleanup(
                         names.join(", ")
                     ))
                     .font(font(12.5))
-                    .color(c::ROSE),
+                    .color(c::rose()),
                 )
                 .wrap(),
             );
@@ -620,7 +618,7 @@ fn cleanup(
                     rc.untracked
                 ))
                 .font(font(12.5))
-                .color(c::YELLOW),
+                .color(c::yellow()),
             );
         }
         match rc.unpushed {
@@ -630,11 +628,11 @@ fn cleanup(
                 ui.label(
                     RichText::new(format!("{to}에 없는 커밋 {n}개 · 폴더를 지워도 branch에는 남아요"))
                         .font(font(12.5))
-                        .color(c::YELLOW),
+                        .color(c::yellow()),
                 );
             }
             None => {
-                ui.label(RichText::new("올리지 않은 커밋 수 확인 불가").font(font(12.5)).color(c::TEXT_3));
+                ui.label(RichText::new("올리지 않은 커밋 수 확인 불가").font(font(12.5)).color(c::text_3()));
             }
         }
         let mut f = force;
@@ -648,8 +646,8 @@ fn cleanup(
             if ui
                 .add_enabled(
                     ok,
-                    egui::Button::new(RichText::new("폴더 제거").font(medium(13.0)).color(c::ROSE))
-                        .fill(c::ROSE_BG)
+                    egui::Button::new(RichText::new("폴더 제거").font(medium(13.0)).color(c::rose()))
+                        .fill(c::rose_bg())
                         .min_size(egui::vec2(0.0, 28.0)),
                 )
                 .clicked()

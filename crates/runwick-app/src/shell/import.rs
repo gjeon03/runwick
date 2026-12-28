@@ -81,9 +81,9 @@ fn matching(found: &[Found], search: &str) -> Vec<Found> {
 /// What sets a row apart: where the conversation is now.
 fn note(f: &Found) -> Option<(&'static str, egui::Color32)> {
     match (f.session, f.running) {
-        (Some(_), _) => Some(("이미 Runwick에 있음", c::TEXT_3)),
-        (None, Running::Yes) => Some(("● 터미널에서 실행 중", c::MINT)),
-        (None, Running::Unknown) => Some(("실행 중인지 알 수 없음", c::YELLOW)),
+        (Some(_), _) => Some(("이미 Runwick에 있음", c::text_3())),
+        (None, Running::Yes) => Some(("● 터미널에서 실행 중", c::mint())),
+        (None, Running::Unknown) => Some(("실행 중인지 알 수 없음", c::yellow())),
         (None, Running::No) => None,
     }
 }
@@ -165,7 +165,7 @@ pub fn show_dialog(app: &mut App, ctx: &egui::Context) -> bool {
             },
         );
         if let Some(e) = &st.error {
-            ui.add(egui::Label::new(RichText::new(e).font(font(ty::SMALL)).color(c::ROSE)).wrap());
+            ui.add(egui::Label::new(RichText::new(e).font(font(ty::SMALL)).color(c::rose())).wrap());
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let picked = list.get(st.selected);
@@ -230,7 +230,7 @@ fn found_row(ui: &mut egui::Ui, f: &Found, selected: bool) -> egui::Response {
     let resp = widgets::row(ui, 44.0, selected, &format!("{} {}", f.tool.label(), f.title));
     let r = resp.rect;
     let badge = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.top() + 12.0), Vec2::splat(20.0));
-    theme::paint_tool_badge(ui.painter(), badge, f.tool, c::CONTROL);
+    theme::paint_tool_badge(ui.painter(), badge, f.tool, c::control());
     let mut right = r.right() - 10.0;
     if let Some((text, color)) = note(f) {
         let at = Pos2::new(right, r.center().y);
@@ -238,9 +238,9 @@ fn found_row(ui: &mut egui::Ui, f: &Found, selected: bool) -> egui::Response {
     }
     let left = badge.right() + 8.0;
     let line = |y: f32| Rect::from_min_size(Pos2::new(left, y), Vec2::new((right - left).max(40.0), 18.0));
-    widgets::paint_clipped(ui, line(r.top() + 5.0), &f.title, font(13.0), c::TEXT_STRONG, true);
+    widgets::paint_clipped(ui, line(r.top() + 5.0), &f.title, font(13.0), c::text_strong(), true);
     let meta = format!("{} · {}", data::ago(f.last_active_at), data::tilde(&f.cwd));
-    widgets::paint_clipped(ui, line(r.top() + 23.0), &meta, font(11.5), c::TEXT_3, true);
+    widgets::paint_clipped(ui, line(r.top() + 23.0), &meta, font(11.5), c::text_3(), true);
     verify::target(&format!("import:{}", f.title), r);
     resp
 }
@@ -349,29 +349,25 @@ pub fn show_cards(app: &mut App, ctx: &egui::Context) {
 fn draw(ui: &mut egui::Ui, i: &Import, card: &Card, busy: bool) -> Option<bool> {
     let mut answer = None;
     egui::Frame::new()
-        .fill(c::PANEL_2)
-        .stroke(egui::Stroke::new(1.0, c::LINE_STRONG))
+        .fill(c::panel_2())
+        .stroke(egui::Stroke::new(1.0, c::line_strong()))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::same(14))
-        .shadow(egui::epaint::Shadow {
-            offset: [0, 8],
-            blur: 24,
-            spread: 0,
-            color: egui::Color32::from_black_alpha(110),
-        })
+        .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: c::shade(110) })
         .show(ui, |ui| {
             ui.set_width(330.0);
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-            ui.label(RichText::new(&card.title).font(medium(13.5)).color(c::TEXT_STRONG));
+            ui.label(RichText::new(&card.title).font(medium(13.5)).color(c::text_strong()));
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
-                theme::paint_tool_badge(ui.painter(), r, i.tool, c::CONTROL);
-                ui.add(egui::Label::new(RichText::new(&i.title).font(font(13.0)).color(c::TEXT)).truncate());
+                theme::paint_tool_badge(ui.painter(), r, i.tool, c::control());
+                ui.add(egui::Label::new(RichText::new(&i.title).font(font(13.0)).color(c::text())).truncate());
             });
             ui.add(
-                egui::Label::new(RichText::new(data::tilde(&i.cwd)).font(font(ty::SMALL)).color(c::TEXT_3)).truncate(),
+                egui::Label::new(RichText::new(data::tilde(&i.cwd)).font(font(ty::SMALL)).color(c::text_3()))
+                    .truncate(),
             );
-            ui.add(egui::Label::new(RichText::new(&card.text).font(font(12.5)).color(c::TEXT_2)).wrap());
+            ui.add(egui::Label::new(RichText::new(&card.text).font(font(12.5)).color(c::text_2())).wrap());
             // A row of its own height: the layout alone would take all that is left of the window.
             let row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
             ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {

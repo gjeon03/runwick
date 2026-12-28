@@ -61,7 +61,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 Some(e) => format!("협업 설정을 불러오지 못했어요: {}", e.message),
                 None => "협업 설정을 불러오는 중…".into(),
             };
-            ui.label(RichText::new(text).font(font(ty::BODY)).color(c::TEXT_3));
+            ui.label(RichText::new(text).font(font(ty::BODY)).color(c::text_3()));
             return;
         }
     };
@@ -98,15 +98,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     "CLI가 시작할 때 전달해요. 이미 실행 중인 세션에는 다음 시작이나 세션 새로고침부터 적용돼요. 맡은 일을 하는 작업자에게는 일을 더 나누라고 하지 않아요.",
                 )
                 .font(font(12.0))
-                .color(c::TEXT_3),
+                .color(c::text_3()),
             )
             .wrap(),
         );
         divider(ui);
         egui::Grid::new("collab-commands").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
             for (cmd, what) in COMMANDS {
-                ui.label(RichText::new(*cmd).font(mono(12.0)).color(c::TEXT_STRONG));
-                ui.add(egui::Label::new(RichText::new(*what).font(font(12.5)).color(c::TEXT_2)).wrap());
+                ui.label(RichText::new(*cmd).font(mono(12.0)).color(c::text_strong()));
+                ui.add(egui::Label::new(RichText::new(*what).font(font(12.5)).color(c::text_2())).wrap());
                 ui.end_row();
             }
         });
@@ -125,7 +125,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 if up.clicked() {
                     s.auto_limit += 1;
                 }
-                ui.label(RichText::new(format!("{}개", s.auto_limit)).font(mono(12.5)).color(c::TEXT_STRONG));
+                ui.label(RichText::new(format!("{}개", s.auto_limit)).font(mono(12.5)).color(c::text_strong()));
                 let down =
                     ui.add_enabled_ui(s.auto_limit > 1, |ui| theme::icon_button(ui, icons::MINUS, "한도 줄이기")).inner;
                 if down.clicked() {
@@ -143,12 +143,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 None => (Tone::Waiting, "지금 상태 확인 중…".to_string()),
             };
             ui.label(icon(tone.icon(), 13.0, tone.fg()));
-            ui.label(RichText::new(text).font(font(12.5)).color(c::TEXT));
+            ui.label(RichText::new(text).font(font(12.5)).color(c::text()));
         });
         ui.label(
             RichText::new("CLI가 스스로 띄우는 내장 subagent와 셸에서 실행한 명령은 관측할 수 없어 집계에서 빠져요.")
                 .font(font(12.0))
-                .color(c::TEXT_3),
+                .color(c::text_3()),
         );
     });
 
@@ -157,7 +157,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             egui::Label::new(
                 RichText::new("허용하지 않은 도구로 맡기면 시작하지 않고 그 이유를 맡긴 CLI에 돌려줘요. 셸에는 일을 맡길 수 없어요.")
                     .font(font(12.0))
-                    .color(c::TEXT_3),
+                    .color(c::text_3()),
             )
             .wrap(),
         );
@@ -171,12 +171,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - 120.0).max(160.0));
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new(tool.label()).font(medium(ty::BODY)).color(c::TEXT_STRONG));
+                    ui.label(RichText::new(tool.label()).font(medium(ty::BODY)).color(c::text_strong()));
                     if let Some(l) = line {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             ui.label(icon(l.tone.icon(), 12.0, l.tone.fg()));
-                            ui.label(RichText::new(&l.text).font(font(12.0)).color(c::TEXT_3));
+                            ui.label(RichText::new(&l.text).font(font(12.0)).color(c::text_3()));
                         });
                     }
                 });
@@ -215,8 +215,8 @@ fn row(ui: &mut egui::Ui, title: &str, desc: &str, control: impl FnOnce(&mut egu
         ui.vertical(|ui| {
             ui.set_width((w - 200.0).max(160.0));
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(RichText::new(title).font(medium(ty::BODY)).color(c::TEXT_STRONG));
-            ui.add(egui::Label::new(RichText::new(desc).font(font(12.0)).color(c::TEXT_3)).wrap());
+            ui.label(RichText::new(title).font(medium(ty::BODY)).color(c::text_strong()));
+            ui.add(egui::Label::new(RichText::new(desc).font(font(12.0)).color(c::text_3())).wrap());
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
     });

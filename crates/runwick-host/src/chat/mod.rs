@@ -65,6 +65,8 @@ pub struct Chat {
     told: Option<Instant>,
     stopping: Option<Instant>,
     heard: String,
+    /// The person answers what the CLI asks permission for; else it is allowed at once.
+    ask_first: bool,
 }
 
 /// What the rest of the host does after a line.
@@ -78,17 +80,17 @@ pub struct After {
 
 impl Chat {
     /// The chat of a run that starts; `old` is the one of the runs before it.
-    pub fn begin(old: Option<Chat>, s: &Session, resume: bool, guidance: Option<String>) -> Chat {
+    pub fn begin(old: Option<Chat>, s: &Session, resume: bool, guidance: Option<String>, ask_first: bool) -> Chat {
         let cli = match s.tool {
             Tool::Codex => {
                 let thread = s.provider_conv_id.clone().filter(|_| resume);
-                Cli::Codex(codex::Codex::new(s.cwd.clone(), thread, guidance))
+                Cli::Codex(codex::Codex::new(s.cwd.clone(), thread, guidance, ask_first))
             }
             _ => Cli::Claude(claude::Claude::default()),
         };
         let mut list = old.map_or_else(Timeline::new, |c| c.list);
         list.touch();
-        Chat { list, cli, ready: false, told: None, stopping: None, heard: String::new() }
+        Chat { list, cli, ready: false, told: None, stopping: None, heard: String::new(), ask_first }
     }
 
     /// The first messages to the CLI.
@@ -107,11 +109,21 @@ impl Chat {
             Cli::Codex(c) => c.line(&mut self.list, &v),
         };
         self.ready |= out.ready;
+        let mut send = bytes(&out.send);
+        if !self.ask_first {
+            // The CLI is started so that it does not ask; some of its requests come anyway.
+            while let Some(id) = self.list.open_permission() {
+                match self.answer(id, &Answer::Allow) {
+                    Ok(more) => send.extend(more),
+                    Err(_) => break,
+                }
+            }
+        }
         let ended = before != Turn::Idle && self.list.turn() == Turn::Idle;
         if ended {
             self.stopping = None;
         }
-        After { send: bytes(&out.send), thread: out.thread, ended }
+        After { send, thread: out.thread, ended }
     }
 
     /// A message to the AI; the caller made sure that nothing is being answered.
@@ -277,6 +289,16 @@ pub fn args(tool: Tool) -> &'static [&'static str] {
     match tool {
         Tool::Codex => &["app-server"],
         _ => &claude::ARGS,
+    }
+}
+
+/// Arguments that let the CLI do everything without asking. Those of Codex go before its command.
+/// Checked with Claude Code 2.1.358 and codex-cli 0.180.0.
+pub fn allow_all(tool: Tool) -> &'static [&'static str] {
+    match tool {
+        Tool::Codex => &["-c", "approval_policy=\"never\"", "-c", "sandbox_mode=\"danger-full-access\""],
+        Tool::Claude => &["--permission-mode", "bypassPermissions"],
+        Tool::Shell => &[],
     }
 }
 

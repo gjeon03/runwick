@@ -93,12 +93,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.label(
                 RichText::new(format!("기기 목록을 불러오지 못했어요: {}", e.message))
                     .font(font(ty::BODY))
-                    .color(c::ROSE),
+                    .color(c::rose()),
             );
             return;
         }
         (None, None) => {
-            ui.label(RichText::new("기기 목록을 불러오는 중…").font(font(ty::BODY)).color(c::TEXT_3));
+            ui.label(RichText::new("기기 목록을 불러오는 중…").font(font(ty::BODY)).color(c::text_3()));
             return;
         }
     };
@@ -158,7 +158,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             egui::Label::new(
                 RichText::new("아직 등록한 기기가 없어요. ‘기기 추가’로 다른 컴퓨터를 등록하면 그 컴퓨터의 공간이 사이드바에 함께 보여요.")
                     .font(font(12.5))
-                    .color(c::TEXT_3),
+                    .color(c::text_3()),
             )
             .wrap(),
         );
@@ -187,8 +187,8 @@ fn running_count(app: &mut App, host: HostKey) -> Option<usize> {
 fn device_tab(ui: &mut egui::Ui, on: bool, glyph: &str, name: &str, tone: Tone, status: &str, meta: &str) -> bool {
     let w = 230.0_f32.min(ui.available_width());
     let r = egui::Frame::new()
-        .fill(if on { c::ROW } else { c::PANEL })
-        .stroke(if on { egui::Stroke::new(1.5, c::TEXT) } else { egui::Stroke::NONE })
+        .fill(if on { c::row() } else { c::panel() })
+        .stroke(if on { egui::Stroke::new(1.5, c::text()) } else { egui::Stroke::NONE })
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
@@ -197,15 +197,15 @@ fn device_tab(ui: &mut egui::Ui, on: bool, glyph: &str, name: &str, tone: Tone, 
                 ui.spacing_mut().item_spacing.y = 3.0;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(theme::icon(glyph, 13.0, c::TEXT_2));
-                    theme::truncated(ui, name, medium(ty::BODY), c::TEXT_STRONG);
+                    ui.label(theme::icon(glyph, 13.0, c::text_2()));
+                    theme::truncated(ui, name, medium(ty::BODY), c::text_strong());
                 });
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.label(theme::icon(tone.icon(), 11.0, tone.fg()));
                     theme::truncated(ui, status, font(ty::SMALL), tone.fg());
                 });
-                theme::truncated(ui, meta, font(ty::SMALL), c::TEXT_3);
+                theme::truncated(ui, meta, font(ty::SMALL), c::text_3());
             });
         })
         .response;
@@ -293,7 +293,7 @@ fn device_detail(app: &mut App, ui: &mut egui::Ui, d: &Device, workspaces: &[Wor
                             }
                             None => {
                                 ui.horizontal(|ui| {
-                                    theme::truncated(ui, &d.name, semibold(15.0), c::TEXT_STRONG);
+                                    theme::truncated(ui, &d.name, semibold(15.0), c::text_strong());
                                     if theme::icon_button(ui, icons::PENCIL, "이름 바꾸기").clicked() {
                                         acts.push(Act::StartRename(d.id, d.name.clone()));
                                     }
@@ -313,14 +313,14 @@ fn device_detail(app: &mut App, ui: &mut egui::Ui, d: &Device, workspaces: &[Wor
                         if let Some(f) = &d.fingerprint {
                             addr.push_str(&format!(" · 지문 {f}"));
                         }
-                        theme::truncated(ui, addr, font(12.5), c::TEXT_3);
+                        theme::truncated(ui, addr, font(12.5), c::text_3());
                     });
                 });
             });
         });
         if unpair {
             egui::Frame::new()
-                .fill(c::ROSE_BG)
+                .fill(c::rose_bg())
                 .inner_margin(egui::Margin::symmetric(16, 12))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -333,7 +333,7 @@ fn device_detail(app: &mut App, ui: &mut egui::Ui, d: &Device, workspaces: &[Wor
                                 acts.push(Act::CancelUnpair);
                             }
                             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                                ui.label(RichText::new(format!("{} 등록을 해제할까요?", d.name)).font(semibold(ty::BODY)).color(c::TEXT_STRONG));
+                                ui.label(RichText::new(format!("{} 등록을 해제할까요?", d.name)).font(semibold(ty::BODY)).color(c::text_strong()));
                                 let more = if linked.is_empty() {
                                     String::new()
                                 } else {
@@ -346,7 +346,7 @@ fn device_detail(app: &mut App, ui: &mut egui::Ui, d: &Device, workspaces: &[Wor
                                             d.name
                                         ))
                                         .font(font(12.5))
-                                        .color(c::TEXT_2),
+                                        .color(c::text_2()),
                                     )
                                     .wrap(),
                                 );
@@ -366,12 +366,12 @@ fn device_detail(app: &mut App, ui: &mut egui::Ui, d: &Device, workspaces: &[Wor
                 .last_seen_at
                 .map(|t| format!("마지막 확인 {} ({})", remote::clock(t), data::ago(t)))
                 .unwrap_or_else(|| "아직 연결한 적이 없어요".into());
-            egui::Frame::new().fill(c::YELLOW_BG).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+            egui::Frame::new().fill(c::yellow_bg()).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(RichText::new(title).font(semibold(ty::BODY)).color(c::TEXT_STRONG));
-                ui.add(egui::Label::new(RichText::new(text).font(font(12.5)).color(c::TEXT_2)).wrap());
-                ui.label(RichText::new(seen).font(font(12.5)).color(c::TEXT_3));
+                ui.label(RichText::new(title).font(semibold(ty::BODY)).color(c::text_strong()));
+                ui.add(egui::Label::new(RichText::new(text).font(font(12.5)).color(c::text_2())).wrap());
+                ui.label(RichText::new(seen).font(font(12.5)).color(c::text_3()));
                 if let Status::Refused(remote::Refusal::Version { remote: v }) = &st {
                     ui.add_space(6.0);
                     match dv::update_row(app, ui, d.id, &d.name, v) {
@@ -382,13 +382,15 @@ fn device_detail(app: &mut App, ui: &mut egui::Ui, d: &Device, workspaces: &[Wor
                 }
             });
         } else if matches!(st, Status::Off) {
-            egui::Frame::new().fill(c::GREY_BG).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+            egui::Frame::new().fill(c::grey_bg()).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("이 컴퓨터에서 연결을 끊었어요").font(semibold(ty::BODY)).color(c::TEXT_STRONG));
+                ui.label(
+                    RichText::new("이 컴퓨터에서 연결을 끊었어요").font(semibold(ty::BODY)).color(c::text_strong()),
+                );
                 ui.label(
                     RichText::new(format!("{}의 실행은 계속돼요. ‘연결 확인’으로 다시 연결해요.", d.name))
                         .font(font(12.5))
-                        .color(c::TEXT_2),
+                        .color(c::text_2()),
                 );
             });
         }

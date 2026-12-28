@@ -1057,11 +1057,11 @@ async fn undoing_a_worktree_removes_only_an_untouched_one() {
 // --- Projects and worktrees ---
 
 fn add(path: &std::path::Path, name: Option<&str>) -> ProjectAdd {
-    ProjectAdd { path: path.to_string_lossy().into_owned(), name: name.map(str::to_string) }
+    ProjectAdd { path: path.to_string_lossy().into_owned(), name: name.map(str::to_string), group: None }
 }
 
 fn edit(target: &str) -> ProjectEdit {
-    ProjectEdit { target: target.into(), name: None, favorite: None, archived: None }
+    ProjectEdit { target: target.into(), name: None, favorite: None, group: None, archived: None }
 }
 
 fn project_of(t: &T, id: uuid::Uuid) -> Project {
@@ -1149,7 +1149,8 @@ async fn a_relative_or_missing_path_is_refused() {
     let file = folder().join("file.txt");
     std::fs::write(&file, "x").unwrap();
     for path in ["relative/dir", ".", "", "/no/such/folder/here", &file.to_string_lossy()] {
-        let e = ctl::<CtlProjectAdd>(&t, me, ProjectAdd { path: path.into(), name: None }).await.unwrap_err();
+        let e =
+            ctl::<CtlProjectAdd>(&t, me, ProjectAdd { path: path.into(), name: None, group: None }).await.unwrap_err();
         assert_eq!(e.code, codes::INVALID, "{path:?}");
     }
     let empty = ctl::<CtlProjectAdd>(&t, me, add(&folder(), Some("  "))).await.unwrap_err();
@@ -1264,6 +1265,7 @@ async fn renaming_and_favoriting_happen_at_once_and_leave_a_card() {
     for combined in [
         ProjectEdit { archived: Some(true), name: Some("x".into()), ..edit(target) },
         ProjectEdit { archived: Some(true), favorite: Some(false), ..edit(target) },
+        ProjectEdit { archived: Some(true), group: Some(String::new()), ..edit(target) },
     ] {
         invalid("archive with more", ctl::<CtlProjectUpdate>(&t, me, combined).await.unwrap_err());
     }
@@ -1274,6 +1276,45 @@ async fn renaming_and_favoriting_happen_at_once_and_leave_a_card() {
     assert_eq!(ctl::<CtlProjectUpdate>(&t, me, edit("p:nope")).await.unwrap_err().code, codes::NOT_FOUND);
     assert_eq!(cards_of(&t, me).await.len(), n, "a refusal leaves no card");
     assert!(!project_of(&t, p.id).archived && project_of(&t, p.id).name == "Renamed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_assistant_sorts_projects_into_groups() {
+    let t = T::new();
+    let me = assistant(&t).await;
+    let groups = async || ctl::<CtlGroups>(&t, me, ()).await.unwrap();
+    // A group that is not there: said with what there is, and nothing is registered.
+    let into = |dir: &std::path::Path, group: &str| ProjectAdd { group: Some(group.into()), ..add(dir, None) };
+    let dir = folder();
+    let e = ctl::<CtlProjectAdd>(&t, me, into(&dir, "Clients")).await.unwrap_err();
+    assert_eq!(e.code, codes::NOT_FOUND);
+    assert!(ctl::<CtlProjects>(&t, me, ()).await.unwrap().is_empty());
+
+    let made = ctl::<CtlGroupNew>(&t, me, GroupNew { name: " Clients ".into() }).await.unwrap();
+    assert_eq!((made.name.as_str(), made.projects), ("Clients", 0));
+    let twice = ctl::<CtlGroupNew>(&t, me, GroupNew { name: "clients".into() }).await.unwrap_err();
+    assert_eq!(twice.code, codes::INVALID);
+
+    let row = ctl::<CtlProjectAdd>(&t, me, into(&dir, "clients")).await.unwrap();
+    assert_eq!((row.group.as_deref(), row.project.group_id), (Some("Clients"), Some(made.id)));
+    assert!(cards_of(&t, me).await[0].detail.as_deref().unwrap().contains("그룹: Clients"));
+    assert_eq!(groups().await[0].projects, 1);
+
+    let target = row.place.reference;
+    let to = |group: &str| ProjectEdit { group: Some(group.into()), ..edit(&target) };
+    assert_eq!(ctl::<CtlProjectUpdate>(&t, me, to("nope")).await.unwrap_err().code, codes::NOT_FOUND);
+    assert_eq!(ctl::<CtlProjectUpdate>(&t, me, to("")).await.unwrap().group, None);
+    // One that is registered already goes there too, and by id.
+    let row = ctl::<CtlProjectAdd>(&t, me, into(&dir, &made.id.to_string())).await.unwrap();
+    assert_eq!(row.group.as_deref(), Some("Clients"));
+
+    let p = Rename { target: "Clients".into(), title: "Work".into() };
+    assert_eq!(ctl::<CtlGroupRename>(&t, me, p).await.unwrap().name, "Work");
+    t.ask_first(false);
+    ctl::<CtlGroupDelete>(&t, me, Target { target: "Work".into() }).await.unwrap();
+    assert!(groups().await.is_empty());
+    let left = ctl::<CtlProjects>(&t, me, ()).await.unwrap();
+    assert_eq!((left.len(), &left[0].group), (1, &None), "the project stays");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

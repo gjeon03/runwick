@@ -19,8 +19,20 @@ const HIGHLIGHT_EDIT_MAX: usize = 64 * 1024;
 const MAX_MATCHES: usize = 10_000;
 const LINE_H: f32 = 22.0;
 const GUTTER_GAP: f32 = 12.0;
-const MATCH_BG: Color32 = Color32::from_rgba_premultiplied(68, 58, 32, 150);
-const CURRENT_BG: Color32 = Color32::from_rgba_premultiplied(140, 76, 34, 210);
+fn match_bg() -> Color32 {
+    if crate::theme::light() {
+        c::yellow().gamma_multiply(0.25)
+    } else {
+        Color32::from_rgba_premultiplied(68, 58, 32, 150)
+    }
+}
+fn current_bg() -> Color32 {
+    if crate::theme::light() {
+        c::ember().gamma_multiply(0.4)
+    } else {
+        Color32::from_rgba_premultiplied(140, 76, 34, 210)
+    }
+}
 
 #[derive(Default)]
 pub struct Find {
@@ -99,7 +111,7 @@ fn mark_ranges(job: &mut LayoutJob, ranges: &[Range<usize>], current: Option<usi
                 lead = 0.0;
             }
             let mut format = sec.format.clone();
-            format.background = if Some(idx) == current { CURRENT_BG } else { MATCH_BG };
+            format.background = if Some(idx) == current { current_bg() } else { match_bg() };
             out.push(piece(lead, a, b, format));
             lead = 0.0;
             cur = b;
@@ -129,13 +141,13 @@ fn md_job(text: &str, proportional: bool) -> LayoutJob {
         let t = line.trim_start();
         let is_fence = t.starts_with("```") || t.starts_with("~~~");
         let format = if is_fence || fence {
-            fmt(body.clone(), c::TEXT_2)
+            fmt(body.clone(), c::text_2())
         } else if t.starts_with('#') && t.trim_start_matches('#').starts_with([' ', '\n']) {
-            fmt(head.clone(), c::TEXT_STRONG)
+            fmt(head.clone(), c::text_strong())
         } else if t.starts_with('>') {
-            fmt(body.clone(), c::TEXT_2)
+            fmt(body.clone(), c::text_2())
         } else {
-            fmt(body.clone(), c::TEXT)
+            fmt(body.clone(), c::text())
         };
         if is_fence {
             fence = !fence;
@@ -154,16 +166,17 @@ pub(crate) struct Look {
 
 fn build_job(ui: &egui::Ui, look: &Look, text: &str) -> LayoutJob {
     if text.is_empty() {
-        return LayoutJob::single_section(String::new(), fmt(body_font(look.kind, look.proportional), c::TEXT));
+        return LayoutJob::single_section(String::new(), fmt(body_font(look.kind, look.proportional), c::text()));
     }
     let limit = if look.editing { HIGHLIGHT_EDIT_MAX } else { HIGHLIGHT_MAX };
     let mut job = match look.kind {
         Kind::Code if text.len() <= limit => {
-            let theme = egui_extras::syntax_highlighting::CodeTheme::dark(13.0);
+            use egui_extras::syntax_highlighting::CodeTheme;
+            let theme = if crate::theme::light() { CodeTheme::light(13.0) } else { CodeTheme::dark(13.0) };
             egui_extras::syntax_highlighting::highlight(ui.ctx(), ui.style(), &theme, text, &look.lang)
         }
         Kind::Markdown => md_job(text, look.proportional),
-        _ => LayoutJob::single_section(text.to_string(), fmt(body_font(look.kind, look.proportional), c::TEXT)),
+        _ => LayoutJob::single_section(text.to_string(), fmt(body_font(look.kind, look.proportional), c::text())),
     };
     for s in &mut job.sections {
         s.format.line_height = Some(LINE_H);
@@ -188,7 +201,7 @@ fn paint_line_numbers(ui: &egui::Ui, galley: &egui::Galley, origin: Pos2, right_
                 Align2::RIGHT_CENTER,
                 line.to_string(),
                 mono(11.0),
-                c::TEXT_OFF,
+                c::text_off(),
             );
         }
         starts_line = row.ends_with_newline;
@@ -232,7 +245,7 @@ fn configure<'t>(
         .desired_width(width)
         .min_size(min)
         .lock_focus(true)
-        .hint_text(RichText::new(hint).color(c::TEXT_OFF))
+        .hint_text(RichText::new(hint).color(c::text_off()))
         .layouter(layouter)
 }
 
@@ -298,7 +311,7 @@ pub(crate) fn text_area(
 /// Find bar under the header (⌘F): Enter next, ⇧Enter previous, Esc closes.
 fn find_bar(ui: &mut egui::Ui, find: &mut Find, field_id: Id, editor_focus: &mut bool) {
     let w = ui.available_width();
-    let bar = egui::Frame::new().fill(c::PANEL).inner_margin(Margin { left: 14, right: 10, top: 6, bottom: 6 }).show(
+    let bar = egui::Frame::new().fill(c::panel()).inner_margin(Margin { left: 14, right: 10, top: 6, bottom: 6 }).show(
         ui,
         |ui| {
             ui.set_width(w - 24.0);
@@ -334,9 +347,9 @@ fn find_bar(ui: &mut egui::Ui, find: &mut Find, field_id: Id, editor_focus: &mut
                     format!("{}/{}", find.current + 1, find.count)
                 };
                 ui.label(RichText::new(count).font(mono(11.5)).color(if find.count == 0 {
-                    c::TEXT_3
+                    c::text_3()
                 } else {
-                    c::TEXT_2
+                    c::text_2()
                 }));
                 if widgets::icon_btn(ui, icons::CHEVRON_UP, "이전 (⇧Enter)", 24.0, 24.0, 13.0).clicked() {
                     step = -1;
@@ -359,7 +372,7 @@ fn find_bar(ui: &mut egui::Ui, find: &mut Find, field_id: Id, editor_focus: &mut
         },
     );
     let r = bar.response.rect;
-    ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, c::LINE));
+    ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, c::line()));
 }
 
 pub(crate) fn look_of(e: &Entry) -> Look {
@@ -473,7 +486,7 @@ fn preview(ui: &mut egui::Ui, e: &mut Entry, md: &mut egui_commonmark::CommonMar
             ui.set_max_width(ui.available_width().min(780.0));
             ui.style_mut().override_text_style = Some(egui::TextStyle::Body);
             // The default text color only, so links keep the link color.
-            ui.visuals_mut().widgets.noninteractive.fg_stroke.color = c::TEXT;
+            ui.visuals_mut().widgets.noninteractive.fg_stroke.color = c::text();
             let text = preview_text(
                 &e.doc.text,
                 e.ui.preview_from_other_device || e.doc.ws.host != crate::client::HostKey::Local,
@@ -482,7 +495,7 @@ fn preview(ui: &mut egui::Ui, e: &mut Entry, md: &mut egui_commonmark::CommonMar
                 ui.label(
                     RichText::new("빈 문서예요. 편집에서 내용을 쓰면 여기에 보여요.")
                         .font(font(ty::BODY))
-                        .color(c::TEXT_3),
+                        .color(c::text_3()),
                 );
             } else {
                 egui_commonmark::CommonMarkViewer::new().max_image_width(Some(640)).show(ui, md, &text);
@@ -505,7 +518,7 @@ fn big_view(ui: &mut egui::Ui, e: &mut Entry) {
     let text = e.doc.text.as_str();
     let starts = &lines.starts;
     let n = starts.len();
-    egui::Frame::new().fill(c::PANEL).inner_margin(Margin::symmetric(14, 5)).show(ui, |ui| {
+    egui::Frame::new().fill(c::panel()).inner_margin(Margin::symmetric(14, 5)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(
             RichText::new(format!(
@@ -514,7 +527,7 @@ fn big_view(ui: &mut egui::Ui, e: &mut Entry) {
                 n
             ))
             .font(font(ty::SMALL))
-            .color(c::TEXT_3),
+            .color(c::text_3()),
         );
     });
     let ranges = matches_for(&mut e.ui.find, text);
@@ -534,7 +547,7 @@ fn big_view(ui: &mut egui::Ui, e: &mut Entry) {
             let s = starts[i];
             let end = starts.get(i + 1).map(|x| x - 1).unwrap_or(text.len()).max(s);
             let line = text[s..end].trim_end_matches('\r');
-            let mut job = LayoutJob::single_section(line.to_string(), fmt(mono(13.0), c::TEXT));
+            let mut job = LayoutJob::single_section(line.to_string(), fmt(mono(13.0), c::text()));
             let first = ranges.partition_point(|r| r.end <= s);
             let local: Vec<Range<usize>> = ranges[first..]
                 .iter()
@@ -551,10 +564,10 @@ fn big_view(ui: &mut egui::Ui, e: &mut Entry) {
                 Align2::RIGHT_CENTER,
                 (i + 1).to_string(),
                 mono(11.0),
-                c::TEXT_OFF,
+                c::text_off(),
             );
             let y = r.center().y - galley.size().y / 2.0;
-            ui.painter().galley(Pos2::new(r.left() + gutter + GUTTER_GAP, y), galley, c::TEXT);
+            ui.painter().galley(Pos2::new(r.left() + gutter + GUTTER_GAP, y), galley, c::text());
         }
     });
 }
@@ -610,12 +623,12 @@ fn not_text(ui: &mut egui::Ui, e: &Entry, place: &Place, acts: &mut Vec<Act>) {
     ui.add_space((ui.available_height() * 0.28).max(24.0));
     ui.vertical_centered(|ui| {
         ui.set_max_width(ui.available_width().min(420.0));
-        ui.label(theme::icon(glyph, 26.0, c::TEXT_3));
+        ui.label(theme::icon(glyph, 26.0, c::text_3()));
         ui.add_space(6.0);
-        ui.label(RichText::new(&name).font(medium(14.0)).color(c::TEXT_STRONG));
-        ui.label(RichText::new(title).font(font(13.0)).color(c::TEXT_2));
+        ui.label(RichText::new(&name).font(medium(14.0)).color(c::text_strong()));
+        ui.label(RichText::new(title).font(font(13.0)).color(c::text_2()));
         if !detail.is_empty() {
-            ui.add(egui::Label::new(RichText::new(detail).font(font(12.0)).color(c::TEXT_3)).wrap());
+            ui.add(egui::Label::new(RichText::new(detail).font(font(12.0)).color(c::text_3())).wrap());
         }
         ui.add_space(10.0);
         let can_open = !place.remote() && matches!(e.doc.body, Body::Binary | Body::TooLarge { .. });
@@ -644,7 +657,7 @@ fn not_text(ui: &mut egui::Ui, e: &Entry, place: &Place, acts: &mut Vec<Act>) {
             ui.label(
                 RichText::new(format!("{}에 있는 파일이라 이 컴퓨터의 앱으로는 열 수 없어요.", place.where_()))
                     .font(font(12.0))
-                    .color(c::TEXT_3),
+                    .color(c::text_3()),
             );
         }
     });
@@ -673,7 +686,7 @@ mod tests {
         let covered: usize = job.sections.iter().map(|s| s.byte_range.end.0 - s.byte_range.start.0).sum();
         assert_eq!(covered, 11);
         assert_eq!(job.sections.len(), 3);
-        assert_eq!(job.sections[2].format.background, CURRENT_BG);
+        assert_eq!(job.sections[2].format.background, current_bg());
     }
 
     #[test]

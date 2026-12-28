@@ -100,37 +100,35 @@ fn column(ui: &mut egui::Ui, col: &Column, width: f32) {
 }
 
 fn column_body(ui: &mut egui::Ui, col: &Column, width: f32) {
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(10)).show(ui, |ui| {
+    egui::Frame::new().fill(c::panel()).corner_radius(CornerRadius::same(10)).show(ui, |ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         egui::Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
             ui.set_width(width - 28.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(RichText::new(col.name).font(medium(13.0)).color(c::TEXT_STRONG));
+                ui.label(RichText::new(col.name).font(medium(13.0)).color(c::text_strong()));
                 if !col.where_.is_empty() {
                     egui::Frame::new()
-                        .fill(c::CONTROL)
+                        .fill(c::control())
                         .corner_radius(CornerRadius::same(4))
                         .inner_margin(Margin::symmetric(5, 1))
-                        .show(ui, |ui| ui.label(RichText::new(&col.where_).font(font(11.0)).color(c::TEXT)));
+                        .show(ui, |ui| ui.label(RichText::new(&col.where_).font(font(11.0)).color(c::text())));
                 }
             });
             ui.add_space(2.0);
-            ui.add(egui::Label::new(RichText::new(&col.sub).font(font(12.0)).color(c::TEXT_3)).wrap());
+            ui.add(egui::Label::new(RichText::new(&col.sub).font(font(12.0)).color(c::text_3())).wrap());
         });
         let (line_rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
-        ui.painter().hline(line_rect.x_range(), line_rect.center().y, Stroke::new(1.0, c::LINE));
+        ui.painter().hline(line_rect.x_range(), line_rect.center().y, Stroke::new(1.0, c::line()));
         ui.add_space(10.0);
         let wrap_w = width - 28.0;
         for (text, mark) in &col.lines {
             let (fg, bg) = match mark {
-                Mark::Same => (c::TEXT_2, None),
-                Mark::Added if col.tone == Tone::Direct => {
-                    (egui::Color32::from_rgb(0xD9, 0xCC, 0xFF), Some(c::VIOLET_BG))
-                }
-                Mark::Added => (egui::Color32::from_rgb(0x7E, 0xE0, 0xA8), Some(c::MINT_BG)),
-                Mark::Removed => (c::TEXT_OFF, Some(c::ROSE_BG)),
+                Mark::Same => (c::text_2(), None),
+                Mark::Added if col.tone == Tone::Direct => (c::violet_text(), Some(c::violet_bg())),
+                Mark::Added => (c::added(), Some(c::mint_bg())),
+                Mark::Removed => (c::text_off(), Some(c::rose_bg())),
             };
             let shown = if *mark == Mark::Removed {
                 format!("− {text}")
@@ -144,7 +142,7 @@ fn column_body(ui: &mut egui::Ui, col: &Column, width: f32) {
                 egui::TextFormat {
                     font_id: mono(12.5),
                     color: fg,
-                    strikethrough: if *mark == Mark::Removed { Stroke::new(1.0, c::TEXT_OFF) } else { Stroke::NONE },
+                    strikethrough: if *mark == Mark::Removed { Stroke::new(1.0, c::text_off()) } else { Stroke::NONE },
                     ..Default::default()
                 },
             );
@@ -164,15 +162,15 @@ fn column_body(ui: &mut egui::Ui, col: &Column, width: f32) {
 }
 
 fn footer(ui: &mut egui::Ui, rect: Rect, note: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, c::NAV);
-    ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c::LINE));
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, c::nav());
+    ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c::line()));
     let inner = rect.shrink2(Vec2::new(20.0, 12.0));
     ui.scope_builder(UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         add(ui);
         let room = ui.available_width();
         if room > 140.0 {
-            crate::theme::truncated(ui, note, font(12.5), c::TEXT_3);
+            crate::theme::truncated(ui, note, font(12.5), c::text_3());
         }
     });
 }
@@ -181,8 +179,8 @@ fn heading(ui: &mut egui::Ui, title: &str, detail: &str) {
     egui::Frame::new().inner_margin(Margin { left: 20, right: 20, top: 18, bottom: 14 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.add(egui::Label::new(RichText::new(title).font(semibold(18.0)).color(c::TEXT_STRONG)).wrap());
-        ui.add(egui::Label::new(RichText::new(detail).font(font(13.0)).color(c::TEXT_2)).wrap());
+        ui.add(egui::Label::new(RichText::new(title).font(semibold(18.0)).color(c::text_strong())).wrap());
+        ui.add(egui::Label::new(RichText::new(detail).font(font(13.0)).color(c::text_2())).wrap());
     });
 }
 
@@ -207,7 +205,7 @@ fn compare_columns(ui: &mut egui::Ui, cache: &Cache) {
 }
 
 fn inline_actions(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(c::NAV).inner_margin(Margin::symmetric(20, 12)).show(ui, |ui| {
+    egui::Frame::new().fill(c::nav()).inner_margin(Margin::symmetric(20, 12)).show(ui, |ui| {
         ui.horizontal_wrapped(add);
     });
 }

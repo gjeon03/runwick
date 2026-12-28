@@ -198,8 +198,8 @@ pub fn chip(ui: &mut egui::Ui, area: Rect, state: &State) -> Option<Act> {
         .constrain_to(area)
         .show(ui.ctx(), |ui| {
             egui::Frame::new()
-                .fill(c::PANEL_2)
-                .stroke(egui::Stroke::new(1.0, c::LINE_STRONG))
+                .fill(c::panel_2())
+                .stroke(egui::Stroke::new(1.0, c::line_strong()))
                 .corner_radius(egui::CornerRadius::same(crate::theme::size::RADIUS))
                 .inner_margin(egui::Margin::symmetric(8, 5))
                 .show(ui, |ui| {
@@ -216,7 +216,7 @@ pub fn chip(ui: &mut egui::Ui, area: Rect, state: &State) -> Option<Act> {
                             let r = ui.label(
                                 RichText::new("다시 연결하는 중… 마지막 화면을 보여 주고 있어요")
                                     .font(font(ty::SMALL))
-                                    .color(c::TEXT_2),
+                                    .color(c::text_2()),
                             );
                             if !reason.is_empty() {
                                 r.on_hover_text(reason);
@@ -227,7 +227,7 @@ pub fn chip(ui: &mut egui::Ui, area: Rect, state: &State) -> Option<Act> {
                             ui.label(
                                 RichText::new("다시 연결하기 전까지 마지막 화면만 보여요")
                                     .font(font(ty::SMALL))
-                                    .color(c::TEXT_2),
+                                    .color(c::text_2()),
                             );
                             let r = theme::link_button(ui, "다시 연결");
                             super::verify::target("chip:다시 연결", r.rect);
@@ -242,7 +242,7 @@ pub fn chip(ui: &mut egui::Ui, area: Rect, state: &State) -> Option<Act> {
                             if *secs >= 10 {
                                 text.push_str(" · 아직 화면 출력이 없어요");
                             }
-                            ui.label(RichText::new(text).font(medium(ty::SMALL)).color(c::TEXT));
+                            ui.label(RichText::new(text).font(medium(ty::SMALL)).color(c::text()));
                             if theme::link_button(ui, "취소").on_hover_text("실행을 멈춰요").clicked() {
                                 act = Some(Act::Cancel);
                             }
@@ -256,8 +256,8 @@ pub fn chip(ui: &mut egui::Ui, area: Rect, state: &State) -> Option<Act> {
 
 /// A bar across the bottom of the terminal area.
 pub fn bar(ui: &mut egui::Ui, rect: Rect, state: &State) -> Option<Act> {
-    ui.painter().rect_filled(rect, 0.0, c::PANEL);
-    ui.painter().hline(rect.x_range(), rect.top() + 0.5, egui::Stroke::new(1.0, c::LINE));
+    ui.painter().rect_filled(rect, 0.0, c::panel());
+    ui.painter().hline(rect.x_range(), rect.top() + 0.5, egui::Stroke::new(1.0, c::line()));
     let mut act = None;
     let inner = rect.shrink2(Vec2::new(14.0, 0.0));
     ui.scope_builder(
@@ -265,7 +265,7 @@ pub fn bar(ui: &mut egui::Ui, rect: Rect, state: &State) -> Option<Act> {
         |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let text = |ui: &mut egui::Ui, s: &str| {
-                theme::truncated(ui, s, font(ty::SMALL), c::TEXT_2);
+                theme::truncated(ui, s, font(ty::SMALL), c::text_2());
             };
             // Right side first so long Korean text truncates instead of pushing buttons out.
             let buttons = |ui: &mut egui::Ui, act: &mut Option<Act>| {
@@ -384,7 +384,7 @@ pub fn bar(ui: &mut egui::Ui, rect: Rect, state: &State) -> Option<Act> {
                 State::SurvivingRun { name, pid } => {
                     theme::chip(ui, Tone::Recover, "이전 프로세스 실행 중");
                     let hint = format!("{name} (PID {pid}) · 이 프로세스가 끝나면 다시 실행할 수 있어요.");
-                    theme::truncated(ui, &hint, font(ty::SMALL), c::TEXT_2).on_hover_text(&hint);
+                    theme::truncated(ui, &hint, font(ty::SMALL), c::text_2()).on_hover_text(&hint);
                 }
                 State::SavingExit => {
                     theme::chip(ui, Tone::Recover, "종료 기록 저장 중");

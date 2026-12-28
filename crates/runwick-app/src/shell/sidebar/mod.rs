@@ -3,6 +3,7 @@
 //! window width it collapses to an icon rail with a flyout (see [`rail`]).
 
 mod projects;
+pub(super) use projects::join as join_group;
 pub mod rail;
 mod sessions;
 
@@ -78,7 +79,9 @@ pub enum Act {
     /// `이 공간` panel of a device's workspace.
     SpaceInfo(WsKey),
     NewSession,
-    OpenFolder,
+    /// Open a folder as a project, in a group.
+    OpenFolder(Option<uuid::Uuid>),
+    NewProject(Option<uuid::Uuid>),
     /// Put a session into 모아 보기 or take it out.
     Gather(crate::client::HostKey, SessionId),
 }
@@ -90,7 +93,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .exact_size(width)
         .resizable(false)
         .show_separator_line(true)
-        .frame(egui::Frame::new().fill(c::NAV))
+        .frame(egui::Frame::new().fill(c::nav()))
         .show(ui, |ui| contents(app, ui));
     let rect = resp.response.rect;
     let handle = Rect::from_x_y_ranges(rect.right() - 4.0..=rect.right() + 2.0, rect.y_range());
@@ -103,12 +106,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 pub fn contents(app: &mut App, ui: &mut egui::Ui) {
     let full = ui.max_rect();
     let mut acts = Vec::new();
-    // Top: search + filter.
+    // Top: search + filter + add, always in view.
     let top = Rect::from_min_max(full.min, Pos2::new(full.right(), full.top() + 48.0));
     ui.scope_builder(
         UiBuilder::new().max_rect(top.shrink2(Vec2::new(10.0, 0.0)).translate(Vec2::new(0.0, 10.0))),
         |ui| {
-            projects::filter_bar(app, ui);
+            projects::filter_bar(app, ui, &mut acts);
         },
     );
     let tools = Rect::from_min_max(Pos2::new(full.left(), full.bottom() - 42.0), full.max);
@@ -144,7 +147,7 @@ pub fn contents(app: &mut App, ui: &mut egui::Ui) {
         });
     });
     // Bottom: project tools.
-    ui.painter().hline(tools.x_range(), tools.top() + 0.5, Stroke::new(1.0, c::LINE));
+    ui.painter().hline(tools.x_range(), tools.top() + 0.5, Stroke::new(1.0, c::line()));
     ui.scope_builder(UiBuilder::new().max_rect(tools.shrink(6.0)), |ui| tool_bar(app, ui));
     let ctx = ui.ctx().clone();
     for a in acts {
@@ -195,7 +198,8 @@ fn apply(app: &mut App, ctx: &egui::Context, act: Act) {
         Act::SplitWork(ws) => app.ui.modal = Some(Modal::SplitWork { ws }),
         Act::Gather(host, id) => gather::toggle(app, host, id),
         Act::NewSession => actions::new_session(app),
-        Act::OpenFolder => actions::open_folder_dialog(app),
+        Act::OpenFolder(group) => actions::open_folder_dialog(app, group),
+        Act::NewProject(group) => super::new_project::open(app, group),
     }
 }
 
@@ -204,12 +208,18 @@ fn gather_row(app: &mut App, ui: &mut egui::Ui) {
     let resp = widgets::row(ui, 30.0, app.ui.gathering, "모아 보기");
     let r = resp.rect;
     let cy = r.center().y;
-    ui.painter().text(Pos2::new(r.left() + 14.0, cy), Align2::CENTER_CENTER, icons::LAYERS, icon_font(13.0), c::TEXT_2);
-    ui.painter().text(Pos2::new(r.left() + 28.0, cy), Align2::LEFT_CENTER, "모아 보기", font(13.0), c::TEXT_STRONG);
+    ui.painter().text(
+        Pos2::new(r.left() + 14.0, cy),
+        Align2::CENTER_CENTER,
+        icons::LAYERS,
+        icon_font(13.0),
+        c::text_2(),
+    );
+    ui.painter().text(Pos2::new(r.left() + 28.0, cy), Align2::LEFT_CENTER, "모아 보기", font(13.0), c::text_strong());
     let n = app.ui.tabset(&WsKey::GATHER).map_or(0, |s| s.tabs.len());
     if n > 0 {
         let at = Pos2::new(r.right() - 8.0, cy);
-        ui.painter().text(at, Align2::RIGHT_CENTER, n.to_string(), font(11.5), c::TEXT_3);
+        ui.painter().text(at, Align2::RIGHT_CENTER, n.to_string(), font(11.5), c::text_3());
     }
     crate::terminal::verify::target("모아 보기", r);
     if resp.on_hover_text("여러 프로젝트의 세션을 한 화면에서 봐요").clicked() {
@@ -233,16 +243,16 @@ fn tool_bar(app: &mut App, ui: &mut egui::Ui) {
         let resp = ui.interact(rect, ui.scope_id().with(("sb-tool", i)), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, text));
         let bg = if on {
-            Some(c::CONTROL)
+            Some(c::control())
         } else if resp.hovered() {
-            Some(c::ROW)
+            Some(c::row())
         } else {
             None
         };
         if let Some(bg) = bg {
             ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
         }
-        let fg = if on || resp.hovered() { c::TEXT_STRONG } else { c::TEXT_2 };
+        let fg = if on || resp.hovered() { c::text_strong() } else { c::text_2() };
         let tw = widgets::text_width(ui, text, font(12.0));
         let x0 = rect.center().x - (tw + 18.0) / 2.0;
         ui.painter().text(Pos2::new(x0 + 6.5, rect.center().y), Align2::CENTER_CENTER, glyph, icon_font(13.0), fg);

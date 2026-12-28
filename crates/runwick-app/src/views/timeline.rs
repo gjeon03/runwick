@@ -40,7 +40,7 @@ pub struct State {
 
 pub fn show_tab(app: &mut App, ui: &mut egui::Ui, project: Option<ProjectId>, tab: TabId) {
     let rect = ui.max_rect();
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, c::DOC);
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, c::doc());
     match project {
         None => home::show(app, ui, tab),
         Some(p) => project::show(app, ui, p, tab),
@@ -74,21 +74,21 @@ fn event_row(app: &mut App, ui: &mut egui::Ui, ev: &Event, project: ProjectId, k
     let name = format!("{} {} {}", fmt::hm(ev.at), ev.kind.label(), ev.title);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &name));
     if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), c::ROW);
+        ui.painter().rect_filled(rect, CornerRadius::same(6), c::row());
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let cy = rect.center().y;
     let p = ui.painter();
-    p.text(Pos2::new(rect.left() + 6.0, cy), Align2::LEFT_CENTER, fmt::hm(ev.at), mono(11.0), c::TEXT_3);
-    p.text(Pos2::new(rect.left() + 56.0, cy), Align2::CENTER_CENTER, kind_icon(ev.kind), icon_font(13.0), c::TEXT_2);
+    p.text(Pos2::new(rect.left() + 6.0, cy), Align2::LEFT_CENTER, fmt::hm(ev.at), mono(11.0), c::text_3());
+    p.text(Pos2::new(rect.left() + 56.0, cy), Align2::CENTER_CENTER, kind_icon(ev.kind), icon_font(13.0), c::text_2());
     let mut right = rect.right() - 6.0;
     if kind_label {
         let lw = crate::shell::widgets::text_width(ui, ev.kind.label(), font(11.5));
-        ui.painter().text(Pos2::new(right, cy), Align2::RIGHT_CENTER, ev.kind.label(), font(11.5), c::TEXT_3);
+        ui.painter().text(Pos2::new(right, cy), Align2::RIGHT_CENTER, ev.kind.label(), font(11.5), c::text_3());
         right -= lw + 10.0;
     }
     let text_rect = Rect::from_min_max(Pos2::new(rect.left() + 70.0, rect.top()), Pos2::new(right, rect.bottom()));
-    let cut = crate::shell::widgets::paint_clipped(ui, text_rect, &ev.title, font(13.0), c::TEXT_STRONG, true);
+    let cut = crate::shell::widgets::paint_clipped(ui, text_rect, &ev.title, font(13.0), c::text_strong(), true);
     crate::theme::focus_ring(ui, &resp, CornerRadius::same(6));
     let resp = if cut { resp.on_hover_text(&ev.title) } else { resp };
     let resp = match &ev.link {

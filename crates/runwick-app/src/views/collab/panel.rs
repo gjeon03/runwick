@@ -25,7 +25,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId)
     let held = ov.as_ref().is_some_and(|o| o.held_parents.contains(&session));
     egui::Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("작업자 {}", workers.len())).font(medium(13.0)).color(c::TEXT));
+            ui.label(RichText::new(format!("작업자 {}", workers.len())).font(medium(13.0)).color(c::text()));
             if !workers.is_empty() {
                 let more = widgets::icon_btn(ui, icons::ELLIPSIS, "작업자 더 보기", 28.0, 28.0, 14.0);
                 egui::Popup::menu(&more).show(|ui| {
@@ -40,7 +40,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId)
             }
         });
         if held {
-            ui.label(RichText::new("새 배정을 보류하고 있어요").font(font(12.0)).color(c::TEXT_3));
+            ui.label(RichText::new("새 배정을 보류하고 있어요").font(font(12.0)).color(c::text_3()));
         }
     });
     if workers.is_empty() {
@@ -72,17 +72,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId)
                 let title = latest.map(|r| r.title.as_str()).unwrap_or(&worker.session.title);
                 let role = worker.session.role.as_deref().unwrap_or(worker.session.tool.label());
                 let row =
-                    egui::Frame::new().fill(c::ROW).corner_radius(8).inner_margin(Margin::same(10)).show(ui, |ui| {
+                    egui::Frame::new().fill(c::row()).corner_radius(8).inner_margin(Margin::same(10)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            theme::tool_badge(ui, worker.session.tool, 24.0, c::CONTROL);
-                            theme::truncated(ui, title, medium(13.0), c::TEXT_STRONG);
+                            theme::tool_badge(ui, worker.session.tool, 24.0, c::control());
+                            theme::truncated(ui, title, medium(13.0), c::text_strong());
                         });
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(status).font(font(12.0)).color(tone.fg()));
-                            theme::truncated(ui, role, font(12.0), c::TEXT_3);
+                            theme::truncated(ui, role, font(12.0), c::text_3());
                         });
-                        theme::truncated(ui, answer.as_deref().unwrap_or("아직 답변이 없어요"), font(12.0), c::TEXT_2);
+                        theme::truncated(
+                            ui,
+                            answer.as_deref().unwrap_or("아직 답변이 없어요"),
+                            font(12.0),
+                            c::text_2(),
+                        );
                     });
                 let response = ui.interact(row.response.rect, ui.scope_id().with(("worker", id)), egui::Sense::click());
                 response
@@ -97,7 +102,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: SessionId)
                 }
                 if ov.as_ref().is_some_and(|o| o.direct_workers.contains(&id)) {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("직접 대화 중이에요").font(font(11.5)).color(c::TEXT_3));
+                        ui.label(RichText::new("직접 대화 중이에요").font(font(11.5)).color(c::text_3()));
                         ui.menu_button("⋯", |ui| {
                             if ui.button("다시 맡기기").clicked() {
                                 app.hub.send::<CollabDirect>(host, Direct { worker_id: id, on: false });
@@ -185,24 +190,26 @@ pub fn show_stop_all(app: &mut App, ctx: &egui::Context) {
             ),
         );
         if running.is_empty() && queued.is_empty() {
-            ui.label(RichText::new("멈출 작업자도, 대기 중인 요청도 없어요").font(font(12.5)).color(c::TEXT_3));
+            ui.label(RichText::new("멈출 작업자도, 대기 중인 요청도 없어요").font(font(12.5)).color(c::text_3()));
         }
         for s in &running {
             ui.horizontal(|ui| {
                 theme::status_dot(ui, Tone::Running, true);
-                ui.label(RichText::new(&s.session.title).font(medium(12.5)).color(c::TEXT));
+                ui.label(RichText::new(&s.session.title).font(medium(12.5)).color(c::text()));
                 ui.label(
-                    RichText::new(format!("{} · 실행 종료", s.session.tool.label())).font(font(12.0)).color(c::TEXT_3),
+                    RichText::new(format!("{} · 실행 종료", s.session.tool.label()))
+                        .font(font(12.0))
+                        .color(c::text_3()),
                 );
             });
         }
         if !queued.is_empty() {
             ui.label(
-                RichText::new(format!("대기 중인 요청 {}개 취소", queued.len())).font(font(12.5)).color(c::TEXT_2),
+                RichText::new(format!("대기 중인 요청 {}개 취소", queued.len())).font(font(12.5)).color(c::text_2()),
             );
         }
         ui.label(
-            RichText::new("실제로 멈췄는지는 각 작업자 상태에서 확인할 수 있어요.").font(font(12.0)).color(c::TEXT_3),
+            RichText::new("실제로 멈췄는지는 각 작업자 상태에서 확인할 수 있어요.").font(font(12.0)).color(c::text_3()),
         );
         ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

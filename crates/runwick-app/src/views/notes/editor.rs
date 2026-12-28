@@ -40,7 +40,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, id: Uuid) {
                 .clicked();
         });
         if d.conflict.is_some() {
-            ui.colored_label(c::YELLOW, "다른 창에서 이 노트를 바꿨어요. 어느 내용을 사용할지 골라 주세요.");
+            ui.colored_label(c::yellow(), "다른 창에서 이 노트를 바꿨어요. 어느 내용을 사용할지 골라 주세요.");
             ui.horizontal_wrapped(|ui| {
                 if ui.button("내 내용으로 저장").clicked() {
                     d.keep_mine();
@@ -55,7 +55,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, id: Uuid) {
         }
         if let Some(error) = d.error.clone() {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(c::YELLOW, error);
+                ui.colored_label(c::yellow(), error);
                 if d.dirty() && !d.deleted && ui.button("다시 시도").clicked() {
                     d.error = None;
                     d.flush = true;
@@ -74,7 +74,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, id: Uuid) {
                     time.minute()
                 )
             };
-            ui.label(egui::RichText::new(status).font(theme::font(11.5)).color(c::TEXT_3));
+            ui.label(egui::RichText::new(status).font(theme::font(11.5)).color(c::text_3()));
         }
         if let Some(notice) = &d.notice {
             ui.small(notice);
@@ -101,7 +101,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, id: Uuid) {
                         text.as_str().to_string(),
                         egui::TextFormat {
                             font_id: theme::mono(13.0),
-                            color: c::TEXT,
+                            color: c::text(),
                             line_height: Some(22.0),
                             ..Default::default()
                         },

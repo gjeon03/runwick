@@ -194,7 +194,7 @@ pub fn show_panel(app: &mut App, ui: &mut egui::Ui) {
         ui.set_width(ui.available_width());
         filter_row(app, ui, multi, &mut filters);
     });
-    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, c::LINE));
+    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, c::line()));
     let overview = collab::overview(app, HostKey::Local).data;
     let footer_text = overview.as_deref().and_then(resource_summary);
     let footer_h = if footer_text.is_some() { 40.0 } else { 0.0 };
@@ -221,7 +221,7 @@ pub fn show_panel(app: &mut App, ui: &mut egui::Ui) {
                         mark_read |= ui.small_button("모두 읽음").clicked();
                     }
                     for d in devices {
-                        section(ui, &d, c::TEXT_2, None);
+                        section(ui, &d, c::text_2(), None);
                         for it in items.iter().filter(|i| i.device == d) {
                             if let Some(g) = row(ui, it, false) {
                                 go = Some(g);
@@ -468,7 +468,7 @@ fn row(ui: &mut egui::Ui, it: &Item, show_device: bool) -> Option<Go> {
     };
     let mut out = None;
     let frame = egui::Frame::new()
-        .fill(c::ROW)
+        .fill(c::row())
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(10, 9))
         .show(ui, |ui| {
@@ -480,16 +480,16 @@ fn row(ui: &mut egui::Ui, it: &Item, show_device: bool) -> Option<Go> {
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - act_w - 9.0).max(60.0));
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    theme::truncated(ui, &it.title, medium(13.0), c::TEXT_STRONG);
-                    ui.label(RichText::new(format!("{} · {}", it.state, it.when)).font(font(12.0)).color(c::TEXT));
+                    theme::truncated(ui, &it.title, medium(13.0), c::text_strong());
+                    ui.label(RichText::new(format!("{} · {}", it.state, it.when)).font(font(12.0)).color(c::text()));
                     let where_ =
                         if show_device { format!("{} · {}", it.device, it.where_) } else { it.where_.clone() };
-                    theme::truncated(ui, &where_, font(11.5), c::TEXT_3);
-                    ui.add(egui::Label::new(RichText::new(&it.why).font(font(11.5)).color(c::TEXT_3)).wrap());
+                    theme::truncated(ui, &where_, font(11.5), c::text_3());
+                    ui.add(egui::Label::new(RichText::new(&it.why).font(font(11.5)).color(c::text_3())).wrap());
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    let b = egui::Button::new(RichText::new(it.act).font(font(12.0)).color(c::TEXT_STRONG))
-                        .fill(c::CONTROL_HOVER)
+                    let b = egui::Button::new(RichText::new(it.act).font(font(12.0)).color(c::text_strong()))
+                        .fill(c::control_hover())
                         .min_size(egui::vec2(0.0, 26.0))
                         .corner_radius(CornerRadius::same(6));
                     if ui.add(b).clicked() {
@@ -515,24 +515,24 @@ fn unreachable_rows(ui: &mut egui::Ui, list: &[Unreachable], go: &mut Option<Go>
 }
 
 fn device_rows(ui: &mut egui::Ui, title: &str, list: &[&Unreachable], go: &mut Option<Go>) {
-    section(ui, title, c::GREY, Some(list.len()));
+    section(ui, title, c::grey(), Some(list.len()));
     for u in list {
         let glyph = if u.off { icons::UNPLUG } else { icons::WIFI_OFF };
         egui::Frame::new()
-            .fill(c::ROW)
+            .fill(c::row())
             .corner_radius(CornerRadius::same(8))
             .inner_margin(Margin::symmetric(10, 9))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_top(|ui| {
-                    ui.label(icon(glyph, 14.0, c::GREY));
+                    ui.label(icon(glyph, 14.0, c::grey()));
                     ui.vertical(|ui| {
                         ui.set_width((ui.available_width() - 80.0).max(60.0));
-                        ui.label(RichText::new(&u.device).font(medium(13.0)).color(c::TEXT_STRONG));
-                        ui.add(egui::Label::new(RichText::new(&u.reason).font(font(11.5)).color(c::TEXT_3)).wrap());
+                        ui.label(RichText::new(&u.device).font(medium(13.0)).color(c::text_strong()));
+                        ui.add(egui::Label::new(RichText::new(&u.reason).font(font(11.5)).color(c::text_3())).wrap());
                     });
                     if ui
-                        .add(egui::Button::new(RichText::new("기기 확인").font(font(12.0))).fill(c::CONTROL_HOVER))
+                        .add(egui::Button::new(RichText::new("기기 확인").font(font(12.0))).fill(c::control_hover()))
                         .clicked()
                     {
                         *go = Some(Go::Devices);
@@ -546,15 +546,15 @@ fn device_rows(ui: &mut egui::Ui, title: &str, list: &[&Unreachable], go: &mut O
 fn empty(ui: &mut egui::Ui) {
     ui.add_space(24.0);
     ui.vertical_centered(|ui| {
-        ui.label(icon(icons::INBOX, 22.0, c::TEXT_3));
-        ui.label(RichText::new("실행 중인 작업 없음").font(medium(13.0)).color(c::TEXT));
+        ui.label(icon(icons::INBOX, 22.0, c::text_3()));
+        ui.label(RichText::new("실행 중인 작업 없음").font(medium(13.0)).color(c::text()));
         ui.add(
             egui::Label::new(
                 RichText::new(
                     "확인할 일이 생기거나 실행이 시작되면 여기에 모여요. 대화와 기록은 계속 저장되고 있어요.",
                 )
                 .font(font(12.0))
-                .color(c::TEXT_3),
+                .color(c::text_3()),
             )
             .wrap(),
         );
@@ -588,8 +588,8 @@ impl FilterChange {
 }
 
 fn pill(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let b = egui::Button::new(collab::with_icon(icons::CHEVRON_DOWN, text, font(12.0), c::TEXT, true))
-        .fill(c::CONTROL)
+    let b = egui::Button::new(collab::with_icon(icons::CHEVRON_DOWN, text, font(12.0), c::text(), true))
+        .fill(c::control())
         .min_size(egui::vec2(0.0, 26.0))
         .corner_radius(CornerRadius::same(6));
     ui.add(b)
@@ -658,16 +658,16 @@ fn resource_summary(ov: &runwick_core::api::collab::Overview) -> Option<String> 
 }
 
 fn footer(ui: &mut egui::Ui, text: &str, go: &mut Option<Go>) {
-    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, c::LINE));
+    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, c::line()));
     egui::Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let link_w = widgets::text_width(ui, "자원 상세", font(12.0)) + 10.0;
             ui.allocate_ui(egui::vec2((ui.available_width() - link_w).max(40.0), 18.0), |ui| {
-                theme::truncated(ui, text, font(12.0), c::TEXT_3);
+                theme::truncated(ui, text, font(12.0), c::text_3());
             });
             let l = ui.add(
-                egui::Label::new(RichText::new("자원 상세").font(font(12.0)).color(c::TEXT_2).underline())
+                egui::Label::new(RichText::new("자원 상세").font(font(12.0)).color(c::text_2()).underline())
                     .sense(Sense::click()),
             ).on_hover_text("직접 입력한 실행도 포함해요. 도구 안의 하위 에이전트는 제외해요. 눌러서 자원과 배정 한도를 확인해요");
             if l.clicked() {

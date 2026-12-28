@@ -257,15 +257,15 @@ pub fn show_empty(app: &mut App, ui: &mut egui::Ui) {
     let room = ui.available_height();
     ui.vertical_centered(|ui| {
         ui.add_space(room * 0.34);
-        ui.label(RichText::new("여러 프로젝트의 세션을 한 화면에서 봐요").font(medium(16.0)).color(c::TEXT_STRONG));
+        ui.label(RichText::new("여러 프로젝트의 세션을 한 화면에서 봐요").font(medium(16.0)).color(c::text_strong()));
         ui.add_space(4.0);
         ui.label(
             RichText::new("세션을 고르면 탭으로 열려요. 탭으로 바꿔 보거나 화면을 나눠서 함께 볼 수 있어요.")
                 .font(font(ty::BODY))
-                .color(c::TEXT_2),
+                .color(c::text_2()),
         );
         ui.add_space(12.0);
-        let pick = widgets::pill_button(ui, Some(icons::PLUS), "세션 고르기", 30.0, c::CONTROL);
+        let pick = widgets::pill_button(ui, Some(icons::PLUS), "세션 고르기", 30.0, c::control());
         crate::terminal::verify::target("gather:choose", pick.rect);
         if pick.clicked() {
             choose(app, None);
@@ -419,15 +419,15 @@ fn choice_row(ui: &mut egui::Ui, choice: &Choice, selected: bool) -> egui::Respo
     let resp = widgets::row(ui, 44.0, selected, &format!("{} {}", choice.place, choice.title));
     if choice.inside {
         let at = Pos2::new(resp.rect.right() - 16.0, resp.rect.center().y);
-        ui.painter().text(at, egui::Align2::CENTER_CENTER, icons::CHECK, theme::icon_font(14.0), c::EMBER);
+        ui.painter().text(at, egui::Align2::CENTER_CENTER, icons::CHECK, theme::icon_font(14.0), c::ember());
     }
     let r = resp.rect;
     let badge = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.top() + 12.0), Vec2::splat(20.0));
-    theme::paint_tool_badge(ui.painter(), badge, choice.tool, c::CONTROL);
+    theme::paint_tool_badge(ui.painter(), badge, choice.tool, c::control());
     let line = |y: f32| Rect::from_min_size(Pos2::new(badge.right() + 8.0, y), Vec2::new(r.width() - 64.0, 18.0));
-    widgets::paint_clipped(ui, line(r.top() + 5.0), &choice.title, font(13.0), c::TEXT_STRONG, true);
+    widgets::paint_clipped(ui, line(r.top() + 5.0), &choice.title, font(13.0), c::text_strong(), true);
     let meta = format!("{} · {}", choice.place, choice.status.label);
-    widgets::paint_clipped(ui, line(r.top() + 23.0), &meta, font(11.5), c::TEXT_3, true);
+    widgets::paint_clipped(ui, line(r.top() + 23.0), &meta, font(11.5), c::text_3(), true);
     crate::terminal::verify::target(&format!("pick:{} {}", choice.place, choice.title), r);
     resp
 }

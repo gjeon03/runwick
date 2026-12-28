@@ -52,8 +52,8 @@ const AGENTS_MD: &str = "# 내 비서 안내\nRunwick 비서에게 늘 지킬 �
 const CLAUDE_MD: &str = "@AGENTS.md\n";
 
 /// `runwick ctl` commands the assistant may run without asking the CLI for permission.
-pub const CTL_COMMANDS: [&str; 9] =
-    ["where", "projects", "workspaces", "sessions", "search", "read", "show", "wait", "notes"];
+pub const CTL_COMMANDS: [&str; 10] =
+    ["where", "projects", "groups", "workspaces", "sessions", "search", "read", "show", "wait", "notes"];
 
 /// Whether the session `s` of a query is an assistant conversation, this computer's or one synced
 /// from another. Another computer's sessions are only records here, so its project's kind is
@@ -482,7 +482,15 @@ mod tests {
             client_id: 0,
             build: String::new(),
         };
-        Host::new(info, Store::open_in_memory().unwrap())
+        let host = Host::new(info, Store::open_in_memory().unwrap());
+        ask_first(&host, true);
+        host
+    }
+
+    /// Whether the person is asked; the tests of the asking turn it on.
+    pub(super) fn ask_first(host: &Host, on: bool) {
+        let p = runwick_core::api::prefs::Prefs { ask_first: on, ..Default::default() };
+        crate::meta::kv_put(&host.store, "prefs", &serde_json::to_value(p).unwrap()).unwrap();
     }
 
     #[test]
@@ -513,7 +521,7 @@ mod tests {
         let allow: Vec<&str> =
             settings["permissions"]["allow"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
         let mut want = Vec::new();
-        for n in ["where", "projects", "workspaces", "sessions", "search", "read", "show", "wait", "notes"] {
+        for n in ["where", "projects", "groups", "workspaces", "sessions", "search", "read", "show", "wait", "notes"] {
             want.push(format!("Bash(runwick ctl {n})"));
             want.push(format!("Bash(runwick ctl {n} *)"));
         }

@@ -62,7 +62,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
 fn stores(app: &mut App, ui: &mut egui::Ui, list: &[Target]) {
     section_title(ui, "기기별 저장 위치", None);
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
+    egui::Frame::new().fill(c::panel()).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
         for (i, t) in list.iter().enumerate() {
@@ -73,14 +73,14 @@ fn stores(app: &mut App, ui: &mut egui::Ui, list: &[Target]) {
                     ui.allocate_ui(Vec2::new(150.0, 34.0), |ui| {
                         ui.horizontal_centered(|ui| {
                             theme::status_dot(ui, if t.connected { Tone::Running } else { Tone::Check }, false);
-                            theme::truncated(ui, &t.name, medium(ty::BODY), c::TEXT_STRONG);
+                            theme::truncated(ui, &t.name, medium(ty::BODY), c::text_strong());
                         });
                     });
                     ui.vertical(|ui| {
                         ui.set_width((ui.available_width() - 90.0).max(120.0));
                         match &info {
                             Some(s) => {
-                                theme::truncated(ui, &s.home, mono(12.0), c::TEXT);
+                                theme::truncated(ui, &s.home, mono(12.0), c::text());
                                 let parts = [
                                     ("기록", s.db_bytes),
                                     ("동기화 사본", s.sync_bytes),
@@ -96,25 +96,25 @@ fn stores(app: &mut App, ui: &mut egui::Ui, list: &[Target]) {
                                 ui.label(
                                     RichText::new(if text.is_empty() { "아직 기록 없음".into() } else { text })
                                         .font(font(12.0))
-                                        .color(c::TEXT_3),
+                                        .color(c::text_3()),
                                 );
                             }
                             None if t.connected => {
-                                ui.label(RichText::new("확인하는 중…").font(font(12.0)).color(c::TEXT_3));
+                                ui.label(RichText::new("확인하는 중…").font(font(12.0)).color(c::text_3()));
                             }
                             None => {
                                 ui.label(
                                     RichText::new("지금 확인할 수 없어요 · 연결되어 있지 않아요")
                                         .font(font(12.0))
-                                        .color(c::TEXT_3),
+                                        .color(c::text_3()),
                                 );
                             }
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (text, color) = match &info {
-                            Some(s) => (size(s.db_bytes + s.sync_bytes + s.backups_bytes + s.screens_bytes), c::TEXT),
-                            None => ("확인 불가".into(), c::TEXT_3),
+                            Some(s) => (size(s.db_bytes + s.sync_bytes + s.backups_bytes + s.screens_bytes), c::text()),
+                            None => ("확인 불가".into(), c::text_3()),
                         };
                         ui.label(RichText::new(text).font(mono(12.5)).color(color));
                     });
@@ -138,10 +138,10 @@ fn make(app: &mut App, ui: &mut egui::Ui, list: &[Target]) {
         let chosen = t.connected && !app.feat.backup.local.off.contains(&t.key);
         let info = if t.connected { app.hub.query::<BackupInfo>(t.key, &()).data } else { None };
         egui::Frame::new()
-            .fill(c::PANEL)
+            .fill(c::panel())
             .corner_radius(CornerRadius::same(12))
             .inner_margin(egui::Margin::symmetric(14, 12))
-            .stroke(egui::Stroke::new(1.0, if chosen && !running { c::LINE_STRONG } else { c::PANEL }))
+            .stroke(egui::Stroke::new(1.0, if chosen && !running { c::line_strong() } else { c::panel() }))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_top(|ui| {
@@ -158,15 +158,15 @@ fn make(app: &mut App, ui: &mut egui::Ui, list: &[Target]) {
                     ui.vertical(|ui| {
                         ui.set_width((ui.available_width() - 80.0).max(160.0));
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(&t.name).font(semibold(ty::BODY)).color(c::TEXT_STRONG));
+                            ui.label(RichText::new(&t.name).font(semibold(ty::BODY)).color(c::text_strong()));
                             let (st, color) = match (t.key, t.connected) {
-                                (HostKey::Local, _) => ("로컬", c::TEXT_3),
-                                (_, true) => ("연결됨", c::MINT),
-                                (_, false) => ("연결 안 됨", c::YELLOW),
+                                (HostKey::Local, _) => ("로컬", c::text_3()),
+                                (_, true) => ("연결됨", c::mint()),
+                                (_, false) => ("연결 안 됨", c::yellow()),
                             };
                             ui.label(RichText::new(st).font(font(12.0)).color(color));
                         });
-                        ui.label(RichText::new(format!("{}에서 실행한 기록 · 핀 · 메모 · 설정 참조", t.name)).font(font(12.5)).color(c::TEXT_2));
+                        ui.label(RichText::new(format!("{}에서 실행한 기록 · 핀 · 메모 · 설정 참조", t.name)).font(font(12.5)).color(c::text_2()));
                         let place = match (t.key, &info) {
                             (HostKey::Local, _) => app.feat.backup.local.dir.clone().map(|d| crate::shell::data::tilde(&d)).or(info.as_ref().map(|i| i.backups_dir.clone())),
                             (_, Some(i)) => Some(format!("{} (이 컴퓨터 디스크가 아니에요)", i.backups_dir)),
@@ -174,7 +174,7 @@ fn make(app: &mut App, ui: &mut egui::Ui, list: &[Target]) {
                         };
                         if let Some(place) = place {
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(format!("저장: {} · {place}", t.name)).font(font(12.0)).color(c::TEXT_3));
+                                ui.label(RichText::new(format!("저장: {} · {place}", t.name)).font(font(12.0)).color(c::text_3()));
                                 if t.key == HostKey::Local && !running && fmt::quiet_link(ui, "위치 바꾸기").clicked()
                                     && let Some(d) = rfd::FileDialog::new().set_title("백업을 저장할 폴더").pick_folder()
                                 {
@@ -186,13 +186,13 @@ fn make(app: &mut App, ui: &mut egui::Ui, list: &[Target]) {
                             ui.label(
                                 RichText::new("지금은 연결되어 있지 않아 만들 수 없어요. 그 기기의 기록은 그 기기에서만 백업해요.")
                                     .font(font(12.0))
-                                    .color(c::YELLOW),
+                                    .color(c::yellow()),
                             );
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                         let est = info.as_ref().map(|i| size(i.db_bytes)).unwrap_or_else(|| "—".into());
-                        ui.label(RichText::new(est).font(mono(12.5)).color(c::TEXT)).on_hover_text("예상 용량(압축 전)");
+                        ui.label(RichText::new(est).font(mono(12.5)).color(c::text())).on_hover_text("예상 용량(압축 전)");
                     });
                 });
                 progress(app, ui, t);
@@ -218,7 +218,7 @@ fn make(app: &mut App, ui: &mut egui::Ui, list: &[Target]) {
                 chosen.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ")
             )
         };
-        ui.add(egui::Label::new(RichText::new(summary).font(font(12.5)).color(c::TEXT_3)).wrap());
+        ui.add(egui::Label::new(RichText::new(summary).font(font(12.5)).color(c::text_3())).wrap());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if finished {
                 if theme::secondary_button(ui, "다시 고르기").clicked() {
@@ -262,14 +262,14 @@ fn progress(app: &mut App, ui: &mut egui::Ui, t: &Target) {
     let (glyph, color, title, detail) = match run {
         Run::Making => (
             icons::LOADER_CIRCLE,
-            c::TEXT_2,
+            c::text_2(),
             format!("{}에서 만드는 중 · 스냅샷 → 묶기 → 해시 확인", t.name),
             "일관된 시점으로 묶고 있어요".to_string(),
         ),
         Run::Done(item) => {
-            (icons::CIRCLE_CHECK, c::MINT, format!("{}에 백업했어요 · 해시 확인함", t.name), item.path.clone())
+            (icons::CIRCLE_CHECK, c::mint(), format!("{}에 백업했어요 · 해시 확인함", t.name), item.path.clone())
         }
-        Run::Failed(e) => (icons::CIRCLE_ALERT, c::ROSE, format!("{}에서 만들지 못했어요", t.name), e.clone()),
+        Run::Failed(e) => (icons::CIRCLE_ALERT, c::rose(), format!("{}에서 만들지 못했어요", t.name), e.clone()),
     };
     let making = matches!(run, Run::Making);
     let done_path = match run {
@@ -278,7 +278,7 @@ fn progress(app: &mut App, ui: &mut egui::Ui, t: &Target) {
     };
     ui.add_space(6.0);
     egui::Frame::new()
-        .fill(c::ROW)
+        .fill(c::row())
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
@@ -291,8 +291,8 @@ fn progress(app: &mut App, ui: &mut egui::Ui, t: &Target) {
                 }
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - 100.0).max(120.0));
-                    ui.label(RichText::new(title).font(font(12.5)).color(c::TEXT));
-                    theme::truncated(ui, crate::shell::data::tilde(&detail), mono(11.5), c::TEXT_3);
+                    ui.label(RichText::new(title).font(font(12.5)).color(c::text()));
+                    theme::truncated(ui, crate::shell::data::tilde(&detail), mono(11.5), c::text_3());
                 });
                 if let Some(p) = done_path {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -342,14 +342,14 @@ fn backups(app: &mut App, ui: &mut egui::Ui) {
         }
         return;
     };
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
+    egui::Frame::new().fill(c::panel()).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         if list.items.is_empty() {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
                 ui.label(
                     RichText::new(format!("아직 백업이 없어요 · {}", list.dirs.join(", ")))
                         .font(font(12.5))
-                        .color(c::TEXT_3),
+                        .color(c::text_3()),
                 );
             });
             return;
@@ -359,13 +359,13 @@ fn backups(app: &mut App, ui: &mut egui::Ui) {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(icon(icons::ARCHIVE, 14.0, c::TEXT_3));
+                    ui.label(icon(icons::ARCHIVE, 14.0, c::text_3()));
                     ui.vertical(|ui| {
                         ui.set_width((ui.available_width() - 170.0).max(160.0));
                         ui.horizontal_wrapped(|ui| {
                             let when =
                                 it.created_at.map(fmt::when_full).unwrap_or_else(|| "만든 시각 확인 불가".into());
-                            ui.label(RichText::new(when).font(medium(ty::BODY)).color(c::TEXT_STRONG));
+                            ui.label(RichText::new(when).font(medium(ty::BODY)).color(c::text_strong()));
                             if let Some(d) = &it.device {
                                 fmt::device_badge(ui, d, false);
                             }
@@ -377,7 +377,7 @@ fn backups(app: &mut App, ui: &mut egui::Ui) {
                             }
                             verify_chip(ui, &it.verify);
                         });
-                        theme::truncated(ui, crate::shell::data::tilde(&it.path), mono(11.5), c::TEXT_3);
+                        theme::truncated(ui, crate::shell::data::tilde(&it.path), mono(11.5), c::text_3());
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let r = fmt::small_button(ui, "복구…");
@@ -389,7 +389,7 @@ fn backups(app: &mut App, ui: &mut egui::Ui) {
                         {
                             verify(app, it.path.clone());
                         }
-                        ui.label(RichText::new(size(it.bytes)).font(mono(12.0)).color(c::TEXT));
+                        ui.label(RichText::new(size(it.bytes)).font(mono(12.0)).color(c::text()));
                     });
                 });
             });

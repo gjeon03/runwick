@@ -199,9 +199,9 @@ fn file_chip(ui: &mut egui::Ui, path: &str) -> egui::Response {
     let mut job = egui::text::LayoutJob::default();
     let format =
         |font, color| egui::TextFormat { font_id: font, color, valign: egui::Align::Center, ..Default::default() };
-    job.append(icons::FILE_TEXT, 0.0, format(theme::icon_font(12.0), theme::c::TEXT_3));
-    job.append(name, 6.0, format(theme::font(12.5), theme::c::TEXT_2));
-    let button = egui::Button::new(job).fill(theme::c::ROW).corner_radius(6).min_size(egui::vec2(0.0, 24.0));
+    job.append(icons::FILE_TEXT, 0.0, format(theme::icon_font(12.0), theme::c::text_3()));
+    job.append(name, 6.0, format(theme::font(12.5), theme::c::text_2()));
+    let button = egui::Button::new(job).fill(theme::c::row()).corner_radius(6).min_size(egui::vec2(0.0, 24.0));
     let response = ui.add(button);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("파일 열기 · {path}")));
     response.on_hover_text(format!("파일 열기 · {path}"))

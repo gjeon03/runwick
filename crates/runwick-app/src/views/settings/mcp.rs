@@ -53,7 +53,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         Some((path, name)) => format!("기준 프로젝트: {name} · {}", data::tilde(path)),
         None => "프로젝트를 고르면 그 프로젝트의 로컬·프로젝트 범위도 보여요".into(),
     };
-    ui.label(RichText::new(place).font(font(12.0)).color(c::TEXT_3));
+    ui.label(RichText::new(place).font(font(12.0)).color(c::text_3()));
     ui.add_space(8.0);
     let q = app.hub.query::<McpList>(HOST, &McpQuery { cwd: cwd.clone() });
     let Some(config) = q.data else {
@@ -61,7 +61,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Some(e) => format!("MCP 설정을 읽지 못했어요: {}", e.message),
             None => "MCP 설정을 읽는 중…".into(),
         };
-        ui.label(RichText::new(text).font(font(ty::BODY)).color(c::TEXT_3));
+        ui.label(RichText::new(text).font(font(ty::BODY)).color(c::text_3()));
         return;
     };
     for tool in [Tool::Claude, Tool::Codex] {
@@ -89,11 +89,12 @@ fn provider(app: &mut App, ui: &mut egui::Ui, tool: Tool, config: &McpConfig, cw
                 (None, false) => "상태는 아직 확인하지 않았어요 · ".to_string(),
             };
             let mut job = egui::text::LayoutJob::default();
-            let plain = egui::TextFormat::simple(font(12.0), c::TEXT_3);
+            let plain = egui::TextFormat::simple(font(12.0), c::text_3());
             job.append(&when, 0.0, plain.clone());
             if !checking {
                 // The command in code style, as it would be typed in a terminal.
-                let code = egui::TextFormat { background: c::ROW, ..egui::TextFormat::simple(mono(11.5), c::TEXT_2) };
+                let code =
+                    egui::TextFormat { background: c::row(), ..egui::TextFormat::simple(mono(11.5), c::text_2()) };
                 job.append(command, 0.0, code);
                 job.append(how, 0.0, plain);
             }
@@ -103,7 +104,7 @@ fn provider(app: &mut App, ui: &mut egui::Ui, tool: Tool, config: &McpConfig, cw
             });
         });
         if let Some(e) = check.as_ref().and_then(|c| c.error.clone()) {
-            ui.label(RichText::new(format!("상태를 확인하지 못했어요: {e}")).font(font(12.0)).color(c::ROSE));
+            ui.label(RichText::new(format!("상태를 확인하지 못했어요: {e}")).font(font(12.0)).color(c::rose()));
         }
         for s in config.sources.iter().filter(|s| s.provider == tool) {
             if let Some(path) = source_row(ui, s) {
@@ -117,7 +118,7 @@ fn provider(app: &mut App, ui: &mut egui::Ui, tool: Tool, config: &McpConfig, cw
             .map(|c| c.statuses.iter().filter(|st| !servers.iter().any(|s| s.name == st.name)).collect())
             .unwrap_or_default();
         if servers.is_empty() && reported.is_empty() {
-            ui.label(RichText::new("설정된 MCP 서버가 없어요").font(font(12.5)).color(c::TEXT_3));
+            ui.label(RichText::new("설정된 MCP 서버가 없어요").font(font(12.5)).color(c::text_3()));
         }
         for s in &servers {
             let status = check.as_ref().and_then(|c| c.statuses.iter().find(|st| st.name == s.name));
@@ -147,20 +148,20 @@ fn source_row(ui: &mut egui::Ui, s: &McpSource) -> Option<String> {
     let mut open = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(RichText::new(s.scope.label()).font(medium(12.0)).color(c::TEXT_2));
-        theme::truncated(ui, &s.display, mono(12.0), if s.exists { c::TEXT } else { c::TEXT_3 });
+        ui.label(RichText::new(s.scope.label()).font(medium(12.0)).color(c::text_2()));
+        theme::truncated(ui, &s.display, mono(12.0), if s.exists { c::text() } else { c::text_3() });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if s.exists {
                 if theme::link_button(ui, "파일 열기").on_hover_text(&s.path).clicked() {
                     open = Some(s.path.clone());
                 }
             } else {
-                ui.label(RichText::new("파일 없음").font(font(12.0)).color(c::TEXT_3));
+                ui.label(RichText::new("파일 없음").font(font(12.0)).color(c::text_3()));
             }
         });
     });
     if let Some(e) = &s.error {
-        ui.label(RichText::new(format!("{}: {e}", s.display)).font(font(12.0)).color(c::ROSE));
+        ui.label(RichText::new(format!("{}: {e}", s.display)).font(font(12.0)).color(c::rose()));
     }
     open
 }
@@ -185,7 +186,7 @@ fn server_row(ui: &mut egui::Ui, name: &str, s: Option<&McpServer>, status: Opti
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                theme::truncated(ui, name, medium(ty::BODY), c::TEXT_STRONG);
+                theme::truncated(ui, name, medium(ty::BODY), c::text_strong());
                 let scope = s.map(|s| s.scope).unwrap_or(McpScope::Other);
                 theme::chip_with_icon(ui, Tone::Neutral, None, scope.label());
                 if s.is_some_and(|s| !s.enabled) {
@@ -200,12 +201,12 @@ fn server_row(ui: &mut egui::Ui, name: &str, s: Option<&McpServer>, status: Opti
                         McpTransport::Sse => "SSE",
                         McpTransport::Unknown => "알 수 없는 방식",
                     };
-                    theme::truncated(ui, format!("{kind} · {}", s.target), mono(12.0), c::TEXT_2);
+                    theme::truncated(ui, format!("{kind} · {}", s.target), mono(12.0), c::text_2());
                     if !s.secret_keys.is_empty() {
                         ui.label(
                             RichText::new(format!("숨긴 값 {}개", s.secret_keys.len()))
                                 .font(font(11.5))
-                                .color(c::TEXT_3),
+                                .color(c::text_3()),
                         )
                         .on_hover_text(format!("값은 표시하지 않아요: {}", s.secret_keys.join(", ")));
                     }
@@ -214,12 +215,12 @@ fn server_row(ui: &mut egui::Ui, name: &str, s: Option<&McpServer>, status: Opti
                     ui.label(
                         RichText::new("플러그인이나 계정 연결처럼 CLI가 직접 제공해요")
                             .font(font(12.0))
-                            .color(c::TEXT_3),
+                            .color(c::text_3()),
                     );
                 }
             }
             if let Some(d) = status.and_then(|st| st.detail.as_deref()) {
-                theme::truncated(ui, d, font(11.5), c::TEXT_3);
+                theme::truncated(ui, d, font(11.5), c::text_3());
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match status {
@@ -231,7 +232,7 @@ fn server_row(ui: &mut egui::Ui, name: &str, s: Option<&McpServer>, status: Opti
                 theme::chip(ui, Tone::Waiting, "CLI가 보고하지 않음");
             }
             None => {
-                ui.label(RichText::new("확인 전").font(font(12.0)).color(c::TEXT_3));
+                ui.label(RichText::new("확인 전").font(font(12.0)).color(c::text_3()));
             }
         });
     });

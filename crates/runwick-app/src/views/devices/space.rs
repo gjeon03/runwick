@@ -107,13 +107,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                 },
                 None => "SSH".to_string(),
             };
-            (format!("연결됨 · {how}"), c::MINT)
+            (format!("연결됨 · {how}"), c::mint())
         }
-        Status::Off => ("직접 끊음 · 실행은 계속".into(), c::GREY),
+        Status::Off => ("직접 끊음 · 실행은 계속".into(), c::grey()),
         Status::Unreachable { lost: Some(l), .. } | Status::Connecting { lost: Some(l), .. } => {
-            (format!("끊김 · 마지막 확인 {}", remote::clock(l.at_ts)), c::GREY)
+            (format!("끊김 · 마지막 확인 {}", remote::clock(l.at_ts)), c::grey())
         }
-        other => (remote::summary(other).1, c::GREY),
+        other => (remote::summary(other).1, c::grey()),
     };
 
     egui::ScrollArea::vertical().id_salt("space-panel").auto_shrink([false, false]).show(ui, |ui| {
@@ -122,11 +122,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
         egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 14, bottom: 12 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
-            ui.label(RichText::new("이 공간").font(font(11.5)).color(c::TEXT_3));
+            ui.label(RichText::new("이 공간").font(font(11.5)).color(c::text_3()));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let title = w.as_ref().map(|w| w.name.clone()).unwrap_or_else(|| "공간".into());
-                ui.label(RichText::new(title).font(semibold(ty::PANEL_TITLE)).color(c::TEXT_STRONG));
+                ui.label(RichText::new(title).font(semibold(ty::PANEL_TITLE)).color(c::text_strong()));
                 device_tag(ui, &name);
             });
             ui.horizontal(|ui| {
@@ -140,18 +140,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
 
         // Facts.
         let path = w.as_ref().map(|w| data::tilde(&w.path)).unwrap_or_else(|| "확인 불가".into());
-        fact(ui, "폴더", &format!("{path} · {name}의 폴더예요"), c::TEXT_STRONG, None);
+        fact(ui, "폴더", &format!("{path} · {name}의 폴더예요"), c::text_strong(), None);
         let (input, input_color) = input_line(app, ws, live, &name);
         fact(ui, "입력", &input, input_color, None);
         fact(
             ui,
             "파일과 문서",
             &format!("이 공간에서 여는 파일은 {name}의 파일이에요. 저장할 때 그쪽 버전을 확인해요."),
-            c::TEXT_STRONG,
+            c::text_strong(),
             None,
         );
         let logins = login_line(app, ws.host, w.as_ref().map(|w| w.path.clone()), live, &name);
-        fact(ui, "로그인과 MCP", &logins, c::TEXT_STRONG, None);
+        fact(ui, "로그인과 MCP", &logins, c::text_strong(), None);
         let (env, env_color) = env_line(app, ws.host, live);
         if fact(ui, "공통 환경변수", &env, env_color, Some("기기 설정에서 적용")) {
             acts.push(Act::EnvSettings);
@@ -165,11 +165,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
             let can_retry =
                 matches!(status, Status::Off | Status::Unreachable { .. } | Status::Refused(_) | Status::Setup(_));
             if live {
-                if wide_button(ui, wide, "연결 끊기", c::CONTROL, c::TEXT_STRONG).clicked() {
+                if wide_button(ui, wide, "연결 끊기", c::control(), c::text_strong()).clicked() {
                     acts.push(Act::Disconnect);
                 }
                 note(ui, &format!("이 컴퓨터에서만 끊어요. 실행은 {name}에서 계속돼요."));
-            } else if can_retry && wide_button(ui, wide, "다시 연결", c::CONTROL, c::TEXT_STRONG).clicked() {
+            } else if can_retry && wide_button(ui, wide, "다시 연결", c::control(), c::text_strong()).clicked() {
                 acts.push(Act::Reconnect);
             }
             ui.add_space(10.0);
@@ -180,11 +180,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
                 _ => {
                     let n = running.as_ref().map(|l| l.len()).unwrap_or(0);
                     let can = live && n > 0;
-                    let (fg, ring) = if can {
-                        (egui::Color32::from_rgb(0xFF, 0x9C, 0xA4), egui::Color32::from_rgb(0x5A, 0x2E, 0x33))
-                    } else {
-                        (c::TEXT_OFF, c::LINE_STRONG)
-                    };
+                    let (fg, ring) = if can { (c::rose(), c::rose_line()) } else { (c::text_off(), c::line_strong()) };
                     let b = egui::Button::new(RichText::new("원격 작업 종료…").font(font(12.5)).color(fg))
                         .fill(egui::Color32::TRANSPARENT)
                         .stroke(egui::Stroke::new(1.0, ring))
@@ -250,8 +246,8 @@ fn stop_all(app: &mut App, id: DeviceId, list: Vec<SessionInfo>) {
 
 fn stop_confirm(ui: &mut egui::Ui, name: &str, list: &[SessionInfo], acts: &mut Vec<Act>) {
     egui::Frame::new()
-        .fill(c::ROSE_BG)
-        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(0x4A, 0x24, 0x28)))
+        .fill(c::rose_bg())
+        .stroke(egui::Stroke::new(1.0, c::rose_line()))
         .corner_radius(CornerRadius::same(9))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
@@ -261,7 +257,7 @@ fn stop_confirm(ui: &mut egui::Ui, name: &str, list: &[SessionInfo], acts: &mut 
                 egui::Label::new(
                     RichText::new(format!("{name}의 실행 {}개를 멈출까요?", list.len()))
                         .font(semibold(ty::BODY))
-                        .color(c::TEXT_STRONG),
+                        .color(c::text_strong()),
                 )
                 .wrap(),
             );
@@ -277,29 +273,27 @@ fn stop_confirm(ui: &mut egui::Ui, name: &str, list: &[SessionInfo], acts: &mut 
                     if s.live.as_ref().and_then(|l| l.attention.as_ref()).is_some() {
                         t.push_str(" · 확인 대기");
                     }
-                    theme::truncated(ui, t, font(12.5), c::TEXT);
+                    theme::truncated(ui, t, font(12.5), c::text());
                 }
             });
             ui.add(
                 egui::Label::new(
                     RichText::new(format!("이 컴퓨터의 공간과 실행은 영향 없어요. 기록은 {name}에 남아요."))
                         .font(font(ty::SMALL))
-                        .color(c::TEXT_2),
+                        .color(c::text_2()),
                 )
                 .wrap(),
             );
             ui.horizontal(|ui| {
-                let stop = egui::Button::new(
-                    RichText::new("멈추기").font(medium(12.5)).color(egui::Color32::from_rgb(0x2A, 0x0D, 0x10)),
-                )
-                .fill(c::ROSE)
-                .corner_radius(CornerRadius::same(7))
-                .min_size(egui::vec2(0.0, 30.0));
+                let stop = egui::Button::new(RichText::new("멈추기").font(medium(12.5)).color(c::on_rose()))
+                    .fill(c::rose())
+                    .corner_radius(CornerRadius::same(7))
+                    .min_size(egui::vec2(0.0, 30.0));
                 if super::mark("멈추기", ui.add(stop)).clicked() {
                     acts.push(Act::Stop(list.to_vec()));
                 }
-                let cancel = egui::Button::new(RichText::new("취소").font(font(12.5)).color(c::TEXT_STRONG))
-                    .fill(c::CONTROL_HOVER)
+                let cancel = egui::Button::new(RichText::new("취소").font(font(12.5)).color(c::text_strong()))
+                    .fill(c::control_hover())
                     .corner_radius(CornerRadius::same(7))
                     .min_size(egui::vec2(0.0, 30.0));
                 if ui.add(cancel).clicked() {
@@ -312,23 +306,23 @@ fn stop_confirm(ui: &mut egui::Ui, name: &str, list: &[SessionInfo], acts: &mut 
 /// Who types into this workspace's active session.
 fn input_line(app: &mut App, ws: WsKey, live: bool, name: &str) -> (String, egui::Color32) {
     if !live {
-        return ("보내지 않음 · 연결되면 다시 확인해요".into(), c::TEXT_3);
+        return ("보내지 않음 · 연결되면 다시 확인해요".into(), c::text_3());
     }
     let active = app.ui.tabset(&ws).and_then(|s| {
         let id = s.focused_tab()?;
         s.tabs.iter().find(|t| t.id == id).map(|t| t.kind.clone())
     });
     let Some(TabKind::Terminal { host, session }) = active else {
-        return ("세션마다 한 화면에서만 입력해요".into(), c::TEXT_STRONG);
+        return ("세션마다 한 화면에서만 입력해요".into(), c::text_strong());
     };
     let me = app.hub.state(host).info().map(|i| i.client_id);
     match crate::terminal::live(app, host, session) {
         Some(l) => match (l.input_owner_client, l.input_owner) {
-            (Some(o), Some(label)) if Some(o) != me => (format!("{label} 화면 · {name}"), c::VIOLET),
-            (Some(o), None) if Some(o) != me => ("다른 화면".into(), c::VIOLET),
-            _ => ("이 컴퓨터".into(), c::TEXT_STRONG),
+            (Some(o), Some(label)) if Some(o) != me => (format!("{label} 화면 · {name}"), c::violet()),
+            (Some(o), None) if Some(o) != me => ("다른 화면".into(), c::violet()),
+            _ => ("이 컴퓨터".into(), c::text_strong()),
         },
-        None => ("확인 중…".into(), c::TEXT_3),
+        None => ("확인 중…".into(), c::text_3()),
     }
 }
 
@@ -362,7 +356,7 @@ fn login_line(app: &mut App, host: HostKey, cwd: Option<String>, live: bool, nam
 
 fn env_line(app: &mut App, host: HostKey, live: bool) -> (String, egui::Color32) {
     if !live {
-        return ("연결되면 확인해요".into(), c::TEXT_3);
+        return ("연결되면 확인해요".into(), c::text_3());
     }
     let local = app.hub.query::<EnvList>(HostKey::Local, &()).data;
     let there = app.hub.query::<EnvList>(host, &()).data;
@@ -370,32 +364,32 @@ fn env_line(app: &mut App, host: HostKey, live: bool) -> (String, egui::Color32)
         (Some(l), Some(t)) => {
             let d = remote::envsync::diff(&l, &t);
             if d.in_sync() {
-                (format!("v{} 적용 · 이 컴퓨터와 같은 값이에요", t.version), c::TEXT_STRONG)
+                (format!("v{} 적용 · 이 컴퓨터와 같은 값이에요", t.version), c::text_strong())
             } else {
-                (format!("v{} 적용 · 이 컴퓨터와 다른 값 {}개", t.version, d.to_send.len()), c::YELLOW)
+                (format!("v{} 적용 · 이 컴퓨터와 다른 값 {}개", t.version, d.to_send.len()), c::yellow())
             }
         }
-        _ => ("확인 중…".into(), c::TEXT_3),
+        _ => ("확인 중…".into(), c::text_3()),
     }
 }
 
 fn device_tag(ui: &mut egui::Ui, name: &str) {
     egui::Frame::new()
-        .fill(c::CONTROL)
+        .fill(c::control())
         .corner_radius(CornerRadius::same(5))
         .inner_margin(egui::Margin::symmetric(6, 2))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.horizontal(|ui| {
-                ui.label(theme::icon(crate::icons::MONITOR, 10.5, c::TEXT));
-                ui.label(RichText::new(name).font(font(11.5)).color(c::TEXT));
+                ui.label(theme::icon(crate::icons::MONITOR, 10.5, c::text()));
+                ui.label(RichText::new(name).font(font(11.5)).color(c::text()));
             });
         });
 }
 
 fn line(ui: &mut egui::Ui) {
     let y = ui.cursor().top();
-    ui.painter().hline(ui.max_rect().x_range(), y, egui::Stroke::new(1.0, c::LINE));
+    ui.painter().hline(ui.max_rect().x_range(), y, egui::Stroke::new(1.0, c::line()));
 }
 
 /// A fact row; returns true when its link was clicked.
@@ -404,11 +398,12 @@ fn fact(ui: &mut egui::Ui, k: &str, v: &str, color: egui::Color32, link: Option<
     egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 9)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(RichText::new(k).font(font(11.5)).color(c::TEXT_3));
+        ui.label(RichText::new(k).font(font(11.5)).color(c::text_3()));
         ui.add(egui::Label::new(RichText::new(v).font(font(12.5)).color(color)).wrap());
         if let Some(l) = link {
-            clicked =
-                ui.add(egui::Link::new(RichText::new(l).font(font(ty::SMALL)).color(c::TEXT_2).underline())).clicked();
+            clicked = ui
+                .add(egui::Link::new(RichText::new(l).font(font(ty::SMALL)).color(c::text_2()).underline()))
+                .clicked();
         }
     });
     line(ui);
@@ -416,7 +411,7 @@ fn fact(ui: &mut egui::Ui, k: &str, v: &str, color: egui::Color32, link: Option<
 }
 
 fn note(ui: &mut egui::Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).font(font(ty::SMALL)).color(c::TEXT_3)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).font(font(ty::SMALL)).color(c::text_3())).wrap());
 }
 
 fn wide_button(

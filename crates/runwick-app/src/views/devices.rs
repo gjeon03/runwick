@@ -66,7 +66,7 @@ pub fn update_row(app: &App, ui: &mut egui::Ui, id: DeviceId, name: &str, theirs
     use crate::remote::update::{self, Update};
     let ours = runwick_core::VERSION;
     let text = |ui: &mut egui::Ui, s: &str| {
-        ui.add(egui::Label::new(RichText::new(s).font(font(12.5)).color(c::TEXT)).wrap());
+        ui.add(egui::Label::new(RichText::new(s).font(font(12.5)).color(c::text())).wrap());
     };
     if !update::older(theirs, ours) {
         text(ui, &update::newer_there(theirs));
@@ -183,7 +183,7 @@ pub fn show_terminal_tab(app: &mut App, ui: &mut egui::Ui, host: HostKey, sessio
     banner::capture_unsent(app, ui.ctx(), host, session, was_composing);
     if !live {
         // The last screen stays readable but is clearly not current.
-        ui.painter().rect_filled(rest, 0.0, egui::Color32::from_black_alpha(110));
+        ui.painter().rect_filled(rest, 0.0, c::shade(110));
     }
 }
 
@@ -212,17 +212,17 @@ impl Mark {
     }
     fn color(self) -> egui::Color32 {
         match self {
-            Mark::Ok => c::MINT,
-            Mark::Bad => c::ROSE,
-            Mark::Ask | Mark::Missing => c::YELLOW,
-            Mark::Wait | Mark::Busy => c::GREY,
+            Mark::Ok => c::mint(),
+            Mark::Bad => c::rose(),
+            Mark::Ask | Mark::Missing => c::yellow(),
+            Mark::Wait | Mark::Busy => c::grey(),
         }
     }
 }
 
 /// One check line: icon, title and explanation, then actions on the right.
 pub fn check_row(ui: &mut egui::Ui, mark: Mark, title: &str, msg: &str, actions: impl FnOnce(&mut egui::Ui)) {
-    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, c::LINE));
+    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, c::line()));
     egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 11)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
@@ -238,9 +238,11 @@ pub fn check_row(ui: &mut egui::Ui, mark: Mark, title: &str, msg: &str, actions:
                 actions(ui);
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.add(egui::Label::new(RichText::new(title).font(medium(ty::BODY)).color(c::TEXT_STRONG)).wrap());
+                    ui.add(
+                        egui::Label::new(RichText::new(title).font(medium(ty::BODY)).color(c::text_strong())).wrap(),
+                    );
                     if !msg.is_empty() {
-                        ui.add(egui::Label::new(RichText::new(msg).font(font(12.5)).color(c::TEXT_2)).wrap());
+                        ui.add(egui::Label::new(RichText::new(msg).font(font(12.5)).color(c::text_2())).wrap());
                     }
                 });
             });
@@ -250,8 +252,8 @@ pub fn check_row(ui: &mut egui::Ui, mark: Mark, title: &str, msg: &str, actions:
 
 /// Small grey action button used in check rows.
 pub fn small_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let b = egui::Button::new(RichText::new(text).font(font(ty::SMALL)).color(c::TEXT_STRONG))
-        .fill(c::CONTROL)
+    let b = egui::Button::new(RichText::new(text).font(font(ty::SMALL)).color(c::text_strong()))
+        .fill(c::control())
         .corner_radius(CornerRadius::same(6))
         .min_size(egui::vec2(0.0, 28.0));
     mark(text, ui.add(b))
@@ -265,7 +267,7 @@ pub fn mark(label: &str, r: egui::Response) -> egui::Response {
 
 /// A rounded card on the document ground (the design's `#17181C` sections).
 pub fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(c::PANEL).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
+    egui::Frame::new().fill(c::panel()).corner_radius(CornerRadius::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
         add(ui);
@@ -277,9 +279,9 @@ pub fn card_head(ui: &mut egui::Ui, title: &str, desc: &str) {
     egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 14, bottom: 8 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(RichText::new(title).font(theme::semibold(14.0)).color(c::TEXT_STRONG));
+        ui.label(RichText::new(title).font(theme::semibold(14.0)).color(c::text_strong()));
         if !desc.is_empty() {
-            ui.add(egui::Label::new(RichText::new(desc).font(font(12.5)).color(c::TEXT_3)).wrap());
+            ui.add(egui::Label::new(RichText::new(desc).font(font(12.5)).color(c::text_3())).wrap());
         }
     });
 }

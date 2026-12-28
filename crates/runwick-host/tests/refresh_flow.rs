@@ -358,8 +358,8 @@ async fn claude_refresh_resumes_the_same_conversation_and_reports_mcp_auth() {
     let launches = std::fs::read_to_string(folder.join("launches.txt")).unwrap();
     let lines: Vec<&str> = launches.lines().collect();
     assert_eq!(lines.len(), 2, "{launches}");
-    assert!(lines[0].starts_with(&format!("--session-id {conv}")), "{launches}");
-    assert!(lines[1].starts_with(&format!("--resume {conv}")), "{launches}");
+    assert!(lines[0].contains(&format!(" --session-id {conv}")), "{launches}");
+    assert!(lines[1].contains(&format!(" --resume {conv}")), "{launches}");
     assert!(t.call::<RefreshPending>(()).await.unwrap().iter().all(|p| p.session != id));
 
     // After signing in, "이 세션에서 다시 시도" only checks again; the run is not restarted.

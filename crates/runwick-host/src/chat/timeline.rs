@@ -136,6 +136,14 @@ impl Timeline {
         })
     }
 
+    /// A permission that waits; not a question with choices, which only the person can answer.
+    pub fn open_permission(&self) -> Option<Uuid> {
+        self.items.iter().find_map(|i| match &i.body {
+            Body::Ask(ask) if ask.end.is_none() && ask.questions.is_empty() => Some(ask.id),
+            _ => None,
+        })
+    }
+
     pub fn ask(&self, id: Uuid) -> Option<&Ask> {
         self.items.iter().find_map(|i| match &i.body {
             Body::Ask(ask) if ask.id == id => Some(ask),

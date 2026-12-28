@@ -34,14 +34,14 @@ pub fn open_import(app: &mut App) {
 /// The page body (Settings › 백업·동기화).
 pub fn show_page(app: &mut App, ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing.y = 8.0;
-    ui.label(RichText::new("백업·동기화").font(semibold(ty::TITLE)).color(c::TEXT_STRONG));
+    ui.label(RichText::new("백업·동기화").font(semibold(ty::TITLE)).color(c::text_strong()));
     ui.add(
         egui::Label::new(
             RichText::new(
                 "기록은 실행한 기기에 저장돼요. 다른 컴퓨터에서 이어 쓰려면 GitHub 비공개 저장소로 동기화하고, 기기마다 백업을 따로 만들 수 있어요.",
             )
             .font(font(ty::BODY))
-            .color(c::TEXT_2),
+            .color(c::text_2()),
         )
         .wrap(),
     );
@@ -61,9 +61,9 @@ pub fn show_page(app: &mut App, ui: &mut egui::Ui) {
 // Shared pieces.
 
 fn section_title(ui: &mut egui::Ui, title: &str, desc: Option<&str>) {
-    ui.label(RichText::new(title).font(semibold(14.0)).color(c::TEXT_STRONG));
+    ui.label(RichText::new(title).font(semibold(14.0)).color(c::text_strong()));
     if let Some(d) = desc {
-        ui.add(egui::Label::new(RichText::new(d).font(font(12.5)).color(c::TEXT_2)).wrap());
+        ui.add(egui::Label::new(RichText::new(d).font(font(12.5)).color(c::text_2())).wrap());
     }
 }
 
@@ -92,26 +92,26 @@ fn counts_table(ui: &mut egui::Ui, id: &str, columns: &[(&str, &[KindCount])]) {
     let kinds: Vec<SyncKind> =
         SyncKind::ALL.into_iter().filter(|k| columns.iter().any(|(_, list)| count_of(list, *k).is_some())).collect();
     if kinds.is_empty() {
-        ui.label(RichText::new("기록이 없어요").font(font(12.5)).color(c::TEXT_3));
+        ui.label(RichText::new("기록이 없어요").font(font(12.5)).color(c::text_3()));
         return;
     }
     egui::Frame::new()
-        .fill(c::PANEL)
+        .fill(c::panel())
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(12, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             egui::Grid::new(id).num_columns(columns.len() + 1).spacing(Vec2::new(18.0, 6.0)).show(ui, |ui| {
-                ui.label(RichText::new("종류").font(medium(12.0)).color(c::TEXT_3));
+                ui.label(RichText::new("종류").font(medium(12.0)).color(c::text_3()));
                 for (head, _) in columns {
-                    ui.label(RichText::new(*head).font(medium(12.0)).color(c::TEXT_3));
+                    ui.label(RichText::new(*head).font(medium(12.0)).color(c::text_3()));
                 }
                 ui.end_row();
                 for k in kinds {
-                    ui.label(RichText::new(k.label()).font(font(12.5)).color(c::TEXT));
+                    ui.label(RichText::new(k.label()).font(font(12.5)).color(c::text()));
                     for (_, list) in columns {
                         let text = count_of(list, k).map(group).unwrap_or_else(|| "—".into());
-                        ui.label(RichText::new(text).font(theme::mono(12.5)).color(c::TEXT_STRONG));
+                        ui.label(RichText::new(text).font(theme::mono(12.5)).color(c::text_strong()));
                     }
                     ui.end_row();
                 }
@@ -139,15 +139,15 @@ fn include_exclude(ui: &mut egui::Ui, put: &str, keep: &str) {
         ui.spacing_mut().item_spacing.x = 6.0;
         for (head, body) in [("넣는 것", put), ("빼는 것", keep)] {
             egui::Frame::new()
-                .fill(c::NAV)
+                .fill(c::nav())
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::symmetric(12, 10))
                 .show(ui, |ui| {
                     ui.set_width(w - 24.0);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 3.0;
-                        ui.label(RichText::new(head).font(medium(12.0)).color(c::TEXT_3));
-                        ui.add(egui::Label::new(RichText::new(body).font(font(12.5)).color(c::TEXT)).wrap());
+                        ui.label(RichText::new(head).font(medium(12.0)).color(c::text_3()));
+                        ui.add(egui::Label::new(RichText::new(body).font(font(12.5)).color(c::text())).wrap());
                     });
                 });
         }
@@ -160,7 +160,7 @@ fn status_line(ui: &mut egui::Ui, tone: Tone, chip: &str, text: &str) {
         ui.spacing_mut().item_spacing.x = 8.0;
         theme::chip(ui, tone, chip);
         if !text.is_empty() {
-            ui.label(RichText::new(text).font(font(12.5)).color(c::TEXT_2));
+            ui.label(RichText::new(text).font(font(12.5)).color(c::text_2()));
         }
     });
 }

@@ -42,7 +42,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         let resp = ui.add(
             egui::TextEdit::singleline(&mut d.name)
                 .id(id)
-                .hint_text(RichText::new("예: 회의 메모").color(c::TEXT_3))
+                .hint_text(RichText::new("예: 회의 메모").color(c::text_3()))
                 .font(font(13.5))
                 .desired_width(f32::INFINITY)
                 .min_size(Vec2::new(0.0, 30.0))
@@ -76,7 +76,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 format!("{trimmed}.{ext}")
             };
             let full = if d.dir.is_empty() { file } else { format!("{}/{file}", d.dir) };
-            ui.label(RichText::new(format!("만들 파일: {}", display_path(&full))).font(mono(11.5)).color(c::TEXT_3));
+            ui.label(RichText::new(format!("만들 파일: {}", display_path(&full))).font(mono(11.5)).color(c::text_3()));
         }
         if let Some(err) = &d.error {
             ui.horizontal_wrapped(|ui| {

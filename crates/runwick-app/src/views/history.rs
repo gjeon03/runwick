@@ -252,7 +252,7 @@ pub fn show_detail(app: &mut App, ui: &mut egui::Ui, open: Opened) {
 }
 
 pub fn show_record_tab(app: &mut App, ui: &mut egui::Ui, host: HostKey, anchor: Anchor, tab: crate::state::TabId) {
-    ui.painter().rect_filled(ui.max_rect(), egui::CornerRadius::ZERO, c::DOC);
+    ui.painter().rect_filled(ui.max_rect(), egui::CornerRadius::ZERO, c::doc());
     let (before, after) = match anchor {
         Anchor::SessionEnd { .. } => (30, 0),
         _ => (6, 6),
@@ -394,5 +394,5 @@ fn toggle_message_pin(app: &mut App, host: HostKey, session: SessionId, message:
 
 /// Muted one-line note (empty and info states).
 fn note(ui: &mut egui::Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).font(font(ty::SMALL)).color(c::TEXT_3)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).font(font(ty::SMALL)).color(c::text_3())).wrap());
 }

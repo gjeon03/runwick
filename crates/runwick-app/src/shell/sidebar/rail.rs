@@ -13,7 +13,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, narrow: bool) {
         .exact_size(size::SIDEBAR_COLLAPSED)
         .resizable(false)
         .show_separator_line(true)
-        .frame(egui::Frame::new().fill(c::NAV))
+        .frame(egui::Frame::new().fill(c::nav()))
         .show(ui, |ui| {
             let full = ui.max_rect();
             let cx = full.center().x;
@@ -33,7 +33,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, narrow: bool) {
                 }
             }
             y = expand.bottom() + 8.0;
-            ui.painter().hline(cx - 11.0..=cx + 11.0, y, Stroke::new(1.0, c::LINE_STRONG));
+            ui.painter().hline(cx - 11.0..=cx + 11.0, y, Stroke::new(1.0, c::line_strong()));
             y += 9.0;
             let all = Rect::from_center_size(Pos2::new(cx, y + 17.0), Vec2::splat(34.0));
             if square(ui, all, "rail-gather", "모아 보기", false, app.ui.gathering, |p, r, fg| {
@@ -62,8 +62,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, narrow: bool) {
                     let tip = format!("{}\n{} · {}", s.session.title, s.session.tool.label(), st.label);
                     let on = active == Some(s.session.id);
                     let dot = match st.tone {
-                        crate::theme::Tone::Neutral => c::TEXT_2,
-                        crate::theme::Tone::Waiting => c::TEXT_OFF,
+                        crate::theme::Tone::Neutral => c::text_2(),
+                        crate::theme::Tone::Waiting => c::text_off(),
                         t => t.fg(),
                     };
                     let pulse = st.pulse;
@@ -109,16 +109,16 @@ fn square(
     let t = tip.to_string();
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, true, on, &t));
     let bg = if on {
-        Some(c::CONTROL_HOVER)
+        Some(c::control_hover())
     } else if filled || resp.hovered() {
-        Some(c::CONTROL)
+        Some(c::control())
     } else {
         None
     };
     if let Some(bg) = bg {
         ui.painter().rect_filled(r, CornerRadius::same(size::RADIUS), bg);
     }
-    let fg = if on || resp.hovered() || filled { c::TEXT_STRONG } else { c::TEXT_2 };
+    let fg = if on || resp.hovered() || filled { c::text_strong() } else { c::text_2() };
     paint(ui.painter(), r, fg);
     crate::theme::focus_ring(ui, &resp, CornerRadius::same(size::RADIUS));
     resp.on_hover_text(tip)
@@ -142,16 +142,11 @@ pub fn flyout(app: &mut App, ctx: &egui::Context) {
             ui.set_min_size(rect.size());
             ui.set_max_size(rect.size());
             ui.painter().with_clip_rect(screen).add(
-                egui::epaint::Shadow {
-                    offset: [16, 0],
-                    blur: 40,
-                    spread: 0,
-                    color: egui::Color32::from_black_alpha(110),
-                }
-                .as_shape(rect, CornerRadius::ZERO),
+                egui::epaint::Shadow { offset: [16, 0], blur: 40, spread: 0, color: c::shade(110) }
+                    .as_shape(rect, CornerRadius::ZERO),
             );
-            ui.painter().rect_filled(rect, CornerRadius::ZERO, c::NAV);
-            ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, c::LINE));
+            ui.painter().rect_filled(rect, CornerRadius::ZERO, c::nav());
+            ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, c::line()));
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| super::contents(app, ui));
         });
     let clicked_outside = ctx.input(|i| i.pointer.any_pressed())

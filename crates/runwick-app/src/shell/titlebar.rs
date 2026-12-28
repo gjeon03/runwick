@@ -14,7 +14,7 @@ const LIGHTS_END: f32 = 78.0;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, page: Page) {
     let welcome = page == Page::Welcome;
-    let fill = if welcome { c::WINDOW } else { c::NAV };
+    let fill = if welcome { c::window() } else { c::nav() };
     egui::Panel::top("titlebar")
         .exact_size(size::TITLEBAR)
         .resizable(false)
@@ -24,7 +24,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, page: Page) {
             let bar = ui.max_rect();
             drag_area(ui, bar);
             if !welcome {
-                ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, c::LINE));
+                ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, c::line()));
             }
             let right_x = right_side(app, ui, bar, welcome);
             if welcome {
@@ -98,18 +98,18 @@ fn breadcrumb(app: &mut App, ui: &mut egui::Ui, area: Rect) {
         Rect::from_min_size(Pos2::new(x, area.top()), Vec2::new(pw, area.height())),
         &p.name,
         medium(12.5),
-        c::TEXT_STRONG,
+        c::text_strong(),
         true,
     );
     x += pw + 6.0;
-    painter.text(Pos2::new(x, cy), Align2::LEFT_CENTER, "/", font(12.5), c::TEXT_OFF);
+    painter.text(Pos2::new(x, cy), Align2::LEFT_CENTER, "/", font(12.5), c::text_off());
     x += sep_w - 6.0;
     widgets::paint_clipped(
         ui,
         Rect::from_min_size(Pos2::new(x, area.top()), Vec2::new(ww, area.height())),
         &w.name,
         font(12.5),
-        c::TEXT_2,
+        c::text_2(),
         true,
     );
     x += ww + 6.0;
@@ -123,7 +123,7 @@ fn breadcrumb(app: &mut App, ui: &mut egui::Ui, area: Rect) {
         x += bw + 6.0;
     }
     if let Some(b) = &branch {
-        painter.text(Pos2::new(x, cy), Align2::LEFT_CENTER, b, mono(11.5), c::TEXT_3);
+        painter.text(Pos2::new(x, cy), Align2::LEFT_CENTER, b, mono(11.5), c::text_3());
     }
     let resp = ui.interact(area, ui.scope_id().with("crumb"), Sense::hover());
     resp.on_hover_text(full);
@@ -140,7 +140,7 @@ fn search_box(app: &mut App, ui: &mut egui::Ui, bar: Rect, right_x: f32) -> Rect
     let rect = Rect::from_center_size(Pos2::new(cx, bar.center().y), Vec2::new(w, 28.0));
     let resp = ui.interact(rect, ui.scope_id().with("cmd-search"), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SearchInput, true, "명령 검색"));
-    let bg = if resp.hovered() { c::CONTROL } else { c::ROW };
+    let bg = if resp.hovered() { c::control() } else { c::row() };
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(size::RADIUS), bg);
     painter.text(
@@ -148,15 +148,15 @@ fn search_box(app: &mut App, ui: &mut egui::Ui, bar: Rect, right_x: f32) -> Rect
         Align2::CENTER_CENTER,
         icons::SEARCH,
         icon_font(13.0),
-        c::TEXT_3,
+        c::text_3(),
     );
     let hint_w = widgets::text_width(ui, "⌘K", font(11.5));
     let text_rect = Rect::from_min_max(
         Pos2::new(rect.left() + 31.0, rect.top()),
         Pos2::new(rect.right() - hint_w - 18.0, rect.bottom()),
     );
-    widgets::paint_clipped(ui, text_rect, "프로젝트, 세션, 명령 검색", font(12.5), c::TEXT_3, true);
-    painter.text(Pos2::new(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, "⌘K", font(11.5), c::TEXT_3);
+    widgets::paint_clipped(ui, text_rect, "프로젝트, 세션, 명령 검색", font(12.5), c::text_3(), true);
+    painter.text(Pos2::new(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, "⌘K", font(11.5), c::text_3());
     crate::theme::focus_ring(ui, &resp, CornerRadius::same(size::RADIUS));
     if resp.clicked() {
         super::palette::open(app, ui.ctx());
@@ -179,10 +179,10 @@ fn right_side(app: &mut App, ui: &mut egui::Ui, bar: Rect, welcome: bool) -> f32
             ui.painter().rect_filled(
                 r,
                 CornerRadius::same(size::RADIUS),
-                if in_settings { c::CONTROL } else { c::ROW },
+                if in_settings { c::control() } else { c::row() },
             );
         }
-        let fg = if hovered || in_settings { c::TEXT_STRONG } else { c::TEXT_2 };
+        let fg = if hovered || in_settings { c::text_strong() } else { c::text_2() };
         ui.painter().text(r.center(), Align2::CENTER_CENTER, icons::SLIDERS_HORIZONTAL, icon_font(15.0), fg);
         crate::theme::focus_ring(ui, &resp, CornerRadius::same(size::RADIUS));
         if resp.on_hover_text("설정 (⌘,)").clicked() {
@@ -219,9 +219,9 @@ fn activity_pill(app: &mut App, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
     let l2 = label.clone();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, &l2));
     let open = app.ui.right == Some(RightPanel::Activity);
-    let mut bg = if needs > 0 { c::EMBER_BG } else { c::ROW };
+    let mut bg = if needs > 0 { c::ember_bg() } else { c::row() };
     if resp.hovered() || open {
-        bg = if needs > 0 { c::EMBER_BG.gamma_multiply(1.4) } else { c::CONTROL };
+        bg = if needs > 0 { c::ember_bg().gamma_multiply(1.4) } else { c::control() };
     }
     ui.painter().rect_filled(r, CornerRadius::same(size::RADIUS), bg);
     let mut x = r.left() + 10.0;
@@ -231,17 +231,17 @@ fn activity_pill(app: &mut App, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
             Align2::CENTER_CENTER,
             icons::CIRCLE_ALERT,
             icon_font(13.0),
-            c::EMBER,
+            c::ember(),
         );
-        ui.painter().text(Pos2::new(x + 18.0, cy), Align2::LEFT_CENTER, &needs_txt, medium(12.0), c::EMBER);
+        ui.painter().text(Pos2::new(x + 18.0, cy), Align2::LEFT_CENTER, &needs_txt, medium(12.0), c::ember());
         x += needs_w;
     }
-    let dot_color = if running > 0 { c::MINT } else { c::TEXT_OFF };
+    let dot_color = if running > 0 { c::mint() } else { c::text_off() };
     // Breathe only while something is actually working: an idle live shell must not keep the
     // window repainting (battery).
     let working = running > 0 && crate::terminal::any_busy(app);
     widgets::dot(ui, Pos2::new(x + 3.5, cy), dot_color, working, 3.5);
-    ui.painter().text(Pos2::new(x + 13.0, cy), Align2::LEFT_CENTER, &run_txt, font(12.0), c::TEXT_2);
+    ui.painter().text(Pos2::new(x + 13.0, cy), Align2::LEFT_CENTER, &run_txt, font(12.0), c::text_2());
     crate::theme::focus_ring(ui, &resp, CornerRadius::same(size::RADIUS));
     if resp.on_hover_text(label).clicked() {
         app.ui.page = Page::Work;
@@ -262,12 +262,12 @@ fn assistant_button(app: &mut App, ui: &mut egui::Ui, right: f32, cy: f32) -> f3
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, name));
     let hovered = resp.hovered() || resp.has_focus();
     if hovered || open {
-        ui.painter().rect_filled(r, CornerRadius::same(size::RADIUS), if open { c::CONTROL } else { c::ROW });
+        ui.painter().rect_filled(r, CornerRadius::same(size::RADIUS), if open { c::control() } else { c::row() });
     }
-    let fg = if hovered || open { c::TEXT_STRONG } else { c::TEXT_2 };
+    let fg = if hovered || open { c::text_strong() } else { c::text_2() };
     ui.painter().text(r.center(), Align2::CENTER_CENTER, icons::BOT, icon_font(15.0), fg);
     if waits {
-        ui.painter().circle_filled(Pos2::new(r.right() - 6.0, r.top() + 6.0), 3.5, c::EMBER);
+        ui.painter().circle_filled(Pos2::new(r.right() - 6.0, r.top() + 6.0), 3.5, c::ember());
     }
     crate::theme::focus_ring(ui, &resp, CornerRadius::same(size::RADIUS));
     crate::terminal::verify::target("assistant:open", r);
@@ -293,14 +293,14 @@ fn connection(app: &mut App, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
         (
             "연결 끊김 · 다시 연결 중",
             format!("실행 관리자와 연결이 끊겼어요{why}. 실행 중인 CLI는 계속돼요. 자동으로 다시 연결해요."),
-            c::GREY,
+            c::grey(),
             icons::UNPLUG,
         )
     } else {
         (
             "연결하는 중…",
             format!("이 컴퓨터의 Runwick 실행 관리자에 연결하고 있어요{why}"),
-            c::TEXT_3,
+            c::text_3(),
             icons::LOADER_CIRCLE,
         )
     };
@@ -322,16 +322,16 @@ fn update_pill(app: &mut App, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
     let r = Rect::from_min_size(Pos2::new(right - w, cy - 14.0), Vec2::new(w, 28.0));
     let resp = ui.interact(r, ui.scope_id().with("update"), Sense::click());
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
-    let bg = if resp.hovered() || resp.has_focus() { c::EMBER_BG.gamma_multiply(1.4) } else { c::EMBER_BG };
+    let bg = if resp.hovered() || resp.has_focus() { c::ember_bg().gamma_multiply(1.4) } else { c::ember_bg() };
     ui.painter().rect_filled(r, CornerRadius::same(size::RADIUS), bg);
     ui.painter().text(
         Pos2::new(r.left() + 16.5, cy),
         Align2::CENTER_CENTER,
         icons::REFRESH_CW,
         icon_font(13.0),
-        c::EMBER,
+        c::ember(),
     );
-    ui.painter().text(Pos2::new(r.left() + 28.0, cy), Align2::LEFT_CENTER, text, medium(12.0), c::EMBER);
+    ui.painter().text(Pos2::new(r.left() + 28.0, cy), Align2::LEFT_CENTER, text, medium(12.0), c::ember());
     crate::theme::focus_ring(ui, &resp, CornerRadius::same(size::RADIUS));
     crate::terminal::verify::target("update:pill", r);
     if resp.on_hover_text(tip).clicked() {
@@ -353,7 +353,7 @@ mod tests {
     fn draw(ctx: &egui::Context, app: &mut App) -> (usize, Vec<String>) {
         fn walk(shape: &egui::Shape, dots: &mut usize, texts: &mut Vec<String>) {
             match shape {
-                egui::Shape::Circle(c) if c.fill == c::EMBER => *dots += 1,
+                egui::Shape::Circle(c) if c.fill == c::ember() => *dots += 1,
                 egui::Shape::Text(t) => texts.push(t.galley.text().to_string()),
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, dots, texts)),
                 _ => {}

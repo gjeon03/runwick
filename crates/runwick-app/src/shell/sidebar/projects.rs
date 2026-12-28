@@ -1,7 +1,7 @@
 //! Project search/filter bar and the project → workspace tree.
 
 mod organization;
-pub use organization::State as OrganizationState;
+pub use organization::{State as OrganizationState, join};
 
 use super::{Act, filter_index, filter_segments};
 use crate::App;
@@ -15,14 +15,17 @@ use runwick_core::api::projects::{Project, Workspace, WorkspaceKind};
 use runwick_core::api::sessions::SessionInfo;
 use std::collections::HashMap;
 
-pub fn filter_bar(app: &mut App, ui: &mut egui::Ui) {
+/// Width of the `＋` at the end of the bar.
+const ADD_W: f32 = 26.0;
+
+pub fn filter_bar(app: &mut App, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
     // The device filter appears only once a device is registered.
     let has_remote = !crate::remote::devices(app).is_empty();
     let filter_name = device_filter_name(app, app.ui.device_filter);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let seg_w = if has_remote { 104.0 } else { 74.0 };
-        let field_w = (ui.available_width() - seg_w - 6.0).max(60.0);
+        let field_w = (ui.available_width() - seg_w - ADD_W - 12.0).max(48.0);
         ui.allocate_ui(Vec2::new(field_w, 30.0), |ui| {
             let id = ui.scope_id().with("project-search");
             let resp = theme::search_field(ui, &mut app.ui.project_search, "프로젝트 검색", id, 30.0);
@@ -60,6 +63,7 @@ pub fn filter_bar(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
         }
+        organization::add_button(app, ui, acts);
     });
 }
 
@@ -108,8 +112,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
     let sessions = data::all_sessions(app, HostKey::Local).data;
     let all: Vec<&Project> = data::visible_projects(&projects).collect();
     if all.is_empty() && groups.is_empty() {
-        widgets::empty_note(ui, "아직 프로젝트가 없어요. 폴더를 열면 기본 공간이 바로 준비돼요.");
-        organization::add_row(app, ui, acts);
+        widgets::empty_note(ui, "아직 프로젝트가 없어요. 위의 ＋로 폴더를 열면 기본 공간이 바로 준비돼요.");
         return;
     }
     let q = app.ui.project_search.trim().to_lowercase();
@@ -145,7 +148,6 @@ pub fn list(app: &mut App, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                 app.ui.device_filter = None;
             }
         }
-        organization::add_row(app, ui, acts);
         return;
     }
     let attention_counts = crate::views::activity::workspace_counts(app);
@@ -160,7 +162,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
     for entry in organization::entries(&shown, &groups, filtering) {
         let p = match entry {
             organization::Entry::Group(group) => {
-                organization::group_row(ui, group, &groups, &mut organization_acts);
+                organization::group_row(ui, group, &groups, &mut organization_acts, acts);
                 continue;
             }
             organization::Entry::Ungrouped => {
@@ -196,7 +198,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         }
     }
     organization::apply(app, organization_acts);
-    organization::add_row(app, ui, acts);
+    organization::scroll_while_dragging(ui);
 }
 
 /// A device's workspace: its sessions' state while connected, unknown otherwise.
@@ -234,13 +236,13 @@ fn project_row(
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, if expanded { "접기" } else { "펼치기" }));
     theme::focus_ring(ui, &chev_resp, egui::CornerRadius::same(4));
     let chev_glyph = if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
-    let chev_fg = if chev_resp.hovered() { c::TEXT_STRONG } else { c::TEXT_3 };
+    let chev_fg = if chev_resp.hovered() { c::text_strong() } else { c::text_3() };
     painter.text(chev.center(), Align2::CENTER_CENTER, chev_glyph, icon_font(12.0), chev_fg);
     // Right side: count, star, badge.
     let count = format!("공간 {spaces}");
     let count_w = widgets::text_width(ui, &count, font(11.5));
     let mut right = r.right() - 8.0;
-    painter.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, &count, font(11.5), c::TEXT_3);
+    painter.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, &count, font(11.5), c::text_3());
     right -= count_w + 5.0;
     // The star's focus ring (2.5 px outside) must stay clear of the badge to its left.
     let star_rect = Rect::from_center_size(Pos2::new(right - 8.0, cy), Vec2::splat(16.0));
@@ -249,9 +251,14 @@ fn project_row(
     star_resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, fav, "즐겨찾기"));
     let show_star = fav || resp.hovered() || star_resp.hovered() || star_resp.has_focus();
     if fav {
-        theme::paint_star(painter, star_rect.center(), 5.5, if star_resp.hovered() { c::TEXT_2 } else { c::TEXT_3 });
+        theme::paint_star(
+            painter,
+            star_rect.center(),
+            5.5,
+            if star_resp.hovered() { c::text_2() } else { c::text_3() },
+        );
     } else if show_star {
-        let fg = if star_resp.hovered() { c::TEXT_STRONG } else { c::TEXT_3 };
+        let fg = if star_resp.hovered() { c::text_strong() } else { c::text_3() };
         painter.text(star_rect.center(), Align2::CENTER_CENTER, icons::STAR, icon_font(11.0), fg);
     }
     theme::focus_ring(ui, &star_resp, egui::CornerRadius::same(4));
@@ -262,7 +269,7 @@ fn project_row(
         right -= widgets::count_badge(ui, Pos2::new(right, cy), badge) + 5.0;
     }
     let name_rect = Rect::from_min_max(Pos2::new(r.left() + 21.0, r.top()), Pos2::new(right - 2.0, r.bottom()));
-    let fg = if expanded { c::TEXT_STRONG } else { c::TEXT_2 };
+    let fg = if expanded { c::text_strong() } else { c::text_2() };
     let cut = widgets::paint_clipped(ui, name_rect, &p.name, medium(13.0), fg, true);
     let tip = if badge > 0 { format!("{}\n확인할 일 {badge}개", p.name) } else { p.name.clone() };
     let star_tip = if fav { "즐겨찾기 해제" } else { "즐겨찾기에 추가" };
@@ -322,7 +329,7 @@ fn workspace_row(
     let resp = widgets::row_inset(ui, 28.0, selected, &w.name, inset);
     let r = resp.rect;
     let cy = r.center().y;
-    let fg = if selected { c::TEXT_STRONG } else { c::TEXT_2 };
+    let fg = if selected { c::text_strong() } else { c::text_2() };
     let missing = !w.path_exists && w.remote.is_none();
     let glyph = if missing {
         icons::TRIANGLE_ALERT
@@ -331,15 +338,15 @@ fn workspace_row(
     } else {
         icons::FOLDER
     };
-    let icon_fg = if missing { c::YELLOW } else { fg };
+    let icon_fg = if missing { c::yellow() } else { fg };
     ui.painter().text(Pos2::new(r.left() + 14.5, cy), Align2::CENTER_CENTER, glyph, icon_font(13.0), icon_fg);
     let (tone, state_name) = state.describe();
     let dot_x = r.right() - 11.5;
     let pulse = state == data::WsState::Running;
     let dot_color = match state {
-        data::WsState::None => c::TEXT_OFF,
-        data::WsState::Idle => c::TEXT_2,
-        data::WsState::Unknown => c::GREY,
+        data::WsState::None => c::text_off(),
+        data::WsState::Idle => c::text_2(),
+        data::WsState::Unknown => c::grey(),
         _ => tone.fg(),
     };
     widgets::dot(ui, Pos2::new(dot_x, cy), dot_color, pulse, 3.5);
@@ -368,7 +375,7 @@ fn workspace_row(
             Rect::from_min_max(Pos2::new(x, r.top()), Pos2::new(right_limit, r.bottom())),
             &branch,
             mono(11.0),
-            c::TEXT_3,
+            c::text_3(),
             true,
         );
     }

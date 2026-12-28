@@ -3,7 +3,7 @@
 //! Every change leaves a card in the assistant's conversation ([`record`]). A risky one waits
 //! until the person allows it in a Runwick window ([`confirmed`]). The assistant reads web pages
 //! and files that may carry someone else's instructions, and the waiting card is what stops
-//! those, so:
+//! those (unless the person allowed everything, `Prefs::ask_first`), so:
 //!
 //! - only a window answers or undoes a card (`super::person`);
 //! - the stored status decides. An answer counts only while the card is stored as waiting, and
@@ -221,7 +221,8 @@ pub fn record_results(host: &Host, me: SessionId, summary: String, mut items: Ve
 /// Ask the person with a card and, once they allow it, do `run` (which is dropped unpolled
 /// otherwise). `detail` is the whole text they are asked about; `INVALID` when a card cannot show
 /// all of it. The card outlives the caller's connection: the answer counts even when nobody hears
-/// the result any more.
+/// the result any more. When everything is allowed (`Prefs::ask_first` off) nobody is asked: `run`
+/// goes ahead and the card only tells of it.
 pub async fn confirmed<T>(
     host: &Arc<Host>,
     me: SessionId,
@@ -231,6 +232,11 @@ pub async fn confirmed<T>(
     target: CardTarget,
     run: impl Future<Output = Result<Done<T>, RpcError>> + Send,
 ) -> Result<T, RpcError> {
+    if !crate::prefs::ask_first(&host.store) {
+        let card = new_card(me, kind, CardStatus::Running, summary, detail, target, Vec::new());
+        let id = add(host, shortened(card))?.id;
+        return carry_out(host, id, run).await;
+    }
     let pending = &host.assistant.cards;
     let card = new_card(me, kind, CardStatus::Waiting, summary, detail, target, Vec::new());
     if card.summary.chars().count() > MAX_LINE || card.detail.as_ref().is_some_and(|d| d.len() > MAX_DETAIL) {
@@ -257,6 +263,15 @@ pub async fn confirmed<T>(
             return Err(declined("5분 안에 답이 없어 하지 않았어요 / no answer within 5 minutes"));
         }
     }
+    carry_out(host, id, run).await
+}
+
+/// Do what a running card stands for, and end the card.
+async fn carry_out<T>(
+    host: &Arc<Host>,
+    id: Uuid,
+    run: impl Future<Output = Result<Done<T>, RpcError>> + Send,
+) -> Result<T, RpcError> {
     let unfinished = Unfinished { host, card: id };
     let out = run.await;
     std::mem::forget(unfinished);

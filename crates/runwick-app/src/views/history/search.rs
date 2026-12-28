@@ -65,13 +65,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     let foot = egui::Rect::from_min_max(egui::pos2(body.left(), list_rect.bottom()), body.max);
-    ui.painter().hline(foot.x_range(), foot.top() + 0.5, Stroke::new(1.0, c::LINE));
+    ui.painter().hline(foot.x_range(), foot.top() + 0.5, Stroke::new(1.0, c::line()));
     ui.scope_builder(egui::UiBuilder::new().max_rect(foot.shrink2(egui::vec2(14.0, 9.0))), |ui| {
         ui.add(
             egui::Label::new(
                 RichText::new("지금 터미널 화면은 ⌘F로 찾아요. 여기서는 지나간 대화까지 찾아요.")
                     .font(font(ty::SMALL))
-                    .color(c::TEXT_3),
+                    .color(c::text_3()),
             )
             .truncate(),
         );
@@ -237,7 +237,7 @@ fn capture_line(app: &mut App, ui: &mut egui::Ui, host: HostKey, q: StatusQuery)
                 80.0,
                 |ui| {
                     let why = s.last_error.clone().unwrap_or_else(|| s.state.label().to_string());
-                    theme::truncated(ui, format!("{title} · {why}"), font(ty::SMALL), c::TEXT_2);
+                    theme::truncated(ui, format!("{title} · {why}"), font(ty::SMALL), c::text_2());
                 },
                 |ui| {
                     if fmt::small_button(ui, "다시 읽기").clicked() {
@@ -301,8 +301,8 @@ fn recent(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: runwick_core
         let who = if m.role == Role::User { "나".to_string() } else { cx.tool.label().to_string() };
         let text: String = m.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
         let resp = card(ui, false, |ui| {
-            ui.label(RichText::new(format!("{who} · {}", fmt::when_full(m.at))).font(font(11.5)).color(c::TEXT_3));
-            ui.add(egui::Label::new(RichText::new(text).font(font(12.5)).color(c::TEXT)).wrap());
+            ui.label(RichText::new(format!("{who} · {}", fmt::when_full(m.at))).font(font(11.5)).color(c::text_3()));
+            ui.add(egui::Label::new(RichText::new(text).font(font(12.5)).color(c::text())).wrap());
         });
         if resp.clicked() {
             super::open_message(app, host, m.id, Vec::new());
@@ -312,7 +312,7 @@ fn recent(app: &mut App, ui: &mut egui::Ui, host: HostKey, session: runwick_core
 
 /// A clickable card row. Returns the click response.
 fn card(ui: &mut egui::Ui, selected: bool, body: impl FnOnce(&mut egui::Ui)) -> egui::Response {
-    let fill = if selected { c::CONTROL } else { c::ROW };
+    let fill = if selected { c::control() } else { c::row() };
     let inner = egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(
         ui,
         |ui| {
@@ -327,13 +327,18 @@ fn card(ui: &mut egui::Ui, selected: bool, body: impl FnOnce(&mut egui::Ui)) -> 
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(8),
-            Stroke::new(1.0, c::LINE_STRONG),
+            Stroke::new(1.0, c::line_strong()),
             egui::StrokeKind::Inside,
         );
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if selected {
-        ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, c::TEXT_OFF), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0, c::text_off()),
+            egui::StrokeKind::Inside,
+        );
     }
     theme::focus_ring(ui, &resp, CornerRadius::same(8));
     resp
@@ -451,7 +456,7 @@ fn results(app: &mut App, ui: &mut egui::Ui, kind: ScopeKind, scope: Scope, sc: 
         for e in &errors {
             ui.horizontal_wrapped(|ui| {
                 theme::chip(ui, theme::Tone::Recover, "검색 실패");
-                ui.label(RichText::new(e).font(font(ty::SMALL)).color(c::TEXT_2));
+                ui.label(RichText::new(e).font(font(ty::SMALL)).color(c::text_2()));
             });
         }
         if !errors.is_empty() && fmt::small_button(ui, "다시 시도").clicked() {
@@ -497,7 +502,7 @@ fn results(app: &mut App, ui: &mut egui::Ui, kind: ScopeKind, scope: Scope, sc: 
 }
 
 fn hit_body(ui: &mut egui::Ui, hit: &SearchRow, device: Option<&str>) {
-    let color = if hit.role == Role::User { c::TEXT_STRONG } else { c::TEXT };
+    let color = if hit.role == Role::User { c::text_strong() } else { c::text() };
     let job = fmt::highlighted(&hit.snippet, &hit.highlights, font(12.5), color);
     ui.add(egui::Label::new(job).wrap());
     ui.horizontal_wrapped(|ui| {
@@ -513,33 +518,33 @@ fn hit_body(ui: &mut egui::Ui, hit: &SearchRow, device: Option<&str>) {
         let w = ui.available_width();
         ui.scope(|ui| {
             ui.set_max_width((w * 0.5).max(80.0));
-            theme::truncated(ui, hit.session_title.clone(), font(11.5), c::TEXT_2);
+            theme::truncated(ui, hit.session_title.clone(), font(11.5), c::text_2());
         });
-        ui.label(RichText::new(who).font(font(11.5)).color(c::TEXT_3));
-        ui.label(RichText::new(fmt::when(hit.at)).font(font(11.5)).color(c::TEXT_3));
+        ui.label(RichText::new(who).font(font(11.5)).color(c::text_3()));
+        ui.label(RichText::new(fmt::when(hit.at)).font(font(11.5)).color(c::text_3()));
         if !hit.project_name.is_empty() {
             ui.scope(|ui| {
                 ui.set_max_width((w * 0.3).max(60.0));
-                theme::truncated(ui, hit.project_name.clone(), font(11.5), c::TEXT_3);
+                theme::truncated(ui, hit.project_name.clone(), font(11.5), c::text_3());
             });
         }
         if hit.sidechain {
-            ui.label(RichText::new("하위 에이전트").font(font(11.5)).color(c::TEXT_3));
+            ui.label(RichText::new("하위 에이전트").font(font(11.5)).color(c::text_3()));
         }
         if hit.pinned {
-            ui.label(RichText::new(icons::PIN).font(icon_font(11.0)).color(c::TEXT));
-            ui.label(RichText::new("핀").font(medium(11.5)).color(c::TEXT));
+            ui.label(RichText::new(icons::PIN).font(icon_font(11.0)).color(c::text()));
+            ui.label(RichText::new("핀").font(medium(11.5)).color(c::text()));
         }
     });
 }
 
 /// "검색한 곳": all computers or one, with counts.
 fn host_chips(app: &mut App, ui: &mut egui::Ui, per_host: &[(HostKey, Option<usize>)]) {
-    egui::Frame::new().fill(c::ROW).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(10, 8)).show(
+    egui::Frame::new().fill(c::row()).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(10, 8)).show(
         ui,
         |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("검색한 곳 · 눌러서 그 기기 결과만 보기").font(font(ty::SMALL)).color(c::TEXT_3));
+            ui.label(RichText::new("검색한 곳 · 눌러서 그 기기 결과만 보기").font(font(ty::SMALL)).color(c::text_3()));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                 let cur = app.feat.history.host_filter;

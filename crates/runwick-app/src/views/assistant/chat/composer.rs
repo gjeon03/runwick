@@ -35,7 +35,7 @@ fn text_font() -> egui::FontId {
 
 fn text_height(ui: &egui::Ui, width: f32, text: &str) -> f32 {
     let room = width - 2.0 * (SIDE + PAD.x);
-    let galley = ui.painter().layout(text.to_string(), text_font(), c::TEXT, room.max(1.0));
+    let galley = ui.painter().layout(text.to_string(), text_font(), c::text(), room.max(1.0));
     let line = ui.fonts_mut(|f| f.row_height(&text_font()));
     galley.size().y.clamp(line, line * LINES)
 }
@@ -65,7 +65,7 @@ fn give_back_enter(events: &mut [Event], committed: &mut bool) {
 /// What is typed goes into the box also after the person pressed a button of the chat or marked a
 /// text in it; not after a press elsewhere, or Escape.
 fn keep_keyboard(app: &mut App, ui: &egui::Ui, id: egui::Id, area: Rect, chat: &mut Chat) {
-    let over = app.ui.modal.is_some() || app.ui.palette_open;
+    let over = app.ui.covered();
     // It may have taken a while until the box could be drawn. The person who went on in another
     // pane or field meanwhile keeps the keyboard there.
     if chat.wants_focus && !over && chat.place == Place::Session {
@@ -117,8 +117,8 @@ pub fn show(
     keep_keyboard(app, ui, id, area, chat);
     let focused = ui.memory(|m| m.has_focus(id));
     chat.focused = focused;
-    let line = if focused { c::TEXT_OFF } else { c::LINE_STRONG };
-    ui.painter().rect(frame, CornerRadius::same(12), c::PANEL_2, Stroke::new(1.0, line), StrokeKind::Inside);
+    let line = if focused { c::text_off() } else { c::line_strong() };
+    ui.painter().rect(frame, CornerRadius::same(12), c::panel_2(), Stroke::new(1.0, line), StrokeKind::Inside);
 
     let mut enter = false;
     if focused {
@@ -149,13 +149,13 @@ pub fn show(
             egui::TextEdit::multiline(&mut chat.draft)
                 .id(id)
                 .font(text_font())
-                .text_color(c::TEXT_STRONG)
+                .text_color(c::text_strong())
                 .frame(egui::Frame::NONE)
                 .margin(Margin::ZERO)
                 .desired_rows(1)
                 .desired_width(f32::INFINITY)
                 .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
-                .hint_text(RichText::new(hint).font(text_font()).color(c::TEXT_OFF))
+                .hint_text(RichText::new(hint).font(text_font()).color(c::text_off()))
                 .show(ui);
         });
     });
@@ -170,7 +170,7 @@ pub fn show(
         _ if focused && !chat.draft.is_empty() => "Shift+Enter로 줄 바꾸기",
         _ => "",
     };
-    ui.painter().text(foot.left_center(), Align2::LEFT_CENTER, note, font(ty::SMALL), c::TEXT_3);
+    ui.painter().text(foot.left_center(), Align2::LEFT_CENTER, note, font(ty::SMALL), c::text_3());
     let at = Rect::from_min_size(pos2(foot.right() - BUTTON, foot.top()), Vec2::splat(BUTTON));
     if turn == Turn::Idle {
         let can = chat.can_send();
@@ -199,9 +199,9 @@ pub(super) fn round_button(
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
     let hot = enabled && (response.hovered() || response.has_focus());
     let (fill, ink) = match (primary, enabled) {
-        (_, false) => (c::CONTROL, c::TEXT_OFF),
-        (true, true) => (if hot { c::EMBER.gamma_multiply(0.85) } else { c::EMBER }, c::ON_EMBER),
-        (false, true) => (if hot { c::CONTROL_HOVER } else { c::CONTROL }, c::TEXT_STRONG),
+        (_, false) => (c::control(), c::text_off()),
+        (true, true) => (if hot { c::ember().gamma_multiply(0.85) } else { c::ember() }, c::on_ember()),
+        (false, true) => (if hot { c::control_hover() } else { c::control() }, c::text_strong()),
     };
     ui.painter().circle_filled(at.center(), at.width() / 2.0, fill);
     if glyph == icons::SQUARE {
