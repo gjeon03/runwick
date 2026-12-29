@@ -734,7 +734,7 @@ fn missing_workspace_folder_is_a_visible_start_error() {
 }
 
 #[test]
-fn a_host_restart_leaves_runs_as_records_offered_for_resume() {
+fn a_host_restart_leaves_runs_as_records() {
     let dir = new_folder();
     let home = dir.path().join("home");
     let (_first, mut c) = fixture_host(&home, &dir.path().join("before.sock"));
@@ -750,13 +750,10 @@ fn a_host_restart_leaves_runs_as_records_offered_for_resume() {
     // A second host process on the same records (as after a reboot): nothing is started.
     let (mut second, mut c2) = fixture_host(&home, &dir.path().join("after.sock"));
     let got = c2.call::<SessionsGet>(ById { id }).unwrap();
-    assert!(got.session.interrupted, "offered for resume");
+    assert!(got.session.interrupted && !got.session.continues, "a shell does not go on by itself");
     assert_eq!(got.live, None, "record only");
     let survivor = got.surviving_run.unwrap();
     assert_eq!(survivor.pid, c.call::<SessionsGet>(ById { id }).unwrap().live.unwrap().pid.unwrap());
-    let busy = c2.call::<HostShutdown>(ShutdownParams { stop_runs: false }).unwrap_err();
-    assert_eq!(busy.code, codes::BUSY);
-    assert!(busy.message.contains(&survivor.pid.to_string()));
     assert_eq!(c.call::<SessionsGet>(ById { id }).unwrap().live.unwrap().pid, Some(survivor.pid));
     let live = c2.call::<SessionsAttach>(Attach { id, cols: 80, rows: 24, interactive: true }).unwrap();
     assert_eq!(live.phase, Phase::NotRunning);
@@ -766,7 +763,7 @@ fn a_host_restart_leaves_runs_as_records_offered_for_resume() {
     let restored = render(&c2.output[&id], 80, 24).join("\n");
     assert!(restored.contains("ALIVE"), "{restored}");
 
-    // Ending the run on the first host clears the offer.
+    // Ending the run on the first host clears that.
     c.call::<SessionsStop>(Stop { id, force: false }).unwrap();
     c.wait_live(id, |l| l.phase == Phase::Exited);
     assert!(!c2.call::<SessionsGet>(ById { id }).unwrap().session.interrupted);

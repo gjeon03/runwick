@@ -27,6 +27,8 @@ pub struct State {
     /// An application quit can proceed without confirmation once the host reports no work.
     quit_if_idle: bool,
     stopping: bool,
+    /// The host refused to end; the window can still be closed.
+    refused: bool,
     stopped: Option<String>,
     /// After 작업까지 종료: runs the host could not stop completely (title, live processes).
     leftovers: Option<Vec<(String, Vec<String>)>>,
@@ -88,6 +90,7 @@ fn request_quit(app: &mut App) {
     }
     crate::views::notes::flush(app, crate::views::notes::model::Flush::WindowClose);
     app.feat.lifecycle.quit_if_idle = true;
+    app.feat.lifecycle.refused = false;
     app.ui.modal = Some(Modal::Quit);
 }
 
@@ -349,7 +352,7 @@ pub fn show_quit_modal(app: &mut App, ctx: &egui::Context) -> bool {
                     act = Some(QuitAct::StopAll);
                 }
             }
-            if !running.is_empty() || !known || unsaved_notes {
+            if !running.is_empty() || !known || unsaved_notes || app.feat.lifecycle.refused {
                 let w = egui::Button::new(RichText::new("창만 닫기").font(medium(12.5)).color(c::text_strong()))
                     .fill(c::line_strong())
                     .min_size(egui::vec2(0.0, 32.0))
@@ -494,6 +497,7 @@ fn shutdown(app: &mut App, ctx: egui::Context, stop_runs: bool) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Err(e) => {
+                app.feat.lifecycle.refused = true;
                 if !stop_runs {
                     app.window_presence.cancel_idle_quit();
                 }

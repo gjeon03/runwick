@@ -48,7 +48,8 @@ pub async fn shutdown(host: &std::sync::Arc<crate::host::Host>, stop_runs: bool)
     host.sessions.check_shutdown_records()?;
     guard.confirm();
     let host = host.clone();
-    let stopped = report.stopped.clone();
+    // Also those of which something else lives on: a development server is not the conversation.
+    let stopped: Vec<_> = report.stopped.iter().copied().chain(report.leftovers.iter().map(|l| l.session)).collect();
     tokio::spawn(async move {
         // Let the response reach the client before the listener closes.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;

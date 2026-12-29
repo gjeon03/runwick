@@ -1,4 +1,6 @@
-//! A previous host's surviving processes are evidence for refusing a second launch.
+//! A program a previous host started and that still lives is evidence for refusing a second launch:
+//! two CLIs would write to one conversation. What that program started itself (a development server)
+//! is not; it neither keeps the session from going on nor Runwick from quitting.
 //! They have no PTY or token on this host and are never signalled here.
 use super::pty::{self, Proc};
 use crate::host::Host;
@@ -75,6 +77,8 @@ pub(super) struct Observed {
     processes: HashMap<SessionId, Vec<Proc>>,
     next_check: Option<Instant>,
     home: Option<PathBuf>,
+    /// Sessions from before the started program was recorded: any marked process may be it.
+    unrecorded: HashSet<SessionId>,
     changed: bool,
 }
 
@@ -88,28 +92,6 @@ impl Observed {
         ids.into_iter().find_map(|id| self.get(id))
     }
 
-    /// A finished PTY may still have detached children. Check the known process identities
-    /// and discover marked descendants from all runs on this host in a single process scan.
-    pub(super) fn after_runs(
-        &mut self,
-        ids: &HashSet<SessionId>,
-        known: Vec<(SessionId, Proc)>,
-    ) -> Option<SurvivingRun> {
-        if let Some(found) = self.first() {
-            return Some(found);
-        }
-        for (id, p) in known {
-            if pty::alive(&p) {
-                self.processes.entry(id).or_default().push(p);
-            }
-        }
-        if !ids.is_empty() && self.home.is_some() {
-            discover(self.home.as_deref(), ids, &HashMap::new(), &mut self.processes);
-        }
-        self.changed |= !self.processes.is_empty();
-        self.first()
-    }
-
     fn current(&mut self, id: SessionId) -> Option<Proc> {
         loop {
             let ps = self.processes.get(&id)?;
@@ -117,7 +99,6 @@ impl Observed {
                 return Some(p);
             }
             // A lookup or restart may beat the background poll to the last known process's exit.
-            // Keep the observation locked until the late children have been checked.
             self.recheck([id]);
         }
     }
@@ -140,7 +121,10 @@ impl Observed {
         if !missing.is_empty() {
             // Only these sessions lost their last known member. A child started since our
             // previous scan may have detached (setsid) and been reparented before this check.
-            discover(self.home.as_deref(), &missing, &HashMap::new(), &mut self.processes);
+            missing.retain(|id| self.unrecorded.contains(id));
+            if !missing.is_empty() {
+                discover(self.home.as_deref(), &missing, &mut self.processes);
+            }
             self.processes.retain(|_, ps| !ps.is_empty());
         }
     }
@@ -177,16 +161,15 @@ pub(super) fn reject(host: &Host, id: SessionId) -> Result<(), RpcError> {
 }
 
 /// One scan at host startup. For older rows without a receipt, require both launch markers.
-/// For a confirmed leader, include its terminal jobs even when macOS hides their environment.
 pub(super) fn recover(host: &Host) -> rusqlite::Result<()> {
-    let (mut found, candidates, home) = host.store.with(|c| {
+    let (mut found, unrecorded, home) = host.store.with(|c| {
         let scope = scope(c);
         let mut st = c.prepare(
-            "SELECT s.id,p.scope,p.pid,p.birth FROM sessions s
+            "SELECT s.id,p.scope,p.pid,p.birth,s.ended_at IS NULL FROM sessions s
             LEFT JOIN session_processes p ON p.session_id=s.id WHERE s.was_running=1 AND s.origin_host IS NULL",
         )?;
         let mut found = HashMap::new();
-        let mut candidates = HashSet::new();
+        let mut unrecorded = HashSet::new();
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
             let id = r.get(0)?;
@@ -197,39 +180,30 @@ pub(super) fn recover(host: &Host) -> rusqlite::Result<()> {
                         found.insert(id, vec![p]);
                     }
                 }
-                Some(_) => continue,
-                None => {}
+                // Ended with its host (`keep_for_next_start`): the program itself is known to be gone.
+                None if r.get(4)? => {
+                    unrecorded.insert(id);
+                }
+                _ => {}
             }
-            candidates.insert(id);
         }
         let home = c.path().and_then(|path| Path::new(path).parent()?.canonicalize().ok());
-        Ok((found, candidates, home))
+        Ok((found, unrecorded, home))
     })?;
-    if !candidates.is_empty() {
-        let leaders: HashMap<_, _> = found.iter().map(|(id, ps)| (ps[0].pid, (*id, ps[0]))).collect();
-        discover(home.as_deref(), &candidates, &leaders, &mut found);
+    if !unrecorded.is_empty() {
+        discover(home.as_deref(), &unrecorded, &mut found);
     }
     let mut observed = host.sessions.survivors.lock().unwrap();
     observed.home = home;
     observed.processes = found;
+    observed.unrecorded = unrecorded;
     Ok(())
 }
 
-fn discover(
-    home: Option<&Path>,
-    candidates: &HashSet<SessionId>,
-    leaders: &HashMap<u32, (SessionId, Proc)>,
-    found: &mut HashMap<SessionId, Vec<Proc>>,
-) {
+fn discover(home: Option<&Path>, candidates: &HashSet<SessionId>, found: &mut HashMap<SessionId, Vec<Proc>>) {
     for pid in pty::all_pids() {
         let Some(p) = pty::proc(pid) else { continue };
-        let id = if leaders.is_empty() {
-            None
-        } else {
-            let sid = unsafe { libc::getsid(pid as libc::pid_t) };
-            leaders.get(&(sid as u32)).and_then(|(id, leader)| pty::alive(leader).then_some(*id))
-        };
-        if let Some(id) = id.or_else(|| marked_session(pid, home, candidates))
+        if let Some(id) = marked_session(pid, home, candidates)
             && pty::alive(&p)
         {
             let ps = found.entry(id).or_default();

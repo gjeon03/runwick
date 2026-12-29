@@ -338,17 +338,20 @@ async fn unfinished_exit_and_pending_start_cannot_be_replaced_or_archived() {
 }
 
 #[tokio::test]
-async fn idle_shutdown_keeps_a_known_detached_process_alive_until_it_exits() {
-    let (ctx, _, _, rt) = fixture();
+async fn a_program_that_outlived_an_earlier_host_does_not_keep_runwick_from_quitting() {
+    let (ctx, _, id, _) = fixture();
+    // A process is only recognised by the database file it was recorded in.
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join("runwick.db");
+    ctx.host.store.with(|c| c.execute("VACUUM INTO ?1", [db.to_str().unwrap()])).unwrap();
+    let host = Host::new(ctx.host.info.clone(), Store::open(&db).unwrap());
     let mut child = std::process::Command::new("/bin/sleep").arg("20").spawn().unwrap();
-    rt.lock().leftover_processes.push(pty::proc(child.id()).unwrap());
-    let refusal = crate::meta::shutdown(&ctx.host, false).await.unwrap_err();
-    assert_eq!(refusal.code, codes::BUSY);
-    assert!(refusal.message.contains(&child.id().to_string()));
-    assert!(child.try_wait().unwrap().is_none());
+    host.store.with(|c| survivors::record(c, id, Uuid::new_v4(), child.id())).unwrap();
+    assert_eq!(survivors::reject(&host, id).unwrap_err().code, codes::BUSY);
+    assert!(crate::meta::shutdown(&host, false).await.unwrap().stopped.is_empty());
+    assert!(child.try_wait().unwrap().is_none(), "it is left alone");
     child.kill().unwrap();
     child.wait().unwrap();
-    assert!(crate::meta::shutdown(&ctx.host, false).await.unwrap().stopped.is_empty());
 }
 
 #[tokio::test]

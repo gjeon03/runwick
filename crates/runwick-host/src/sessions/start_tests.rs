@@ -180,7 +180,7 @@ fn recovery_requires_current_boot_database_and_pid_birth_or_both_legacy_markers(
         ctx.host
             .store
             .with(|c| {
-                c.execute("UPDATE sessions SET was_running=1", [])?;
+                c.execute("UPDATE sessions SET was_running=1, ended_at=NULL", [])?;
                 c.execute("VACUUM INTO ?1", [db.to_str().unwrap()])
             })
             .unwrap();
@@ -200,6 +200,12 @@ fn recovery_requires_current_boot_database_and_pid_birth_or_both_legacy_markers(
     survivors::recover(&other).unwrap();
     let legacy = session_info(&first, id).unwrap();
     let wrong_home = session_info(&other, id).unwrap();
+    // The program ended before its host did; what it left behind does not stand for it.
+    first.store.with(|c| c.execute("UPDATE sessions SET ended_at='2026-01-02T00:00:00Z'", [])).unwrap();
+    survivors::recover(&first).unwrap();
+    assert!(session_info(&first, id).unwrap().surviving_run.is_none());
+    first.store.with(|c| c.execute("UPDATE sessions SET ended_at=NULL", [])).unwrap();
+    survivors::recover(&first).unwrap();
     child.kill().unwrap();
     child.wait().unwrap();
     assert_eq!(legacy.surviving_run.unwrap().pid, pid);
@@ -256,10 +262,10 @@ fn late_job_fixture() {
 }
 
 #[tokio::test]
-async fn detached_job_created_after_boot_stays_visible_and_blocks_restart_until_it_exits() {
+async fn a_job_the_cli_left_behind_does_not_keep_the_session_from_starting_again() {
     use runwick_core::paths::{ENV_HOME, ENV_SESSION_ID};
 
-    for first_check in ["poll", "lookup", "race", "restart"] {
+    for first_check in ["poll", "lookup", "restart"] {
         let home = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
         let (ctx, _, id, _) = super::archive_tests::fixture();
@@ -295,45 +301,25 @@ async fn detached_job_created_after_boot_stays_visible_and_blocks_restart_until_
         let job = pty::proc(pid).unwrap();
         assert_eq!(unsafe { libc::getsid(pid as i32) }, pid as i32);
         let restart = Restart { id, resume: false, cols: 80, rows: 24 };
+        // Whoever looks first after the leader ended sees a session that is free.
         match first_check {
             "poll" => {
                 assert!(host.sessions.survivors.lock().unwrap().poll(Instant::now()).0);
             }
             "lookup" => {
-                assert_eq!(session_info(&host, id).unwrap().surviving_run.unwrap().pid, pid);
+                assert!(session_info(&host, id).unwrap().surviving_run.is_none());
             }
-            "race" => {
-                let gate = std::sync::Barrier::new(2);
-                std::thread::scope(|scope| {
-                    let query = scope.spawn(|| {
-                        gate.wait();
-                        session_info(&host, id).unwrap().surviving_run.unwrap().pid
-                    });
-                    gate.wait();
-                    assert_eq!(survivors::reject(&host, id).unwrap_err().code, codes::BUSY);
-                    assert_eq!(query.join().unwrap(), pid);
-                });
-            }
-            _ => {
-                assert_eq!(restart_expected(host.clone(), restart.clone(), None).await.unwrap_err().code, codes::BUSY);
-            }
-        }
-        let info = session_info(&host, id).unwrap();
-        assert_eq!(info.surviving_run.as_ref().unwrap().pid, pid);
-        let err = restart_expected(host.clone(), restart.clone(), Some(ExpectedRun::ended(&info))).await.unwrap_err();
-        assert_eq!(err.code, codes::BUSY);
-        assert!(err.message.contains(&pid.to_string()));
-        pty::signal(&job, libc::SIGTERM);
-        let until = Instant::now() + Duration::from_secs(5);
-        while pty::alive(&job) {
-            assert!(Instant::now() < until);
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            _ => survivors::reject(&host, id).unwrap(),
         }
         let ready = session_info(&host, id).unwrap();
         assert!(ready.surviving_run.is_none());
         let resumed = restart_expected(host.clone(), restart, Some(ExpectedRun::ended(&ready))).await.unwrap();
         assert!(resumed.live.unwrap().pid.is_some());
+        assert!(pty::alive(&job), "it goes on beside the new run");
         stop_session(&host, id, true).await.unwrap();
+        if pty::alive(&job) {
+            pty::signal(&job, libc::SIGTERM);
+        }
         assert!(bystander.try_wait().unwrap().is_none());
         bystander.kill().unwrap();
         bystander.wait().unwrap();

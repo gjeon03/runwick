@@ -62,7 +62,7 @@ impl Target {
     }
 
     /// Everything of the run that is still alive, once each ("name (pid N)").
-    fn survivors(&self) -> (Vec<String>, Vec<Proc>) {
+    fn survivors(&self) -> Vec<String> {
         let mut out: Vec<Member> = pty::session_members(self.sid);
         for p in self.living_family() {
             if !out.iter().any(|m| m.pid == p.pid) {
@@ -70,14 +70,12 @@ impl Target {
             }
         }
         let mut lines: Vec<String> = out.iter().map(describe).collect();
-        let mut identities: Vec<Proc> = out.iter().filter_map(|m| pty::proc(m.pid)).collect();
         let known: Vec<u32> = out.iter().map(|m| m.pid).chain(self.family.iter().map(|p| p.pid)).collect();
         let marker = runwick_core::paths::ENV_SESSION_ID;
         for m in pty::carrying_env(marker, &self.session.to_string(), &known) {
             lines.push(format!("{} · 세션에서 떨어져 계속 실행 중", describe(&m)));
-            identities.extend(pty::proc(m.pid));
         }
-        (lines, identities)
+        lines
     }
 }
 
@@ -106,9 +104,7 @@ pub async fn stop_if(rt: &Arc<Rt>, grace: Duration, idle_shell: Option<RunIdenti
             tokio::time::sleep(POLL).await;
         }
     }
-    let (lines, identities) = target.survivors();
-    out.leftovers = lines;
-    rt.lock().leftover_processes = identities;
+    out.leftovers = target.survivors();
     Some(out)
 }
 

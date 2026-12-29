@@ -73,7 +73,6 @@ pub struct RtState {
     pub input_prompt_since: Option<Instant>,
     /// Processes still alive after the run was stopped (see `stop`).
     pub leftovers: Vec<String>,
-    pub(super) leftover_processes: Vec<super::pty::Proc>,
     /// Bell rung while nobody was viewing.
     pub bell_at: Option<Ts>,
     /// Printable output (not just cursor or mode traffic).
@@ -120,7 +119,6 @@ impl RtState {
             attention: None,
             input_prompt_since: None,
             leftovers: Vec::new(),
-            leftover_processes: Vec::new(),
             bell_at: None,
             last_output: None,
             last_output_at: None,

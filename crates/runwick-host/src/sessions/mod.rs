@@ -200,17 +200,11 @@ impl Manager {
     }
 
     pub(crate) fn finish_idle_terminals(&self) -> Result<(), RpcError> {
-        let mut ended = HashSet::new();
-        let mut known = Vec::new();
         for rt in self.all() {
             let mut st = rt.lock();
             if st.run_seq != st.drained_run {
                 return Err(RpcError::new(codes::BUSY, "종료된 터미널의 마지막 출력을 읽는 중이에요"));
             }
-            if st.last_run.is_some() {
-                ended.insert(rt.id);
-            }
-            known.extend(st.leftover_processes.iter().map(|p| (rt.id, *p)));
             // Retry a pending final snapshot now, before an idle host can release its only copy.
             if st.screen.deadline().is_some() {
                 let snapshot = st.screen.snapshot_if_changed();
@@ -222,15 +216,6 @@ impl Manager {
                     }
                 }
             }
-        }
-        let mut observed = self.survivors.lock().unwrap();
-        if let Some(run) = observed.after_runs(&ended, known) {
-            drop(observed);
-            self.wake();
-            return Err(RpcError::new(
-                codes::BUSY,
-                format!("이전 실행의 {} (PID {})가 아직 실행 중이에요", run.name, run.pid),
-            ));
         }
         Ok(())
     }
