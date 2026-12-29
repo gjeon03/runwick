@@ -308,8 +308,6 @@ pub enum Modal {
     FilePreview { ws: WsKey, path: String },
     /// Stop everything and quit.
     Quit,
-    /// The local recovery list, or a specific session selected on another host.
-    Resume(Option<PanelTarget>),
     /// The window and this computer's host run different builds (views/update.rs).
     Update,
     /// Add a device (S13 devices).
@@ -395,10 +393,6 @@ pub struct UiState {
     /// Filter the sidebar to one device (only shown when devices are registered).
     #[serde(default)]
     pub device_filter: Option<HostKey>,
-    /// Interrupted sessions the resume choice was already shown for: it does not open by itself
-    /// again for them (전체 활동 keeps offering 재개 선택).
-    #[serde(default)]
-    pub resume_seen: BTreeSet<SessionId>,
     #[serde(skip)]
     pub palette_open: bool,
     #[serde(skip)]
@@ -435,7 +429,6 @@ impl Default for UiState {
             sidebar_collapsed: false,
             settings_section: SettingsSection::General,
             device_filter: None,
-            resume_seen: BTreeSet::new(),
             palette_open: false,
             modal: None,
             next_tab_id: 1,

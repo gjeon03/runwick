@@ -83,9 +83,14 @@ fn system_is_light() -> bool {
     light
 }
 
-/// Whether an AI needs the person's permission ([`Prefs::ask_first`]).
+/// Whether an AI needs the person's permission ([`Prefs::ask_first`]). A choice that is saved but
+/// cannot be read counts as yes.
 pub fn ask_first(store: &Store) -> bool {
-    load(store).is_ok_and(|p| p.ask_first)
+    match crate::meta::kv_get(store, KEY) {
+        Ok(None) => Prefs::default().ask_first,
+        Ok(Some(v)) => serde_json::from_value::<Prefs>(v).map_or(true, |p| p.ask_first),
+        Err(_) => true,
+    }
 }
 
 /// The saved editor command and whether it can still start.
@@ -162,6 +167,16 @@ mod tests {
         let got = load(&s).unwrap();
         assert!(got.reduce_motion);
         assert_eq!(got.terminal_font_size, TERMINAL_FONT_MAX);
+    }
+
+    #[test]
+    fn asks_when_the_saved_choice_cannot_be_read() {
+        let s = Store::open_in_memory().unwrap();
+        assert!(!ask_first(&s));
+        crate::meta::kv_put(&s, KEY, &serde_json::json!({ "ask_first": "?" })).unwrap();
+        assert!(ask_first(&s));
+        crate::meta::kv_put(&s, KEY, &serde_json::json!({ "reduce_motion": true })).unwrap();
+        assert!(!ask_first(&s));
     }
 
     fn program(dir: &Path, name: &str, mode: u32) -> String {

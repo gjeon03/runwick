@@ -31,7 +31,6 @@ pub fn on_event(app: &mut App, host: HostKey, topic: &str, data: &Value) {
     assistant::on_event(app, host, topic, data);
     devices::on_event(app, host, topic, data);
     docs::on_event(app, host, topic, data);
-    lifecycle::on_event(app, host, topic, data);
 }
 
 /// Draw the body of a tab.
@@ -85,7 +84,6 @@ pub fn show_modal(app: &mut App, ctx: &egui::Context, modal: &Modal) -> bool {
         Modal::Refresh { host, session } => refresh::show_modal(app, ctx, *host, *session),
         Modal::FilePreview { ws, path } => docs::preview_dialog(app, ctx, *ws, path),
         Modal::Quit => lifecycle::show_quit_modal(app, ctx),
-        Modal::Resume(target) => lifecycle::show_resume_modal(app, ctx, *target),
         Modal::Update => update::show_modal(app, ctx),
         Modal::AddDevice => devices::show_add_modal(app, ctx),
         Modal::NewProject => crate::shell::new_project::show(app, ctx),

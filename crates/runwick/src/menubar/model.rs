@@ -377,6 +377,7 @@ mod tests {
                 archived: false,
                 env_version: 0,
                 interrupted: false,
+                continues: false,
                 origin_device: None,
             },
             live: Some(SessionLive {

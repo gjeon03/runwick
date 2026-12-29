@@ -16,7 +16,7 @@ const INDENT: f32 = 14.0;
 const MAX_INDENT_DEPTH: usize = 8;
 
 pub fn list_params(cx: &Ctx, dir: &str) -> ListDir {
-    ListDir { workspace_id: cx.ws.id, dir: dir.to_string(), show_hidden: cx.show_hidden }
+    ListDir { workspace_id: cx.ws.id, dir: dir.to_string(), show_hidden: true }
 }
 
 fn indent_x(depth: usize) -> f32 {

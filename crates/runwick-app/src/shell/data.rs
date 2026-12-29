@@ -92,12 +92,16 @@ pub fn status(s: &Session, live: Option<&SessionLive>) -> Status {
     status_at(s, live, runwick_core::now())
 }
 
+/// It ran when the host went away; its conversation goes on when it is shown.
+const CONTINUES: &str = "멈춤 · 열면 이어져요";
 /// A run that ended because the host stopped (crash or restart), not by itself.
 const INTERRUPTED: &str = "중단됨 · 실행 관리자 재시작";
 
 fn status_at(s: &Session, live: Option<&SessionLive>, now: Ts) -> Status {
     let Some(l) = live else {
-        return if s.interrupted {
+        return if s.continues {
+            Status::new(Tone::Waiting, CONTINUES, false, false)
+        } else if s.interrupted {
             Status::new(Tone::Recover, INTERRUPTED, false, false)
         } else if s.ended_at.is_some() {
             Status::new(Tone::Waiting, "실행 종료", false, false)
@@ -143,6 +147,7 @@ fn status_at(s: &Session, live: Option<&SessionLive>, now: Ts) -> Status {
             }
             _ => Status::new(Tone::Waiting, "실행 종료", false, false),
         },
+        Phase::NotRunning if s.continues => Status::new(Tone::Waiting, CONTINUES, false, false),
         Phase::NotRunning if s.interrupted => Status::new(Tone::Recover, INTERRUPTED, false, false),
         // A run that ended earlier reads the same whether or not its tab is open.
         Phase::NotRunning if s.ended_at.is_some() => match s.exit_code {

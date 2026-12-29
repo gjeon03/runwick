@@ -222,6 +222,12 @@ pub fn show(
         starting_secs,
         saved_conversation,
     });
+    if mode == Mode::Interactive
+        && states.iter().any(banner::State::can_continue)
+        && let Some(info) = &record
+    {
+        crate::views::lifecycle::continue_shown(app, host, info);
+    }
     let running = live.as_ref().is_some_and(|l| matches!(l.phase, Phase::Starting | Phase::Running));
     let legacy = app.terms.views[&key].legacy_host;
     let bar_state = if connected && running && mode == Mode::Interactive && legacy {

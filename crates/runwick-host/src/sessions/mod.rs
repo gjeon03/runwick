@@ -651,6 +651,11 @@ fn info(host: &Host, stored: record::Stored) -> SessionInfo {
     };
     let surviving_run = if running { None } else { host.sessions.survivors.lock().unwrap().get(session.id) };
     session.interrupted = !running && (stored.was_running || surviving_run.is_some());
+    session.continues = session.interrupted
+        && surviving_run.is_none()
+        && session.tool.is_agent()
+        && session.parent_id.is_none()
+        && session.provider_conv_id.is_some();
     SessionInfo { session, live, has_messages: stored.has_messages, surviving_run }
 }
 
@@ -720,6 +725,7 @@ pub(crate) async fn start_session_from(
         archived: false,
         env_version: 0,
         interrupted: false,
+        continues: false,
         origin_device: None,
     };
     if p.chat && !origin.chat && crate::chat::can(&host.store, &session) {
@@ -1173,7 +1179,7 @@ pub fn boot(host: &Arc<Host>) {
     link_runwick_command();
     match record::interrupted_ids(&host.store) {
         Ok(ids) if !ids.is_empty() => {
-            // Never started again automatically; they are offered for resume.
+            // Started again only once a window shows them (`Session::continues`).
             tracing::info!(count = ids.len(), "sessions were running before the host stopped");
         }
         Ok(_) => {}
@@ -1323,6 +1329,15 @@ pub async fn stop_all(host: &Arc<Host>) -> ShutdownReport {
         }
     }
     report
+}
+
+/// The host goes away with these runs stopped for it, not one by one: the next host treats them like
+/// runs that were cut off, so their conversations go on (`Session::continues`). The last thing before
+/// the host ends; a window still connected would continue them here.
+pub fn keep_for_next_start(host: &Host, stopped: &[SessionId]) {
+    if let Err(e) = record::mark_stopped_with_host(&host.store, stopped) {
+        tracing::warn!("cannot remember the sessions that ran: {e}");
+    }
 }
 
 /// Bytes that end the previous run's terminal state without erasing its output: reset modes,

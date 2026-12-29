@@ -81,7 +81,8 @@ pub struct ListDir {
     pub workspace_id: WorkspaceId,
     #[serde(default)]
     pub dir: String,
-    /// Also list dotfiles and paths excluded by `.gitignore`.
+    /// Hosts up to 0.2.4 leave out dotfiles and `.gitignore` paths without this. Newer ones
+    /// always list everything.
     #[serde(default)]
     pub show_hidden: bool,
 }

@@ -95,6 +95,15 @@ impl State {
         !matches!(self, State::Starting { .. }) && !self.is_connection()
     }
 
+    /// Not running, with a saved conversation.
+    pub fn can_continue(&self) -> bool {
+        match self {
+            State::RecordOnly { end, .. } => *end == End::Resume,
+            State::Ended { end, leftovers, .. } => *end == End::Resume && leftovers.is_empty(),
+            _ => false,
+        }
+    }
+
     /// About the connection to the session's computer (a device tab's banner may say it instead).
     pub fn is_connection(&self) -> bool {
         matches!(self, State::Connecting { .. } | State::Reconnecting { .. } | State::Disconnected)

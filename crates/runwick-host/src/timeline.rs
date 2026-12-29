@@ -411,6 +411,7 @@ fn session_from_row(r: &Row) -> rusqlite::Result<(Session, bool)> {
             archived: r.get("archived")?,
             env_version: r.get::<_, i64>("env_version")?.max(0) as u64,
             interrupted: false,
+            continues: false,
             origin_device: r.get("origin_device").unwrap_or(None),
         },
         r.get("was_running")?,

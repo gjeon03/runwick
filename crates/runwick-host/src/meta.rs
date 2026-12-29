@@ -48,11 +48,13 @@ pub async fn shutdown(host: &std::sync::Arc<crate::host::Host>, stop_runs: bool)
     host.sessions.check_shutdown_records()?;
     guard.confirm();
     let host = host.clone();
+    let stopped = report.stopped.clone();
     tokio::spawn(async move {
         // Let the response reach the client before the listener closes.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         // Pending automatic sync, bounded; an unfinished one resumes at the next start.
         crate::sync::on_shutdown(&host).await;
+        crate::sessions::keep_for_next_start(&host, &stopped);
         host.shutdown.notify_one();
     });
     Ok(report)

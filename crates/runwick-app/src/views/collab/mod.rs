@@ -95,7 +95,7 @@ pub fn show_overlays(app: &mut App, ctx: &egui::Context) {
 
 /// Verification aid (`RUNWICK_UI_OVERLAY`, see shell): `worker:<worker>`, `direct:<worker>` (takes
 /// input like the button), `stop-all:<parent>`,
-/// `remove:<worktree workspace>`, `quit`, `resume`, `split`. Returns whether the spec was one of these.
+/// `remove:<worktree workspace>`, `quit`, `split`. Returns whether the spec was one of these.
 pub fn verify_overlay(app: &mut App, spec: &str) -> bool {
     let (what, id) = spec.split_once(':').unwrap_or((spec, ""));
     let id: Option<Uuid> = id.parse().ok();
@@ -112,7 +112,6 @@ pub fn verify_overlay(app: &mut App, spec: &str) -> bool {
             crate::views::split::open_merge(app, project, key, true);
         }
         ("quit", None) => app.ui.modal = Some(crate::state::Modal::Quit),
-        ("resume", None) => app.ui.modal = Some(crate::state::Modal::Resume(None)),
         ("split", None) => match app.ui.selected_ws {
             Some(ws) => app.ui.modal = Some(crate::state::Modal::SplitWork { ws }),
             None => return false,

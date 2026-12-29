@@ -418,6 +418,27 @@ pub fn restart_session(app: &mut App, host: HostKey, id: SessionId, resume: bool
     );
 }
 
+/// Go on with the conversation of a run that went away with its host (`views::lifecycle`). Why a CLI
+/// did not start is said in its terminal.
+pub(crate) fn continue_session(app: &mut App, host: HostKey, info: &SessionInfo) {
+    let (cols, rows) = app.shell.center.terminal_grid();
+    let restart = Restart { id: info.session.id, resume: true, cols, rows };
+    let title = info.session.title.clone();
+    app.hub.call::<SessionsRestartObserved>(
+        host,
+        RestartObserved { restart, expected: ExpectedRun::ended(info) },
+        move |app, res| {
+            if let Err(e) = res {
+                app.toast_error(&format!(
+                    "{} 이어서 열지 못했어요: {}",
+                    josa::eul_reul(&title),
+                    guard_error(e).message
+                ));
+            }
+        },
+    );
+}
+
 pub fn set_favorite(app: &mut App, id: ProjectId, favorite: bool) {
     app.hub
         .send::<ProjectsUpdate>(HostKey::Local, ProjectUpdate { id, favorite: Some(favorite), ..Default::default() });

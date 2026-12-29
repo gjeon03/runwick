@@ -71,7 +71,7 @@ pub fn fresh_label(tool: Tool) -> &'static str {
 /// A session's group and the state shown for it. `None`: nothing to show (idle or ended).
 pub fn session_group(s: &Session, live: Option<&SessionLive>) -> Option<(Group, &'static str)> {
     let Some(l) = live else {
-        return s.interrupted.then_some((Group::Recover, "재시작 전에 실행 중이었음"));
+        return (s.interrupted && !s.continues).then_some((Group::Recover, "재시작 전에 실행 중이었음"));
     };
     if let Some(a) = &l.attention
         && matches!(l.phase, Phase::Running | Phase::Starting)
@@ -87,7 +87,7 @@ pub fn session_group(s: &Session, live: Option<&SessionLive>) -> Option<(Group, 
     }
     match l.phase {
         Phase::Exited if l.error.is_some() => Some((Group::Recover, "시작 실패")),
-        Phase::NotRunning if s.interrupted => Some((Group::Recover, "재시작 전에 실행 중이었음")),
+        Phase::NotRunning if s.interrupted && !s.continues => Some((Group::Recover, "재시작 전에 실행 중이었음")),
         _ if has_new_response(l) => Some((Group::Fresh, fresh_label(s.tool))),
         Phase::Starting => Some((Group::Running, "시작 중")),
         Phase::Running if l.busy => Some((Group::Running, "응답 생성 중")),
@@ -220,6 +220,7 @@ mod tests {
             archived: false,
             env_version: 0,
             interrupted: false,
+            continues: false,
             origin_device: None,
         }
     }
@@ -299,6 +300,11 @@ mod tests {
         s.interrupted = true;
         assert_eq!(session_group(&s, None).unwrap().0, Group::Recover);
         assert_eq!(session_group(&s, Some(&live(Phase::Running, false))), None);
+        // It goes on when it is shown: nothing for the person to do.
+        s.continues = true;
+        assert_eq!(session_group(&s, None), None);
+        assert_eq!(session_group(&s, Some(&live(Phase::NotRunning, false))), None);
+        s.continues = false;
         s.interrupted = false;
         assert_eq!(session_group(&s, None), None);
     }

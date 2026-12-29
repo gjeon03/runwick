@@ -71,6 +71,10 @@ pub struct Session {
     /// never started again automatically.
     #[serde(default)]
     pub interrupted: bool,
+    /// It ran when the host last went away and its conversation goes on by itself when the session
+    /// is shown: a CLI the person started, with nothing of the run left alive.
+    #[serde(default)]
+    pub continues: bool,
     /// Computer this record was synced from (GitHub sync); `None` for this computer's own
     /// sessions. A synced record is read-only here: it is never run or resumed.
     #[serde(default)]

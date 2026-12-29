@@ -375,3 +375,30 @@ async fn activity_query_preserves_interrupted_unread_failed_and_collaboration_ro
     assert!(rows(query.clone()).await.unwrap()[0].session.interrupted);
     assert!(rows(SessionQuery { include_hidden: false, ..query }).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn only_conversations_the_person_started_go_on_after_the_host_stopped_them() {
+    let (ctx, router, id, _) = fixture();
+    ctx.host.sessions.rts.lock().unwrap().remove(&id);
+    let get = || call::<SessionsGet>(&ctx, &router, runwick_core::api::projects::ById { id });
+    let sql = |set: &str| ctx.host.store.with(|c| c.execute(&format!("UPDATE sessions SET {set}"), [])).unwrap();
+    // Ended by itself or by the person.
+    sql("provider_conv_id='c'");
+    assert!(!get().await.unwrap().session.continues);
+    for (change, goes_on) in [
+        ("tool='claude'", true),
+        ("tool='shell'", false),
+        ("tool='codex', provider_conv_id=NULL", false),
+        ("provider_conv_id='c', parent_id=x'01020304050607080102030405060708'", false),
+        ("parent_id=NULL, archived=1", false),
+        ("archived=0", true),
+    ] {
+        sql(&format!("was_running=0, {change}"));
+        keep_for_next_start(&ctx.host, &[id]);
+        assert_eq!(get().await.unwrap().session.continues, goes_on, "{change}");
+    }
+    // Not one of the sessions this stop ended.
+    sql("was_running=0");
+    keep_for_next_start(&ctx.host, &[]);
+    assert!(!get().await.unwrap().session.continues);
+}

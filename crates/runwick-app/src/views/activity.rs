@@ -7,7 +7,7 @@ use crate::App;
 use crate::client::HostKey;
 use crate::icons;
 use crate::shell::{actions, data, widgets};
-use crate::state::{Modal, PanelTarget, SettingsSection, WsKey};
+use crate::state::{SettingsSection, WsKey};
 use crate::theme::{self, Tone, c, font, icon, medium};
 use crate::views::collab::{self, look, place};
 use egui::{CornerRadius, Margin, RichText, Sense};
@@ -48,7 +48,6 @@ enum Go {
     Collab(HostKey, SessionId),
     Open(HostKey, SessionId),
     Resources,
-    Resume(Option<PanelTarget>),
     Devices,
 }
 
@@ -371,10 +370,7 @@ fn collect(app: &mut App, host: HostKey, device: &str, out: &mut Vec<Item>) -> b
         } else {
             let state =
                 if own_wins { own.unwrap().1.to_string() } else { data::status(&s.session, live.as_ref()).label };
-            let (act, go) = if s.session.interrupted && !alive {
-                let target = (host != HostKey::Local).then_some(PanelTarget { host, session: s.session.id });
-                ("재개 선택", Go::Resume(target))
-            } else if worker_results > 0 && group == Group::Recent {
+            let (act, go) = if worker_results > 0 && group == Group::Recent {
                 ("결과 보기", Go::Collab(host, s.session.id))
             } else {
                 ("열기", Go::Open(host, s.session.id))
@@ -714,7 +710,6 @@ fn follow(app: &mut App, g: Go) {
             }
         }
         Go::Resources => actions::open_settings(app, Some(SettingsSection::Collab)),
-        Go::Resume(target) => app.ui.modal = Some(Modal::Resume(target)),
         Go::Devices => actions::open_settings(app, Some(SettingsSection::Devices)),
     }
 }
@@ -798,77 +793,24 @@ mod tests {
     }
 
     #[test]
-    fn selecting_an_interrupted_remote_session_opens_only_that_hosts_record() {
+    fn a_cut_off_run_is_listed_only_when_it_does_not_go_on_by_itself() {
         use crate::views::assistant::tests::conversation;
-        use runwick_core::api::sessions::{SessionQuery, SessionsList, SurvivingRun, Tool};
-        let ctx = egui::Context::default();
-        crate::theme::install_fonts(&ctx);
-        let mut app = App::offline(&ctx);
-        let host = HostKey::Device(uuid::Uuid::new_v4());
-        let mut chosen = conversation(Tool::Shell, 0, None);
-        chosen.session.title = "remote-choice".into();
-        chosen.session.interrupted = true;
-        chosen.live = None;
-        let mut peer = chosen.clone();
-        peer.session.id = uuid::Uuid::new_v4();
-        peer.session.title = "remote-other".into();
+        use runwick_core::api::sessions::{SessionQuery, SessionsList, Tool};
+        let mut app = App::offline(&egui::Context::default());
+        let mut shell = conversation(Tool::Shell, 0, None);
+        shell.session.interrupted = true;
+        shell.live = None;
+        let mut agent = conversation(Tool::Claude, 0, None);
+        (agent.session.interrupted, agent.session.continues, agent.live) = (true, true, None);
         let q = SessionQuery { include_hidden: true, ..Default::default() };
         app.hub.seed::<SessionsList>(HostKey::Local, &q, Vec::new());
-        for running in [true, false] {
-            chosen.surviving_run = running.then(|| SurvivingRun { pid: 42, name: "synthetic".into() });
-            app.hub.seed::<SessionsList>(host, &q, vec![chosen.clone(), peer.clone()]);
-            let mut items = Vec::new();
-            collect(&mut app, host, "remote", &mut items);
-            let item = items.into_iter().find(|i| i.key == (host, chosen.session.id)).unwrap();
-            follow(&mut app, item.go);
-            let modal = app.ui.modal.clone().unwrap();
-            assert_eq!(modal, Modal::Resume(Some(PanelTarget { host, session: chosen.session.id })));
-            let mut labels = Vec::new();
-            let mut dismiss = None;
-            for _ in 0..3 {
-                let mut output = ctx.run_ui(egui::RawInput::default(), |_| {
-                    assert!(crate::views::show_modal(&mut app, &ctx, &modal));
-                });
-                dismiss = output.shapes.iter().find_map(|s| match &s.shape {
-                    egui::Shape::Text(t) if t.galley.text() == "기록만 보기" => {
-                        Some(t.galley.rect.translate(t.pos.to_vec2()).center())
-                    }
-                    _ => None,
-                });
-                labels = output
-                    .shapes
-                    .iter()
-                    .filter_map(|s| match &s.shape {
-                        egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
-                        _ => None,
-                    })
-                    .collect();
-                output.textures_delta.clear();
-            }
-            assert!(labels.iter().any(|s| s == "remote-choice"));
-            assert!(!labels.iter().any(|s| s == "remote-other"));
-            assert_eq!(labels.iter().any(|s| s.contains("PID 42")), running);
-            assert_eq!(labels.iter().any(|s| s == "새 셸로 시작"), !running);
-            let pos = dismiss.expect("record-only button");
-            let mut open = true;
-            for pressed in [true, false] {
-                let events = vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        pressed,
-                        button: egui::PointerButton::Primary,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ];
-                let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |_| {
-                    open = crate::views::show_modal(&mut app, &ctx, &modal);
-                });
-                output.textures_delta.clear();
-            }
-            assert!(!open, "record-only closes the selected remote recovery window");
-            assert!(!app.ui.resume_seen.contains(&chosen.session.id));
-        }
+        let host = HostKey::Device(uuid::Uuid::new_v4());
+        app.hub.seed::<SessionsList>(host, &q, vec![shell.clone(), agent]);
+        let mut items = Vec::new();
+        collect(&mut app, host, "remote", &mut items);
+        let listed: Vec<_> = items.iter().filter(|i| i.group == Group::Recover).map(|i| i.key).collect();
+        assert_eq!(listed, [(host, shell.session.id)]);
+        assert!(matches!(items[0].go, Go::Open(h, id) if (h, id) == (host, shell.session.id)));
     }
 
     #[test]

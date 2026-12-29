@@ -1,5 +1,5 @@
-//! One folder of the file tree at a time (the GUI expands lazily), respecting `.gitignore`,
-//! with git status marks when git answers quickly.
+//! One folder of the file tree at a time (the GUI expands lazily), as it is on disk: nothing is
+//! left out by `.gitignore`. Git status marks are added when git answers quickly.
 
 use super::paths::{join_rel, resolve_existing};
 use runwick_core::api::files::*;
@@ -102,38 +102,21 @@ pub async fn git_marks(root: &Path) -> Option<(Arc<GitMarks>, String)> {
 }
 
 /// Entries of one folder. `git` is the repository status and the workspace's path inside it.
-pub fn list(
-    root: &Path,
-    dir_rel: &str,
-    show_hidden: bool,
-    git: Option<(&GitMarks, &str)>,
-) -> Result<DirListing, RpcError> {
+pub fn list(root: &Path, dir_rel: &str, git: Option<(&GitMarks, &str)>) -> Result<DirListing, RpcError> {
     let dir = resolve_existing(root, dir_rel)?;
     if !dir.is_dir() {
         return Err(RpcError::invalid("폴더가 아니에요"));
     }
-    let filter = !show_hidden;
-    let walker = ignore::WalkBuilder::new(&dir)
-        .max_depth(Some(1))
-        .follow_links(false)
-        .hidden(filter)
-        .ignore(filter)
-        .git_ignore(filter)
-        .git_global(filter)
-        .git_exclude(filter)
-        .parents(true)
-        .filter_entry(|e| e.file_name() != ".git")
-        .build();
     let mut entries = Vec::new();
-    for item in walker {
-        let Ok(e) = item else { continue };
-        if e.depth() == 0 {
-            continue;
-        }
+    for e in std::fs::read_dir(&dir).map_err(RpcError::internal)? {
+        let Ok(e) = e else { continue };
         let Some(name) = e.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        let symlink = e.path_is_symlink();
+        if super::is_internal(&name) {
+            continue;
+        }
+        let symlink = e.file_type().is_ok_and(|t| t.is_symlink());
         // Follow links for the kind and size; a broken link shows as a file.
         let meta = std::fs::metadata(e.path()).ok();
         let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
@@ -184,30 +167,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lists_folders_first_respecting_gitignore() {
+    fn lists_folders_first_and_everything_in_them() {
         let d = tempfile::tempdir().unwrap();
         let r = std::fs::canonicalize(d.path()).unwrap();
         std::fs::create_dir_all(r.join(".git")).unwrap();
-        std::fs::write(r.join(".gitignore"), "target/\n*.log\n").unwrap();
-        std::fs::create_dir_all(r.join("target")).unwrap();
-        std::fs::create_dir_all(r.join("src")).unwrap();
-        std::fs::create_dir_all(r.join("docs")).unwrap();
-        for f in ["b.md", "a.md", "10.md", "2.md", "x.log", ".env", "한글 문서.md"] {
+        std::fs::write(r.join(".gitignore"), "target/\nsettings*.json\n").unwrap();
+        for dir in ["target", "src", "docs", ".claude"] {
+            std::fs::create_dir_all(r.join(dir)).unwrap();
+        }
+        for f in ["b.md", "a.md", "10.md", "2.md", "settings.json", ".env", ".DS_Store", "한글 문서.md"] {
             std::fs::write(r.join(f), "x").unwrap();
         }
         std::fs::write(r.join("docs/inner.md"), "x").unwrap();
-        let l = list(&r, "", false, None).unwrap();
+        std::fs::write(r.join("target/out.txt"), "x").unwrap();
+        let l = list(&r, "", None).unwrap();
         let names: Vec<&str> = l.entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, ["docs", "src", "2.md", "10.md", "a.md", "b.md", "한글 문서.md"]);
+        assert_eq!(
+            names,
+            [
+                ".claude",
+                "docs",
+                "src",
+                "target",
+                "2.md",
+                "10.md",
+                ".env",
+                ".gitignore",
+                "a.md",
+                "b.md",
+                "settings.json",
+                "한글 문서.md"
+            ]
+        );
         assert!(l.entries[0].is_dir && l.entries[0].size.is_none());
-        let all = list(&r, "", true, None).unwrap();
-        let names: Vec<&str> = all.entries.iter().map(|e| e.name.as_str()).collect();
-        assert!(names.contains(&"target") && names.contains(&".env") && names.contains(&"x.log"));
-        assert!(!names.contains(&".git"));
-        let sub = list(&r, "docs", false, None).unwrap();
-        assert_eq!(sub.entries[0].path, "docs/inner.md");
-        assert!(list(&r, "../", false, None).is_err());
-        assert!(list(&r, "a.md", false, None).is_err());
+        assert_eq!(list(&r, "docs", None).unwrap().entries[0].path, "docs/inner.md");
+        assert_eq!(list(&r, "target", None).unwrap().entries[0].path, "target/out.txt");
+        assert!(list(&r, "../", None).is_err());
+        assert!(list(&r, "a.md", None).is_err());
     }
 
     #[test]
@@ -217,7 +213,7 @@ mod tests {
         for i in 0..(LIST_LIMIT + 5) {
             std::fs::write(r.join(format!("f{i}.txt")), "").unwrap();
         }
-        let l = list(&r, "", false, None).unwrap();
+        let l = list(&r, "", None).unwrap();
         assert_eq!(l.entries.len(), LIST_LIMIT);
         assert_eq!(l.more, 5);
     }

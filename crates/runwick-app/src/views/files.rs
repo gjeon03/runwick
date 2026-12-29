@@ -12,7 +12,6 @@ use crate::client::HostKey;
 use crate::icons;
 use crate::shell::{data, widgets};
 use crate::state::WsKey;
-use crate::theme::c;
 use egui::Vec2;
 use runwick_core::api::files::{FileRef, FilesOpenExternal, FilesReveal, OpenExternal, OpenWith};
 use runwick_core::rpc::topic;
@@ -26,7 +25,6 @@ const REFRESH_EVERY: Duration = Duration::from_secs(10);
 #[derive(Default)]
 pub struct State {
     expanded: HashMap<WsKey, BTreeSet<String>>,
-    show_hidden: bool,
     query: String,
     /// Selected search result (keyboard).
     sel: usize,
@@ -54,7 +52,6 @@ pub(crate) struct Ctx {
     pub ws: WsKey,
     pub root: Option<String>,
     pub remote: bool,
-    pub show_hidden: bool,
     /// Document path open in the active (or side) tab, highlighted in the tree.
     pub active: Option<String>,
 }
@@ -81,7 +78,7 @@ pub(crate) fn pick_file(
     focus: bool,
 ) -> Option<String> {
     std::mem::swap(&mut app.feat.files, &mut picker.0);
-    let cx = Ctx { ws, root: None, remote: ws.host != HostKey::Local, show_hidden: false, active: None };
+    let cx = Ctx { ws, root: None, remote: ws.host != HostKey::Local, active: None };
     if focus {
         ui.memory_mut(|m| m.request_focus(search::field_id(ui, ws)));
     }
@@ -109,13 +106,7 @@ pub fn show_sidebar(app: &mut App, ui: &mut egui::Ui, ws: WsKey) {
         crate::state::TabKind::Doc { ws: w, path } if *w == ws => Some(path.clone()),
         _ => None,
     });
-    let cx = Ctx {
-        ws,
-        root: w.as_ref().map(|w| w.path.clone()),
-        remote: ws.host != HostKey::Local,
-        show_hidden: app.feat.files.show_hidden,
-        active,
-    };
+    let cx = Ctx { ws, root: w.as_ref().map(|w| w.path.clone()), remote: ws.host != HostKey::Local, active };
     reveal_active(app, &cx);
     if crate::views::docs::take_requested("new-doc").is_some() {
         app.feat.files.new_doc = Some(new_doc::Dialog::new(ws, String::new()));
@@ -168,29 +159,11 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui, cx: &Ctx, acts: &mut Vec<Act>) {
     ui.add_space(2.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        let field_w = (ui.available_width() - 3.0 * 26.0 - 8.0).max(80.0);
+        let field_w = (ui.available_width() - 2.0 * 26.0 - 6.0).max(80.0);
         ui.allocate_ui(Vec2::new(field_w, 28.0), |ui| search::field(app, ui, cx));
         ui.add_space(4.0);
         if widgets::icon_btn(ui, icons::FILE_PLUS, "새 문서", 26.0, 26.0, 13.0).clicked() {
             acts.push(Act::NewDoc(String::new()));
-        }
-        let hidden = app.feat.files.show_hidden;
-        let (glyph, tip) = if hidden {
-            (icons::EYE, "숨긴 파일 보는 중 — 누르면 .gitignore 대상과 숨김 파일을 감춰요")
-        } else {
-            (icons::EYE_OFF, "숨긴 파일 보기 (.gitignore 대상, 점으로 시작하는 파일)")
-        };
-        let resp = widgets::icon_btn(ui, glyph, tip, 26.0, 26.0, 13.0);
-        if hidden {
-            ui.painter().rect_stroke(
-                resp.rect,
-                egui::CornerRadius::same(6),
-                egui::Stroke::new(1.0, c::line_strong()),
-                egui::StrokeKind::Inside,
-            );
-        }
-        if resp.clicked() {
-            app.feat.files.show_hidden = !hidden;
         }
         if widgets::icon_btn(ui, icons::REFRESH_CW, "파일 목록 새로 고침", 26.0, 26.0, 13.0).clicked() {
             acts.push(Act::Refresh);

@@ -56,6 +56,7 @@ pub(super) fn from_row(r: &Row) -> rusqlite::Result<Stored> {
             archived: r.get("archived")?,
             env_version: r.get::<_, i64>("env_version")? as u64,
             interrupted: false,
+            continues: false,
             origin_device: r.get("origin_device").unwrap_or(None),
         },
         was_running: r.get("was_running")?,
@@ -258,6 +259,22 @@ pub fn mark_ended(
         })
         .map_err(db_err)?;
     Ok(())
+}
+
+/// Of `ids`, the CLIs the person started: they count as running when the host stopped.
+pub fn mark_stopped_with_host(store: &Store, ids: &[SessionId]) -> Result<(), RpcError> {
+    store
+        .tx(|c| {
+            for id in ids {
+                c.execute(
+                    "UPDATE sessions SET was_running=1 WHERE id=?1 AND ended_at IS NOT NULL AND archived=0
+                     AND parent_id IS NULL AND provider_conv_id IS NOT NULL AND tool<>'shell'",
+                    params![id],
+                )?;
+            }
+            Ok(())
+        })
+        .map_err(db_err)
 }
 
 pub fn touch(store: &Store, id: SessionId, at: &Ts) -> Result<(), RpcError> {

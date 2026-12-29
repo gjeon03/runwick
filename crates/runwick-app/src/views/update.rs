@@ -6,8 +6,7 @@
 //! (`shell/titlebar.rs`) that opens this dialog.
 //! - The host is older (it started before this window opened): restart it. Running CLIs are
 //!   listed and stopped first, as with 작업까지 종료; the window then reconnects to a host started
-//!   from its own program and offers the stopped sessions in the resume choice. Nothing restarts
-//!   by itself.
+//!   from its own program and goes on with the stopped conversations as they are shown.
 //! - The window is older (the host started after this window, from the replaced program): close
 //!   the window and open Runwick again. Runs keep going.
 
@@ -36,9 +35,15 @@ struct Restarting {
     since: Instant,
     /// The old host answered; it exits right after.
     confirmed: bool,
-    /// Sessions the old host stopped, offered for resuming afterwards.
+    /// Sessions the old host stopped, continued afterwards.
     stopped: Vec<SessionId>,
     failed: Option<String>,
+}
+
+impl State {
+    pub fn restarting(&self) -> bool {
+        self.restarting.is_some()
+    }
 }
 
 /// Which side runs the previous build.
@@ -265,7 +270,7 @@ fn show_restarting(app: &mut App, ctx: &egui::Context) -> bool {
         let stopped = app.feat.update.restarting.take().map(|r| r.stopped).unwrap_or_default();
         app.toast(ToastKind::Success, "실행 관리자를 새 버전으로 다시 시작했어요");
         if !stopped.is_empty() {
-            super::lifecycle::offer_after_restart(app, stopped);
+            super::lifecycle::after_restart(app, stopped);
         }
         return false;
     }

@@ -15,6 +15,11 @@ use runwick_core::api::files::*;
 use runwick_core::rpc::{RpcError, topic};
 use std::path::PathBuf;
 
+/// What Git and Finder keep for themselves; everything else in a folder is shown.
+fn is_internal(name: &str) -> bool {
+    matches!(name, ".git" | ".DS_Store")
+}
+
 /// Run blocking file work off the async runtime.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, RpcError> + Send + 'static) -> Result<T, RpcError> {
     tokio::task::spawn_blocking(f).await.map_err(RpcError::internal)?
@@ -30,7 +35,7 @@ pub fn register(r: &mut Router) {
         let git = list::git_marks(&root).await;
         blocking(move || {
             let git_ref = git.as_ref().map(|(m, prefix)| (m.as_ref(), prefix.as_str()));
-            list::list(&root, &p.dir, p.show_hidden, git_ref)
+            list::list(&root, &p.dir, git_ref)
         })
         .await
     });
